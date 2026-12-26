@@ -1,0 +1,280 @@
+# ErgoLab live view: renderer architecture
+
+Status: 20 Dec 2026. This is the technical reference for the **detailed renderer** of the live view (the 3D scene that shows the ride). It collects the decisions, the restrictions and the features in one place.
+
+How this file relates to the others:
+
+- `Plans/live-view-plan.md` says **what** is wanted and in which order (look, phases, risks, open decisions).
+- `Plans/live-view-progress.md` is the **log** (what was done when, what is open, what to send next).
+- `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`) holds the **long, dated notes** per change, with every tuning number and every test name.
+- **This file** is the **structured overview**: how the renderer is built, why, and where it stops. When a decision or a limit changes, change it here in the same commit as the code.
+
+**How it was written:** the structure, the constants of the scene (rings, chunk length, look-ahead, settings, palette size, threading, frame budget) were checked against the code at commit `1aaf703`; the behaviour of each Kit builder is taken from the dated notes in `ARCHITECTURE.md` 9.2 and was not re-read line by line. If the two disagree, the code wins and this file needs a fix. Items marked **(device)** have not been looked at on a device yet: they compile and pass their unit tests (569 tests in the package on 20 Dec), nothing more is known.
+
+---
+
+## 1. Goals and hard constraints
+
+| # | Constraint | Consequence for the design |
+|---|---|---|
+| C1 | Platform iOS 27, RealityKit (engine decision of 18 Dec: stay on RealityKit, measure first) | No custom Metal renderer, no Unreal/Unity/Godot; scenery is plain `MeshResource` + `UnlitMaterial` |
+| C2 | Baseline device iPhone 15, Release build | Success criteria of the spike: 30 fps average, memory under about 1.5 GB, thermal state not "serious" in 30 minutes |
+| C3 | Only free data, **no API keys, no accounts, nothing secret in the repository** | Elevation from AWS Terrarium tiles; everything else from public OpenStreetMap Overpass servers; keyless |
+| C4 | The public servers are for light use | One request at a time, long cache, server list with pauses, whole-course prefetch; a wide release needs an own extract or server (plan section 3) |
+| C5 | The assistant that edits the repository cannot compile | Logic that can be tested lives in the Kit (`Sources/ErgoLabKit/LiveView`, SwiftPM, no RealityKit) and is unit tested; the App side stays thin |
+| C6 | No registered names or protected designs of others | Stylised, original look ("in the spirit of" other apps only in general terms); credits screen; see `Plans/release-rights-review.md` |
+| C7 | The real live workout must not change | The renderer runs in the **Playground** tab with its own simulated ride; the HUD is postponed until the engine question is settled |
+| C8 | Same place must always look the same | All "random" choices come from hashes of the position (deterministic), never from a running random generator |
+
+## 2. Decision record
+
+| Decision | Why | Alternatives rejected | Date |
+|---|---|---|---|
+| Stay on RealityKit; tripwires for Godot: under 30 fps average after cheap fixes, thermal "serious" within 30 min, memory above about 1.5 GB, a look RealityKit cannot give | Native, no licence or size cost; engine study in the Claude doc "Live view engine feasibility" | Unreal, Unity, Godot, own Metal, map SDKs | 18 Dec |
+| **Everything is unlit** (terrain, road, plants, houses, figure): flat colours from tables, no lights on the scenery | Lit with sun + glow + tone mapping the trees looked white in clear weather and the figure washed out; unlit gives full control and costs nothing | Real lighting, PBR, shadows from the engine | 19 Dec |
+| Light, shadow, fog and relief are **baked into textures on the CPU** (`GroundBaker`, `SkyBaker`) and into per-distance colour tables | No shader work, deterministic, testable in the Kit | Custom materials / Metal shaders | start of spike |
+| Fog without a shader: scenery entities are sorted into **5 distance bands**, each band has its own pre-mixed colour table | Works with `UnlitMaterial`; clear days cost nothing (no extra materials) | Per-vertex fog, post-processing | 18 Dec |
+| One flat-shaded mesh per **250 m route chunk** sharing one palette texture; plants are real geometry, no sprites | Few draw calls, one material, easy to rebuild a chunk when new map data arrives | Instancing, billboard trees | start of spike |
+| Terrain in three rings (zoom 14 / 12 / 10) that sit under each other (drop 0 / 12 / 40 m) with skirts | Cheap horizon, no gaps between rings | One uniform mesh, tiled LOD with morphing | start of spike |
+| The ride's road is **the route**, cut as a shallow trench into the fine terrain (0.8 m within 9 m, gone at 24 m) | The terrain triangles cut corners of the elevation data and covered the road | Raising the road, a road decal | 19 Dec |
+| `TerrainSampler` interpolates on the **same two triangles** as `TerrainMesh` (diagonal SW to NE) | A bilinear blend let objects hover or sink by metres on steep slopes | Bilinear height | 19 Dec |
+| Ground colour from **OpenStreetMap land cover** (20 m cells, one byte per cell, fixed priority), altitude/slope/season rules only where the map has no answer | A pine forest in the middle of a town came from the altitude rule | Pure altitude rules; aerial photos (licence, size) | 18 Dec |
+| **Two Overpass requests per area**: light land window (4 km) and detail pieces (1 km) | One 4 km request was about 9 MB in a town and never finished | One big query | 18 Dec |
+| Map answers and elevation tiles in a **persistent, size-limited cache** (default 2 GB, up to 8 GB, LRU) in `Application Support`, excluded from backup | Second ride needs no network; the system may empty `Caches` | `Caches` folder | 19 Dec |
+| **Whole course is prefetched** in the background after opening (elevation tiles first, coarse before fine; then map answers nearest ahead of the rider first) | No waiting while riding, kind to the servers | Fetch on demand only | 19 Dec |
+| Only **8 s** wait for map data while riding (45 s at the start or after a jump), what arrives later is built in | A slow server stopped a 70 km/h rider for 91 s in 10 min | Wait for every answer | 19 Dec |
+| Meshes and textures built in **background tasks**, applied on the main thread in **4 ms slices** per frame | No frame stalls when a tile or chunk arrives | Build on the main thread | 18 Dec |
+| **Lamps, signs, furniture only from the map** (no guessed street lamps) | The owner asked: what is drawn exists | A lamp every 32 m in towns | 20 Dec |
+| Lakes: flat surface at the lower quarter of the shore heights + 0.25 m; slope water draped (0.35 m above terrain); water **never on a steep hillside**; outlines that swallow the road are dropped | Pale sheets and floods over towns in screenshots | Draping everything | 19 Dec |
+| Big lakes (more than 300 outline points) are filled in **3 m rows** from the full outline, clipped to the window | The 300-point reduction cut across bays and the built-up shore | Reduce the outline | 19 Dec |
+| The ride's **road is levelled through bridges and tunnels**; rider and camera stand on the levelled road | On a bridge the rider stood in the valley | Terrain height for the rider | 20 Dec |
+| Settings reduced: land cover, glaciers, water, other roads, road surface from the map and the download in advance are **always on**; shading, plant shadows, heat governor and "map turns" removed | Fewer paths to test and explain; owner's review | Switches for everything | 20 Dec |
+| Automatic quality by thermal state **removed**; the thermal state is only measured | Owner's request; one quality | A governor | 20 Dec |
+| The Kit stays **engine-neutral** (`MeshData`, byte arrays for textures, no RealityKit types) | Testable without a device; keeps an engine change possible | Kit builds `MeshResource` | start of spike |
+| `overpass-api.de` removed from the server list; own `User-Agent` | Meant for the OSM community, not for apps (rights review) | Using the main server last | 20 Dec |
+
+## 3. Layers and data flow
+
+```
+ Course (GeoPoints) ──► LocalFrame (metres, east/north, origin = first point)
+                        └► LocalRoute (resampled every 3 m, smoothed, distance along)
+                                │
+   Terrarium tiles ─► TerrainTileLoader ─► HeightTile ─► TerrainSampler ──┐  (same triangles as the mesh)
+   (z14 / z12 / z10)        │ cache                                       │
+                            ▼                                             ▼
+   Overpass ─► OverpassLoader ─► OverpassParser ─► OSMData ─► LandCoverMap (20 m cells)
+   land window 4 km │ details 1 km │ roads 4 km        │         │
+                    ▼ cache                           │         ├─► GroundBaker  (ground/road/sky textures)
+                                                      │         ├─► WaterMesh
+                                                      │         ├─► SceneryChunk (250 m: road, rails, plants, tunnels, bridges, signs)
+                                                      │         └─► BuildingMesh, StreetMesh, JunctionMesh, FurnitureMesh, ...
+                                                      ▼
+                                      MeshData / RGBA bytes   (Kit, engine-neutral)
+                                                      │
+                  background task ────────────────────┘
+                                                      ▼
+   PlaygroundScene (App, RealityKit): descriptor(...) ► MeshResource ► ModelEntity, materials, haze bands, camera, figure
+                                                      ▼
+   work queue (4 ms per frame) ► scene graph ► screen; PlaygroundModel (settings, metrics) ◄► PlaygroundView
+```
+
+The rule that holds the design together: **the Kit builds data, the App only uploads it.** A mesh builder gets a route, a height function and parsed map data, and returns `MeshData` (positions, normals, uvs, indices) plus a count of what it had to skip (usually "terrain height not loaded yet"). The scene builds again when the missing input arrives.
+
+## 4. Module map
+
+### 4.1 Kit (`Sources/ErgoLabKit/LiveView/`, unit tested, no RealityKit)
+
+| Area | Files | Role |
+|---|---|---|
+| Frame, tiles, route | `LiveViewBasics` | `LocalFrame` (local metres), `TileMath`, Terrarium decoding, `TerrainSampler`, `LocalRoute` (smoothing, `distanceToRoute`, `nearest`), `ChaseCamera` |
+| Environment | `LiveEnvironment`, `LiveNoise` | Season, snow line, tree line (1,900 m in the Alps), sun position, time of day, noise |
+| Ground, sky | `GroundBaker`, `SkyWeather`, `CoarseTerrain` | Ground/road/sky textures as RGBA, relief shading and cast shadows, haze, coarse-ring lowering rule |
+| Meshes, palette | `MeshBuilders`, `FigureParts` | Terrain with skirts, road ribbon, sky dome, beams, cones, lofts; `ObjectPalette` (61 colours), figure colours |
+| Route scenery | `SceneryChunk`, `RoadLevels`, `KilometreSign` | 250 m chunks: road, guard rails, plants, markers, bridges, tunnels, pavements, kilometre signs; `SceneryRules` |
+| Map data | `LiveOSM` | `OverpassQuery` (query text), `OverpassParser`, `OSMData` and its element types, `LandCoverMap`, `OSMWindows`, `OSMDetails`, `RoadSurfaceMatcher`, `BuildingColours` |
+| Map objects | `BuildingMesh`, `WallTexture`, `StreetMesh`, `JunctionMesh`, `SidewalkMesh`, `BridgeMesh`, `TunnelMesh`, `LevelCrossingMesh`, `PierMesh`, `WaterMesh`, `BarrierMesh`, `TrafficSignMesh`, `FurnitureMesh`, `LandmarkMesh`, `WireMesh`, `CliffMesh`, `CropMesh` | One builder per kind of object |
+| Figures | `RiderMesh`, `RunnerMesh`, `CockpitMesh`, `RiderMotion` | Cyclist, runner, first-person parts, pose and lean |
+| Weather | `Precipitation`, `Thunderstorm` | Rain/snow tile, strikes, flash, bolt, thunder and rain sound samples |
+| Cache and prefetch | `CachePolicy`, `CoursePrefetch` | Size limit, LRU trimming, which tiles a course needs |
+
+### 4.2 App (`App/Playground/`, RealityKit)
+
+| File | Role |
+|---|---|
+| `PlaygroundScene` (about 1,900 lines) | The renderer: scene graph, streaming, materials, haze bands, camera, rider, weather, work queue, metrics, report |
+| `PlaygroundView` | Screen, controls, side map, status box, flash veil |
+| `PlaygroundModel` | `Settings`, speed, cadence, camera mode, sport, live metrics |
+| `TerrainTileLoader`, `OverpassLoader`, `LiveDataCache` | Network and disk (actors/async), server list, retries, cache |
+| `ThunderSound`, `AudioSessionControl` | Thunder and rain audio, audio session on its own serial queue |
+
+## 5. Frames, route and heights
+
+- **Local frame:** metres, east/north from the course's first point (`LocalFrame`); a new course has a new frame, so `setCourse` throws away the sampler and tile status (an earlier version kept them and every later course found no terrain).
+- **Route:** the course is resampled every 3 m (`stationSpacing`) and **smoothed** with (1, 2, 1)/4, 3 passes, ends fixed, then distances are scaled back to the unsmoothed length so the rider's distance still matches the course. Routing services produce jogs around kerbs and roundabouts that fold a 6 m ribbon.
+- **Height:** `TerrainSampler` reads the loaded Terrarium tiles; it interpolates on the **same triangles** as the mesh. For objects the foot point also subtracts the road trench at its distance and sinks by `min(tan slope, 1.5) x reach` (trees 15 % of the crown radius, boulders half their size).
+- **Road height:** `RoadLevels` (`make`, `resolve(at:ground:)`, `darkness(at:)`) gives the height of the levelled road on bridges and in tunnels; `roadHeight(east:north:at:)` in the scene uses it for the rider, its pitch, the camera and the look-at point.
+- **Nothing grows on the road:** every plant and rock is checked against the whole route (`distanceToRoute`, grid lookup, cell 24 m), so another leg of a hairpin gets no trees.
+
+## 6. Data sources and loading
+
+### 6.1 Elevation
+
+- AWS "Terrarium" tiles, zoom **14** (about 6.5 m grid, fine), **12** (about 100 m) and **10** (about 800 m). Rings of 3 x 3 tiles around the rider; the fine ring also covers the route from 200 m behind to 2.2 km ahead (at most 14 fine tiles, `maxNearTiles`). For every wanted tile the east, south and south-east neighbours are fetched too (cell edges).
+- Failed tiles are tried again after 8 s while riding, after 30 s in the prefetch; a tile that failed does not block the ride start.
+- Restriction: no aerial photos; the terrain colour is computed.
+
+### 6.2 OpenStreetMap through Overpass
+
+Three kinds of request, all keyless, one at a time, in this order: land window under the rider, details under the rider, details up to 2.5 km ahead, land windows up to 6 km ahead; roads (third kind) after that.
+
+| Request | Cut | Content | Cache key |
+|---|---|---|---|
+| Land window | 4 km along the route, 1.5 km padding | land use, water, waterways, roads that have a `surface` tag | `-w<k>-v6` |
+| Detail piece | 1 km, corridor point every 100 m | buildings (250 m), trees and tree rows, streets, railways, platforms (300 m), built-up and open areas touching the strip, plus all map objects of section 11 | `-d<j>-v6` |
+| Road window | 4 km, point every 150 m, `around:1500` | the usual road classes only (no footways, paths, service) | `-r<k>-v1` |
+
+- **Servers** (in this order; for Europe first `ovp.dresel.systems`, then `overpass.private.coffee`, `overpass.kumi.systems`): 4 queries at a time per address; HTTP 429 pauses a server for 10 minutes, a busy or error page for 2 minutes; a second round after 4 s on 429/502/503/504. `overpass-api.de` is not used (rights review). Request header `OverpassLoader.userAgent` names the app and the repository.
+- **Fallback:** if the full query fails on every server, a light query without buildings is asked (`...-light`); the failure text shows the server's remark, not its HTML.
+- **Waiting:** the rider's first window and piece are awaited (45 s at the start, 8 s while riding) before terrain and road are built; later arrivals rebuild only what they cover (road chunks of that piece; the terrain is not rebuilt).
+- **Parsing** (`OverpassParser`): ways, multipolygon relations (pieces joined to rings, inner rings kept as holes), waterways, all objects of section 11; outlines that **engulf more than 120 m of the route** are dropped (a wrong closed way flooded a town).
+- **Land cover** (`LandCoverMap`): 20 m cells, one byte, priority water > glacier > rock > scree > forest > scrub > urban > meadow > farmland; a disc of the house size plus 6 m around each building is cleared (no plants in a house); glaciers never cover the route (12 m) or mapped roads (10 m); boxes that were asked are remembered (`markSurveyed`) so the altitude rule guesses **no** trees there.
+
+### 6.3 Cache and prefetch
+
+- Files in `Application Support/LiveView/{terrain,osm}` (`LiveDataCache`), excluded from backup; an old cache from `Caches` is moved once.
+- **Limit** 0.25 to 8 GB (default 2 GB, `UserDefaults` `liveViewCacheLimitGB`); when over, the least recently used files go until 85 % (`CachePolicy.trimTarget`); checked at the start, after every 32 MB written and when the slider is released; a read marks a file as used at most once an hour.
+- A stored map answer is checked only by its end (`looksComplete`); answers are checked when written.
+- **Prefetch** (always on): `CoursePrefetch.terrainTiles` lists every tile the scene can ask for (tile under each route point every 500 m, 100 m at zoom 14, its eight neighbours and the east/south/south-east neighbours of those; coarse first; about 60 to 70 fine tiles per 20 km); map answers one at a time with the same key as the ride; no parsing, no memory. Status box: "Course into the cache: tiles x of y, map a of b".
+- Not done: "only on Wi-Fi" switch, size estimate before the download.
+
+## 7. Terrain renderer
+
+- **Rings:** zoom 14 (drop 0 m, skirt 25 m, haze 0), zoom 12 (drop 12 m, skirt 60 m, haze 30 %, texture stride 2), zoom 10 (drop 40 m, skirt 200 m, haze 62 %, texture stride 2). Coarse rings sit under the fine one and have skirts, so seams cannot show.
+- **Fine grid:** near step 1 (about 6.5 m between vertices; four times the triangles of step 2) is the default; the Playground switch turns it off for slower phones (settings are not stored between launches).
+- **Road trench:** `SceneryRules.roadTrench` lowers the fine terrain 0.8 m within 9 m of the route, smoothly to nothing at 24 m.
+- **Coarse lowering** (`CoarseTerrain`): near the route a coarse vertex takes the lowest height around it (one grid step), fully within 2.5 km of the route for zoom 12 (gone at 4.5 km) and 6 km for zoom 10 (gone at 10 km), so a coarse triangle cannot cover the fine terrain; the distant skyline keeps its peaks.
+- **Ground texture** (`GroundBaker`): colour from land cover class, altitude, slope, noise, season and sun; relief shading and cast shadows baked in (shadows stop under heavy cloud via `sunVisibility`); haze per ring. Classes: forest floor, meadow, field patchwork, scrub, scree, rock, glacier, lake, ice in winter.
+- **Texture orientation:** `Settings.flipV` (default on) exists only because RealityKit's texture origin has not been confirmed on a device. Decision pending (open decision 5 in the plan).
+- **Mesh upload:** `MeshDescriptor` with positions, normals, uvs, triangles; a terrain tile is one `ModelEntity`.
+
+## 8. Route scenery (`SceneryChunk`, 250 m chunks)
+
+A chunk is built for the part of the route from 300 m behind to 1,500 m ahead of the rider (`lookBehind`, `lookAhead`), one at a time; a build that has not reported after 30 s is dropped (counted as a failed try). **The ride waits** while the chunk 60 m ahead is not built **and** the fine terrain tile under that spot and the spot 60 m behind it is not drawn (`roadReady`, `groundReady`); the status line says why (`waitReason`).
+
+| Part | How | Restrictions |
+|---|---|---|
+| Road ribbon | Station every 3 m, 0.45 m above the ground (`roadLift`), width and texture by surface (asphalt, gravel...; from the map where a mapped road is followed within 12 m for at least 40 % of the points, else the Road picker) | A width step shows where the surface changes |
+| Guard rails, marker posts | Rails at drops, red-and-white posts every 24 m, never where a rail runs; posts are solid square posts (an upright beam gets its own depth axis) | Posts are not turned to the road direction (square) |
+| Trees | Kinds by altitude (`broadleafShare`: 92 % broadleaf up to about 760 m, mixed to about 1,400 m, conifers only above; larches among conifers from 72 % of the tree line; crowns narrow near the tree line); near conifer about 85 triangles, far one cone; near broadleaf trunk + flared foot + 4 branches + 7 blobs, far one blob; mapped trees (`natural=tree`, rows every 7 m) use the same rules and the mapped height | Only in forest or unmapped ground; none on water or in surveyed non-forest cells; the plant density slider scales everything |
+| Undergrowth | Bushes (30 % of near trees), grass clumps of 3 blades, flower meadows in spring/summer (noise patches, bunches of 5 blooms in 5 colours), boulders, krummholz | Seasons change colours (autumn larches, winter snow caps) |
+| Bridges (ride's road) | Road levelled between the ground heights at the ends, concrete slab 0.9 m, pier every 24 m where the ground is more than 2 m below, parapets = guard rails | Stretch must be at least 6 m, parallel (cos at least 0.8), search range chunk + 400 m (3 km for tunnels), cut stretches dropped |
+| Tunnels (ride's road) | Road levelled straight between portal heights but never above the ground; tube per station pair (walls, roof 5.2 m, light strips every 12 m), portal frame; sun light dimmed to a tenth, faded over 15 m before the portal | No echo, no change of light at the portal beyond the dimming; a chunk that only starts inside draws no portal |
+| Pavements (ride's road) | 1.9 m strip with a 0.14 m kerb on the tagged sides (`sidewalk`, `sidewalk:*`), street within 8 m running the same way (cos at least 0.8) | Not on bridges, in tunnels or where the ground drops away |
+| Kilometre signs | Yellow board 2.4 x 1.5 m on two posts, 4 m beyond the right edge, 0.7 m seven-segment digits and "km" | No distance-to-go, no miles; the last three digits of a bigger number |
+| Finish gate (`FinishGate`) | Chequered line over the last 2 m of the route and a red banner on two posts (bottom edge 5.2 m over the road, at least 12.8 x 2.6 m, chequered strips, FINISH in 1.6 m letters from a 5 x 5 font of its own) facing the oncoming rider; built into the chunk that holds the end of the route | Left out in a tunnel or where heights beside the road are missing; no flags, no overlay, no start gate **(device)** |
+
+Determinism: positions, kinds, colours, storeys, shutters, chimneys all come from hashes of the place.
+
+## 9. Materials, lighting, fog
+
+- **Object palette** (`ObjectPalette`): one colour per texel, rows for shading; row 0 is the full colour. Scenery always uses row 0 (the fixed-light shading option was removed). Palette has 61 colours (`ObjectPalette.count`: frames, trims, flowers, wall colours, rock colours...).
+- **Materials:** all `UnlitMaterial`. Road textures per surface; one palette material; wall textures per wall colour; clouds alpha-blended; precipitation transparent and double-sided.
+- **Figure:** own colour table (`figureShadedRGBA`) with a texture coordinate that follows the direction of each vertex normal (`shadeCoordinate`), sampled between rows, so round parts get soft shading although unlit. Always on, never fogged, never toned by season or weather.
+- **Sun:** one `DirectionalLight`; it does not light the unlit scenery, but dims in tunnels (`currentSunIntensity`), under cloud (`sunVisibility`) and flashes in thunderstorms (up to +30,000 lux). Dusk darkening of ground/road/objects uses `SunLight.unlitFactor`.
+- **Fog bands:** `SkyConditions.hazeBandEdges` 120 / 250 / 450 / 800 m, distance from the rider to the nearest point of the entity's bounds, re-sorted every 0.5 s; each band has its own palette table, road texture (cached per band and surface) and wall materials (`HazeTint`); amount `fog x (1 - exp(-d / (900 - 600 x fog)))`, at most 0.95. Clear days create no extra materials. Restriction: a mesh crossing a band edge changes colour in one step (fine enough for 250 m chunks, to be judged on a device).
+- **Wall textures:** `WallTexture.bake` makes 128 x 128 seamless tiles (plaster, brick, stone, wood, concrete, glass), 4 m per tile, mipmaps; the building mesh sends wall quads to one mesh per wall colour with tile uvs; the rest of the house stays in the palette mesh. Detail is a few percent brightness around the palette colour. No normal maps (unlit).
+
+## 10. Sky and weather
+
+- **Sky:** equirectangular 1024 x 384 texture baked on the CPU (`SkyBaker`): gradient by sun elevation, glow, sun disc about 1.3 degrees, clouds (four octaves of noise on a flat layer overhead, shaded by looking one step towards the sun). Two domes: sky (radius 120 km) and clouds (119 km, own alpha texture) that turns at 0.0005 rad/s (0.0012 in a storm). The second bake doubles the sky bake time at a rebuild. **Risk (device):** that RealityKit takes the alpha of the cloud texture with `.transparent(opacity: 1)` was not verified.
+- **Weather** (`WeatherChoice`): clear, few clouds (22 %), partly cloudy (50 %, default), overcast, fog, rain, snowfall, thunderstorm; `SkyConditions` gives sun visibility, greyness and haze per ring.
+- **Rain and snow:** no particle system; one tile 16 x 10 x 16 m with 650 streaks or 1,000 flakes, 12 entities (2 x 3 x 2 tiles) on a world grid around the camera, shifted by fall speed x time; about 31,000 triangles for rain, 48,000 for snow; road tint wet/white.
+- **Thunderstorm:** a strike every about 14 s at 600 to 6,000 m from a seed (repeatable), flash of 2 to 4 flickers (sky texture swap, sun light, screen veil up to 50 %), a jagged bolt ribbon from 1.9 km, thunder after distance / 343 s synthesised as mono samples, rain loop; sound follows Me > Workout sounds. Restrictions: mono thunder (no direction), every strike has bolt and thunder, no effect on fog and clouds, no rain surfaces, no splashes, no snow settling, no wind.
+- Not done: stars, moon, sun shafts, reflections, shore foam, a smooth fog gradient inside a band.
+
+## 11. Map objects (everything the detail query brings)
+
+All objects come from the **same Overpass query** (no new outside service). Reach is measured from the route. Everything in this section is **(device)**.
+
+| Object | OSM source | Reach | Builder | Main restrictions |
+|---|---|---|---|---|
+| Houses | `building`; `height`, `building:levels`, `roof:*`, `building:colour/material` | 250 m | `BuildingMesh`, `WallTexture` | Max 1,500 per window, outlines reduced to 40 points; none within 4 m of the route; storeys guessed from the position when untagged (under 60 m² one, else 20/50/30 % for 1/2/3); gable roofs with overhangs for at most 16 corners; no balconies, dormers, roof textures |
+| Windows, doors, trim | generated | | `BuildingMesh` | At most 40 windows per house; 10 triangles per window; doors from 2.4 m walls; shutters on every other house under 9 m |
+| Churches | area from 60 m² | | `BuildingMesh` | Square tower with spire at one end |
+| Streets, paths | `highway` (width by class: motorway 10 m ... paths 1.6 m) | 300 m (+280 m for far classes) | `StreetMesh` | Flat ribbons 0.35 m above terrain, 6 m pieces; left out where they run along the route (angle under 37 degrees, closer than 9 m); ends snap onto the route within 12 m; steps not drawn |
+| Junctions, roundabouts | shared nodes (three or more arms), `junction=roundabout/circular` | | `JunctionMesh`, `StreetMesh` | Patch 0.38 m above ground; rounded corners only for gaps of 50 to 160 degrees; stop line and zebra from 5 m width; roundabout 4 to 60 m radius, island with grass; patches are straight, they do not follow a curved road; no mini roundabouts |
+| Pavements (other streets) | `sidewalk` tags | as the streets | `StreetMesh` | 1.8 m flat strip, no kerb, may overlap at junctions |
+| Other roads in the distance | usual classes | 1.5 km | `StreetMesh(minimumDistance: 285)` | 12 m pieces, heights only from the finest terrain, built as far as heights exist; no bridges, junction shapes or markings |
+| Railways, platforms | `railway=...` | 300 m | `StreetMesh` | Ballast ribbon with two rails; left out within 5 m of the ride's road except at crossings |
+| Railway bridges, tunnels | `bridge`, `tunnel` on railways | | `StreetMesh.railBridge`, `railPortals` | Bridge 6 to 800 m as a level deck; tunnel as two portals; the ride's road under a railway bridge is not levelled |
+| Level crossings | route crosses a railway (not along it, merged within 12 m) | at the route | `LevelCrossingMesh` | Plank deck, rails, two crossbucks; no barriers, no bells, only the ride's road |
+| Road bridges | `bridge` on highways | 300 m | `BridgeMesh` | 6 to 800 m, 5 m pieces, slab, parapets 0.84 m, piers; no arches, ramps, no river bed |
+| Tunnels | `tunnel=yes` | 3 km search | `TunnelMesh` | Culverts ignored |
+| Fences, hedges, walls | `barrier=...` ways | 60 m | `BarrierMesh` | 3 m pieces, none on the ride's road; pieces without terrain height skipped |
+| Traffic signs | `traffic_sign`, `highway=stop/give_way` | 60 m | `TrafficSignMesh` | Speed limits 5 to 130, stop, give way, priority road, town sign (German codes and `AT:53.17a`, `AT:52.10a`); the Austrian priority-road sign is not read; no direction boards; 3 x 5 pixel font |
+| Street furniture | lamp, bench, bus stop, signals, picnic table, shelter, fountain, bollard, gate, guidepost, info board, waste basket, bicycle rack | 60 m | `FurnitureMesh` | At least 3 m from the route, facing the road; lamps only from the map; lift gates drawn open |
+| Landmarks | crosses, shrines (60 m); towers, masts, chimneys, water towers, wind turbines, lighthouses, windmills (900 m) | | `LandmarkMesh` | Not within 6 m of the road; blades of turbines and windmills turn (`Rotor`: own entity at the hub, `updateRotors` each frame, 9 to 16 turns a minute) **(device)** |
+| Power lines, lifts | `power=line/minor_line`, `aerialway` | 300 / 900 m | `WireMesh` | Pole at every point, cables sag 2 % of the span, poles off the road; cabins every 70 m, chairs every 28 m, at most 160 per line, standing still |
+| Cliffs, single rocks | `natural=cliff`, `natural=rock/stone` | 300 / 60 m | `CliffMesh` | Rock face on the drop side, 3.5 to 6.5 m deep, none within 5 m of the road |
+| Vineyards, orchards | `landuse=vineyard/orchard` | 300 m (rows within 150 m) | `CropMesh` | Rows along the longest side, 5 m clear of the road; caps 2,500 row points and 250 trees per piece |
+| Piers | `man_made=pier` | 300 m | `PierMesh` | Level deck 0.4 m above the shore end, posts, rails; closed ways ignored; at most 60 per piece |
+| Water | `natural=water`, `waterway` | 4 km window | `WaterMesh` | See 11.1 |
+| Kilometre signs | generated | at the route | `KilometreSign` | See section 8 |
+| Finish gate | generated at the end of the route | at the route | `FinishGate` | See section 8 |
+
+### 11.1 Water in detail
+
+- **Flat lake:** shore heights differ by at most 3 m, or the terrain inside the outline is flat (20 x 20 grid, middle half of the points within 3 m, median level); surface at the lower quarter of the shore heights + 0.25 m. An outline with terrain much higher or lower inside (within 8 m) is not a lake: it is draped.
+- **Draped (rivers, reservoirs, slopes):** triangles cut across their longest edge to 25 m (12 m near houses), each corner 0.35 m above the terrain; **triangles on terrain steeper than 0.35 m/m (19 degrees) are left out**.
+- **Rivers:** ribbons 2 to 8 m wide just above the ground, one mesh per window.
+- **Big lakes:** more than 300 outline points: filled by `addRows` from the full outline, 3 m horizontal strips (at most 1,500 rows), clipped to the window plus 800 m, even-odd spans so islands stay out; diagonal shores become trapezoids (smooth shore); level from the shore points near the drawn part.
+- **Houses are cut out** of lake surfaces (3 m margin), river pieces and draped triangles, so a house never has water at its wall; the window is built again when one more detail piece arrives.
+- **Guards:** engulfing outlines dropped (120 m of route), triangles outside the outline left out (self-crossing rings), inner rings kept as holes in the land cover (the mesh of a small ear-clipped lake still ignores holes).
+- Restrictions: lake bed colour comes from 20 m cells; the shore steps by 3 m in the rows; the elevation data under a lake may show the water surface, so the real shore can differ.
+
+## 12. Figures and cameras
+
+- **Cyclist** (`RiderMesh`, about 8,000 triangles per pose, 12 leg poses swapped by cadence; wheels spin with the speed; tilt with the slope and lean into bends by `RiderMotion`) and **runner** (`RunnerMesh`, about 5,500 triangles, 12 stride poses; one stride = two steps). Both are lofted from elliptical cross-sections with a normal at every vertex (`FigureParts`: `addLoft`, `addLimb`, `addCapsule`, `addEllipsoid`, `addRing`; `HumanParts`: leg, shoe, torso, arm, hand, neck, head).
+- **Camera modes** (`CameraMode`): chase, far chase, handlebar (first person). The first-person parts (`CockpitMesh`: drop bars, hoods, computer, gloved hands, forearms; for running swinging arms and a watch at eye height 1.62 m) hang as children of the camera; near plane 0.1 m in this view, 0.3 m otherwise. Running: camera 25 % closer, 10 km/h, 170 steps/min default.
+- Restrictions: no face, no cloth folds, no standing on the pedals, no second skin tone, no footprints, dust or step sounds.
+
+## 13. Frame budget, threading and consistency
+
+- **Builds** run in detached tasks: `.userInitiated` for terrain meshing and route chunks, `.utility` for map parsing and painting, water, detail meshes, far roads and thunder synthesis; results come back through `enqueue(label)` and are applied on the main thread by `runPendingWork` for **about 4 ms per frame**. A single job can take longer (a big building mesh in a Debug build), so each job has a label; the slowest is shown in the report.
+- **Generations and serials:** every asynchronous result carries the generation (course) or serial it started with and is dropped when the world has moved on (`finishWater`, `finishDetail`, `finishChunk` ...).
+- **Invalidation:** when a detail piece arrives, the road chunks and the detail and water meshes of that area are built again (`invalidate(window:)`); terrain is not.
+- **Audio:** `AVAudioSession.setActive` is called on a serial queue (`AudioSessionControl`) because it blocks.
+- **Main actor:** `PlaygroundScene` is `@MainActor`; the Kit has no actors.
+
+## 14. Settings
+
+**Screen stays on:** `PlaygroundView` sets `isIdleTimerDisabled` while it is on screen and restores the previous value when it goes away (no setting).
+
+`PlaygroundModel.Settings` (not stored between launches): season (auto or forced), time of day (golden hour default, custom hour), weather, road surface (fallback when the map has none), near grid step (1 = fine, default), plant density (0.1 to 1), `flipV` (default on, test switch). Outside `Settings`: speed, cadence, camera mode, sport, play/pause, side map on/off, cache size limit, "Clear tile and map cache". **Always on, no switch:** land cover, glaciers, water, other roads, road surface from the map, download in advance, map turning with the direction of travel.
+
+## 15. Measurement
+
+Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and peak), thermal state (now and worst), triangles, tiles, data downloaded, seconds waited for terrain, jobs run and queued, slowest job, road chunks built and failed tries, cache status, windows and detail pieces separately. The decision for the engine question is the 30-minute Release run on the iPhone 15 (open).
+
+## 16. Testing
+
+- All Kit logic is covered by Swift Testing in `Tests/ErgoLabKitTests/` (`LiveViewTests.swift`, about 275 tests in 37 suites for the live view; 569 tests in the whole package, all passing on 20 Dec).
+- Tests check geometry (triangle counts, positions on the right side of the road, normals pointing out), parsers (JSON snippets of Overpass answers), rules (probabilities, shares, levels), cache policy and the query text.
+- Not covered by any test: anything that needs RealityKit or a device (materials, haze bands, cloud alpha, work queue timing, audio, frame rate). That is why every object is **(device)** until a screenshot shows it.
+- Workflow (`CLAUDE.md`): `xcodegen generate`, build, run the tests, update `ARCHITECTURE.md` + copy, the progress log and, when needed, the plan, in the same commit; push at once (no CI until credits are back).
+
+## 17. Restrictions and known limits (all in one place)
+
+**Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
+**Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
+**Look:** unlit only (no real light, no shadows from objects, no normal maps, no reflections); no balconies, dormers, roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades and windmill sails move (lift cabins and chairs stand still); no level of detail for far scenery; no frame cap.
+**Weather:** mono thunder, no rain splashes, no snow settling, no wind, no stars or moon.
+**Platform:** RealityKit's texture origin and the cloud alpha channel are unverified (device); settings are not stored between launches.
+**Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
+
+## 18. Open and next
+
+1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
+2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
+3. Decide `flipV` after comparing the ground textures with it on and off.
+4. Then, in the order of the plan: frame cap, level of detail for far scenery, moving lift cabins, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces (boardwalk, stairs, sand), scenery lab screen, sound by surface, the HUD.

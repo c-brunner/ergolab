@@ -1,0 +1,10 @@
+# ErgoLab: standing rules for work in this repository
+
+- All plans live in git, in `Plans/`: `live-view-plan.md` (the plan), `live-view-progress.md` (log of what was done and what is open), `live-view-architecture.md` (technical reference of the detailed renderer: decisions, restrictions, features), `ergolab-architecture.md` (copy of `ARCHITECTURE.md`, made by `Tools/sync-plans.sh`), `app-store-preparation.md`, `release-rights-review.md` and `code-review-2026-11-28.md`. Every change updates `ARCHITECTURE.md` (and the copy), the progress log and, when scope, decisions or status of a plan change, that plan, in the same commit. A new plan gets a file in `Plans/` from the start.
+- Git is the only home of the plans and notes: there is no Claude project copy to keep up to date (the project "ErgoLab" was migrated into this repository on 20 Dec 2026 and is archived). Do not refer to `claude/...` documents; refer to `Plans/...`.
+- GitHub CI is not used until the credits are back: push every change at once, do not wait for CI.
+- Nothing is compiled by the assistant that edits this repository (no Swift toolchain there): after a change run `xcodegen generate`, build and run the tests (Cmd-U).
+- New source files start with `// SPDX-License-Identifier: MIT` and `// Copyright (c) 2026 Christian Brunner` (after the tools-version line or shebang). No copied third-party code; GPL projects may be read for protocol facts only. No titles, texts or effort curves of another app. New data sources get their credit in `NOTICE.md` and `CreditsView`.
+- The public repository is `github.com/c-brunner/ergolab`; `ergolab-ios` is the private development history. Never push the history, branches or tags of the private one to the public one.
+- `project.yml.example` is `project.yml` with placeholder identifiers: change both together.
+- No API keys, no GlassOS certificates, no secrets in the repository. No e-mail address and no Apple team ID in any file: the team ID lives in `Config/Local.xcconfig` (ignored by git) and in the `APPLE_TEAM_ID` secret.

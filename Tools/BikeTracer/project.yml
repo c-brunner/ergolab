@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Christian Brunner
+
+name: BikeTracer
+
+# Generate the Xcode project (run inside Tools/BikeTracer):
+#   brew install xcodegen      (once)
+#   xcodegen generate
+#   open BikeTracer.xcodeproj
+#
+# Signing: "Sign to Run Locally" is enough. No Apple developer account is needed for a Mac app you run yourself.
+
+options:
+  bundleIdPrefix: com.cbrunner
+  deploymentTarget:
+    macOS: "14.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: 1
+
+targets:
+  BikeTracer:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cbrunner.biketracer
+        INFOPLIST_FILE: Config/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/BikeTracer.entitlements
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: Bike Tracer
+        NSHumanReadableCopyright: "Copyright © 2026 Christian Brunner"
+        LSMinimumSystemVersion: "14.0"
+        NSBluetoothAlwaysUsageDescription: Bike Tracer connects to your exercise bike over Bluetooth to record its FTMS data.
+        NSLocalNetworkUsageDescription: Bike Tracer finds a treadmill on your network (DIRCON, Wahoo Direct Connect) and connects to it to test start and stop.
+        NSBonjourServices:
+          - _wahoo-fitness-tnp._tcp
+    entitlements:
+      path: Config/BikeTracer.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.device.bluetooth: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
+
+schemes:
+  BikeTracer:
+    build:
+      targets:
+        BikeTracer: all
+    run:
+      config: Debug

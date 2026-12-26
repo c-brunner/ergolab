@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+
+import Foundation
+import simd
+
+/// Splits a simple polygon (no holes) into triangles by ear clipping.
+public enum PolygonTriangulator {
+    /// Whether `point` lies inside the polygon (even-odd rule; a closing point equal to the first one is fine).
+    public static func contains(_ ring: [SIMD2<Double>], _ point: SIMD2<Double>) -> Bool {
+        guard ring.count >= 3 else { return false }
+        var inside = false
+        var previous = ring[ring.count - 1]
+        for current in ring {
+            if (current.y > point.y) != (previous.y > point.y),
+               point.x < (previous.x - current.x) * (point.y - current.y) / (previous.y - current.y) + current.x {
+                inside.toggle()
+            }
+            previous = current
+        }
+        return inside
+    }
+
+    /// Triangles as index triples into `ring` (a closing point equal to the first one is ignored). Counter-clockwise.
+    public static func triangulate(_ ring: [SIMD2<Double>]) -> [Int] {
+        var points = ring
+        if points.count > 1, points.first == points.last { points.removeLast() }
+        guard points.count >= 3 else { return [] }
+        var order = Array(0..<points.count)
+        if signedArea(points) < 0 { order.reverse() }
+
+        func cross(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) -> Double {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        }
+        var result: [Int] = []
+        while order.count > 3 {
+            var clipped = false
+            let count = order.count
+            for i in 0..<count {
+                let previous = order[(i + count - 1) % count], current = order[i], next = order[(i + 1) % count]
+                let a = points[previous], b = points[current], c = points[next]
+                if cross(a, b, c) <= 1e-9 { continue }                   // a reflex or flat corner is no ear
+                var blocked = false
+                for other in order where other != previous && other != current && other != next {
+                    let p = points[other]
+                    if cross(a, b, p) > 1e-9, cross(b, c, p) > 1e-9, cross(c, a, p) > 1e-9 { blocked = true; break }
+                }
+                if blocked { continue }
+                result += [previous, current, next]
+                order.remove(at: i)
+                clipped = true
+                break
+            }
+            if !clipped { order.remove(at: 0) }                          // a degenerate outline: drop a corner and go on
+        }
+        if order.count == 3 { result += order }
+        return result
+    }
+
+    public static func signedArea(_ points: [SIMD2<Double>]) -> Double {
+        var sum = 0.0
+        for i in 0..<points.count {
+            let a = points[i], b = points[(i + 1) % points.count]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return sum / 2
+    }
+
+    /// At most `maxPoints` points of the ring, evenly picked (clipping is slow for thousands of points).
+    public static func simplify(_ ring: [SIMD2<Double>], maxPoints: Int) -> [SIMD2<Double>] {
+        var points = ring
+        if points.count > 1, points.first == points.last { points.removeLast() }
+        guard points.count > maxPoints, maxPoints >= 3 else { return points }
+        let step = Double(points.count) / Double(maxPoints)
+        return (0..<maxPoints).map { points[min(Int(Double($0) * step), points.count - 1)] }
+    }
+}
+
+/// Flat water surfaces for lakes and ribbons for rivers, as meshes in scene units (x east, y up, z south).
+public enum WaterMesh {
+    public struct Result: Sendable {
+        public var mesh = MeshData()
+        /// Lakes and rivers left out because the terrain heights there are not loaded yet.
+        public var skipped = 0
+        /// Triangles of a water area on a slope that were left out because the ground there is too steep for water (a mapped outline that
+        /// reaches up a hillside would otherwise cover it with a pale sheet).
+        public var steepLeftOut = 0
+    }
+
+    /// Steepest ground (rise over run, 0.35 = 19 degrees) on which a draped water triangle is still drawn.
+    static let steepestWater = 0.35
+    /// A shore at one height around a hill: the terrain inside an outline that varies more than this (middle half, metres) is no lake.
+    static let widestLakeInterior = 8.0
+
+    /// `heightAt` gives the terrain height at a local position, `nil` where it is not loaded. A lake lies a little above the
+    /// low part of its shore (the elevation data is flat on a lake), a river a little above the ground.
+    /// `clip` (local metres) is the part of the world that is drawn: a lake with a long outline (more than `detailedOutlinePoints` points) is
+    /// filled in rows over its whole mapped outline, but only inside this box.
+    public static func build(_ data: OSMData, clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)? = nil,
+                             buildings: [[SIMD2<Double>]] = [], buildingMargin: Double = 3,
+                             heightAt: (_ east: Double, _ north: Double) -> Double?, lakeLift: Double = 0.25,
+                             riverLift: Double = 0.15, drapeLift: Double = 0.35) -> Result {
+        var result = Result()
+        let uv = ObjectPalette.uv(ObjectPalette.Index.water)
+        let up = SIMD3<Float>(0, 1, 0)
+
+        for polygon in data.polygons where polygon.landClass == .water {
+            let ring = PolygonTriangulator.simplify(polygon.ring, maxPoints: 300)
+            guard ring.count >= 3, abs(PolygonTriangulator.signedArea(ring)) > 200 else { continue }
+            var heights = ring.compactMap { heightAt($0.x, $0.y) }
+            guard heights.count * 2 >= ring.count else { result.skipped += 1; continue }
+            heights.sort()
+            let spread = heights[heights.count * 3 / 4] - heights[heights.count / 4]
+            // Only triangles inside the outline and outside the islands count: ear clipping of an outline that crosses itself (a ring joined
+            // from pieces, or reduced to 300 points) can give triangles that lie outside it, and those flooded a village.
+            let triangles = Self.insideTriangles(PolygonTriangulator.triangulate(ring), ring: ring, holes: polygon.holes)
+            // A lake whose shore is steep has shore points at very different heights (they fall on the bank or in the water), so the
+            // shore alone cannot tell a lake from a reservoir on a slope: the terrain inside the outline can (flat = a lake).
+            let inner = Self.interior(ring, heightAt: heightAt)
+            // A shore at one height can also surround a hill (an outline that was closed across a slope): then the terrain inside is
+            // not flat either, and the area is not a lake.
+            let flatShore = spread <= 3 && (inner?.spread ?? 0) <= Self.widestLakeInterior
+            let inside = (inner.map { $0.spread <= 3 } ?? false) ? inner?.median : nil
+            if flatShore || inside != nil {
+                // A lake: the elevation data is flat on it, so one level a little above the low part of the shore (or the middle of the
+                // flat terrain inside the outline).
+                var levelHeight = flatShore ? heights[heights.count / 4] : (inside ?? heights[heights.count / 4])
+                // Houses at the shore: the flat level stands above the coarse ground there (the elevation data is smoothed, the terrain
+                // along the route is lowered), so water that reached a wall flooded the house. Buildings near the lake are cut out of the
+                // surface (with a margin), which needs the row fill.
+                let nearby = Self.buildings(near: polygon.ring, clip: clip, in: buildings, margin: buildingMargin)
+                if polygon.ring.count > Self.detailedOutlinePoints || !nearby.isEmpty {
+                    // A long outline (a big lake such as the Woerthersee, 300 evenly picked points of it lie 150 m apart and cut across the
+                    // bays, so the water covered the shore, the road and the houses): fill the real outline in rows, with the level from the
+                    // shore near the drawn part.
+                    if polygon.ring.count > Self.detailedOutlinePoints,
+                       let local = Self.localShoreLevel(polygon.ring, clip: clip, heightAt: heightAt) { levelHeight = local }
+                    let level = Float(levelHeight + lakeLift)
+                    Self.addRows(ring: polygon.ring, holes: polygon.holes, clip: clip, level: level, uv: uv, mesh: &result.mesh, obstacles: nearby)
+                    continue
+                }
+                let level = Float(levelHeight + lakeLift)
+                var index = 0
+                while index + 2 < triangles.count {
+                    let a = ring[triangles[index]], b = ring[triangles[index + 1]], c = ring[triangles[index + 2]]
+                    let pa = SIMD3<Float>(Float(a.x), level, Float(-a.y)), pb = SIMD3<Float>(Float(b.x), level, Float(-b.y)),
+                        pc = SIMD3<Float>(Float(c.x), level, Float(-c.y))
+                    result.mesh.addFlatTriangle(pa, pb, pc, uv: uv, awayFrom: (pa + pb + pc) / 3 - up)
+                    index += 3
+                }
+            } else {
+                // A river bank or a reservoir on a slope: a flat level would float over the valley, so the surface follows the
+                // terrain. The triangles are cut into small ones first so that they can follow it.
+                // Houses beside it are left out of the surface (small triangles, so that the cut follows the walls).
+                let houses = Self.buildings(near: polygon.ring, clip: clip, in: buildings, margin: buildingMargin)
+                var maxEdge = max(25, (abs(PolygonTriangulator.signedArea(ring)) / 3000).squareRoot())
+                if !houses.isEmpty { maxEdge = min(maxEdge, 12) }
+                var complete = true
+                var index = 0
+                while index + 2 < triangles.count {
+                    let ok = addDraped(ring[triangles[index]], ring[triangles[index + 1]], ring[triangles[index + 2]], maxEdge: maxEdge,
+                                       depth: 0, heightAt: heightAt, lift: drapeLift, uv: uv, mesh: &result.mesh, steep: &result.steepLeftOut,
+                                       houses: houses)
+                    complete = complete && ok
+                    index += 3
+                }
+                if !complete { result.skipped += 1 }
+            }
+        }
+
+        for waterway in data.waterways where waterway.points.count >= 2 {
+            var complete = true
+            // Houses beside the river are cut out of it: the segments are cut into pieces of about 5 m and the pieces whose middle lies
+            // inside a (grown) house outline are left out.
+            let houses = Self.buildings(near: waterway.points, clip: clip, in: buildings, margin: buildingMargin)
+            for i in 0..<(waterway.points.count - 1) {
+                let a = waterway.points[i], b = waterway.points[i + 1]
+                let d = b - a
+                let length = hypot(d.x, d.y)
+                guard length > 0.5 else { continue }
+                guard let ha = heightAt(a.x, a.y), let hb = heightAt(b.x, b.y) else { complete = false; continue }
+                let side = SIMD2<Double>(-d.y, d.x) / length * (waterway.width / 2)
+                func corner(_ p: SIMD2<Double>, _ h: Double) -> SIMD3<Float> { SIMD3(Float(p.x), Float(h + riverLift), Float(-p.y)) }
+                let pieces = houses.isEmpty ? 1 : max(1, Int((length / 5).rounded(.up)))
+                for piece in 0..<pieces {
+                    let t0 = Double(piece) / Double(pieces), t1 = Double(piece + 1) / Double(pieces)
+                    let m = a + d * ((t0 + t1) / 2)
+                    if !houses.isEmpty, houses.contains(where: { PolygonTriangulator.contains($0, m) }) { continue }
+                    let s0 = a + d * t0, s1 = a + d * t1
+                    let h0 = ha + (hb - ha) * t0, h1 = ha + (hb - ha) * t1
+                    let p0 = corner(s0 + side, h0), p1 = corner(s0 - side, h0), p2 = corner(s1 - side, h1), p3 = corner(s1 + side, h1)
+                    result.mesh.addFlatQuad(p0, p1, p2, p3, uv: uv, awayFrom: (p0 + p2) / 2 - up)
+                }
+            }
+            if !complete { result.skipped += 1 }
+        }
+        return result
+    }
+
+    /// The outlines of the buildings whose box touches the box of the lake (and the drawn box), grown by `margin` metres around their middle.
+    static func buildings(near lake: [SIMD2<Double>], clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)?,
+                          in buildings: [[SIMD2<Double>]], margin: Double) -> [[SIMD2<Double>]] {
+        guard !buildings.isEmpty, !lake.isEmpty else { return [] }
+        var lo = lake[0], hi = lake[0]
+        for point in lake { lo = SIMD2(min(lo.x, point.x), min(lo.y, point.y)); hi = SIMD2(max(hi.x, point.x), max(hi.y, point.y)) }
+        if let clip { lo = SIMD2(max(lo.x, clip.minEast), max(lo.y, clip.minNorth)); hi = SIMD2(min(hi.x, clip.maxEast), min(hi.y, clip.maxNorth)) }
+        var result: [[SIMD2<Double>]] = []
+        for ring in buildings where ring.count >= 3 {
+            var bl = ring[0], bh = ring[0], sum = SIMD2<Double>(0, 0)
+            for point in ring { bl = SIMD2(min(bl.x, point.x), min(bl.y, point.y)); bh = SIMD2(max(bh.x, point.x), max(bh.y, point.y)); sum += point }
+            guard bh.x + margin >= lo.x, bl.x - margin <= hi.x, bh.y + margin >= lo.y, bl.y - margin <= hi.y else { continue }
+            let centre = sum / Double(ring.count)
+            let radius = max(ring.reduce(0.0) { $0 + hypot($1.x - centre.x, $1.y - centre.y) } / Double(ring.count), 1)
+            let grow = 1 + margin / radius
+            result.append(ring.map { centre + ($0 - centre) * grow })
+        }
+        return result
+    }
+
+    /// Outlines with more points than this are filled in rows (`addRows`) instead of by ear clipping on a reduced outline.
+    static let detailedOutlinePoints = 300
+
+    /// The level of a lake from the shore points inside the drawn box (a little around it): the lower quarter of their heights; `nil` with fewer
+    /// than 8 known heights.
+    static func localShoreLevel(_ ring: [SIMD2<Double>], clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)?,
+                                heightAt: (Double, Double) -> Double?) -> Double? {
+        var heights: [Double] = []
+        for point in ring {
+            if let clip, point.x < clip.minEast - 200 || point.x > clip.maxEast + 200 || point.y < clip.minNorth - 200 || point.y > clip.maxNorth + 200 { continue }
+            if let h = heightAt(point.x, point.y) { heights.append(h) }
+        }
+        guard heights.count >= 8 else { return nil }
+        heights.sort()
+        return heights[heights.count / 4]
+    }
+
+    /// Fills the outline (minus the holes) with horizontal strips of at most `maxRows` rows, each strip a rectangle per span between the
+    /// outline's crossings (even-odd rule, so islands stay out). The ends of a span follow the outline from the lower to the upper border of
+    /// the strip (a trapezoid), except next to a cut-out building, where they stay vertical; strips are 3 m high (more for an outline that is
+    /// more than `maxRows * 3` m high); only the part inside `clip` is built.
+    static func addRows(ring: [SIMD2<Double>], holes: [[SIMD2<Double>]], clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)?,
+                        level: Float, uv: SIMD2<Float>, mesh: inout MeshData, rowHeight: Double = 3, maxRows: Int = 1500,
+                        obstacles: [[SIMD2<Double>]] = []) {
+        var lowY = Double.infinity, highY = -Double.infinity
+        for point in ring { lowY = min(lowY, point.y); highY = max(highY, point.y) }
+        if let clip { lowY = max(lowY, clip.minNorth); highY = min(highY, clip.maxNorth) }
+        guard highY - lowY > 0.5 else { return }
+        let step = max(rowHeight, (highY - lowY) / Double(maxRows))
+        let rows = Int(((highY - lowY) / step).rounded(.up))
+        var crossings = [[Double]](repeating: [], count: rows)
+        // `phase` 0.5: the scanlines through the middle of the rows (rows of them); 0: through the row borders (rows + 1 of them).
+        func forEachCrossing(_ points: [SIMD2<Double>], phase: Double = 0.5, lines: Int? = nil, _ body: (Int, Double) -> Void) {
+            guard points.count >= 3 else { return }
+            let count = lines ?? rows
+            var previous = points[points.count - 1]
+            for current in points {
+                defer { previous = current }
+                let (lo, hi) = previous.y <= current.y ? (previous, current) : (current, previous)
+                guard hi.y > lo.y, hi.y > lowY, lo.y < highY else { continue }
+                // The scanlines whose y lies in [lo.y, hi.y).
+                let first = max(Int(((lo.y - lowY) / step - phase).rounded(.up)), 0)
+                let last = min(Int(((hi.y - lowY) / step - phase).rounded(.up)) - 1, count - 1)
+                guard first <= last else { continue }
+                for row in first...last {
+                    let y = lowY + (Double(row) + phase) * step
+                    body(row, lo.x + (y - lo.y) / (hi.y - lo.y) * (hi.x - lo.x))
+                }
+            }
+        }
+        func add(_ points: [SIMD2<Double>]) { forEachCrossing(points) { crossings[$0].append($1) } }
+        add(ring)
+        for hole in holes { add(hole) }
+        // The same outline cut along the row borders: a span whose two borders still have the same number of crossings gets slanted ends
+        // (a trapezoid), so that a diagonal shore is a straight line and not a staircase of 3 m steps.
+        var borders = [[Double]](repeating: [], count: rows + 1)
+        func addBorders(_ points: [SIMD2<Double>]) { forEachCrossing(points, phase: 0, lines: rows + 1) { borders[$0].append($1) } }
+        addBorders(ring)
+        for hole in holes { addBorders(hole) }
+        // The spans of each row that a building covers (every building on its own, even-odd), cut out of the water below.
+        var cuts = [[(Double, Double)]](repeating: [], count: rows)
+        for obstacle in obstacles {
+            var local: [Int: [Double]] = [:]
+            forEachCrossing(obstacle) { local[$0, default: []].append($1) }
+            for (row, values) in local {
+                let sorted = values.sorted()
+                var k = 0
+                while k + 1 < sorted.count { cuts[row].append((sorted[k], sorted[k + 1])); k += 2 }
+            }
+        }
+        let up = SIMD3<Float>(0, 1, 0)
+        for row in 0..<rows {
+            let xs = crossings[row].sorted()
+            let y0 = lowY + Double(row) * step, y1 = min(y0 + step, highY)
+            var spans: [(Double, Double)] = []
+            var i = 0
+            while i + 1 < xs.count { spans.append((xs[i], xs[i + 1])); i += 2 }
+            for cut in cuts[row] {
+                var rest: [(Double, Double)] = []
+                for span in spans {
+                    if cut.1 <= span.0 || cut.0 >= span.1 { rest.append(span); continue }
+                    if cut.0 > span.0 { rest.append((span.0, cut.0)) }
+                    if cut.1 < span.1 { rest.append((cut.1, span.1)) }
+                }
+                spans = rest
+            }
+            // The ends of the spans at the lower and the upper border of the row, when nothing was cut out of this row and the outline keeps its
+            // shape from one border to the other (the same number of crossings, and each span overlaps its partner).
+            var lower = spans.map { $0 }, upper = spans.map { $0 }
+            if cuts[row].isEmpty {
+                let b0 = borders[row].sorted(), b1 = borders[row + 1].sorted()
+                if b0.count == xs.count, b1.count == xs.count, y1 - y0 > step * 0.999 {
+                    var ok = true
+                    var low: [(Double, Double)] = [], high: [(Double, Double)] = []
+                    var k = 0
+                    while k + 1 < xs.count {
+                        low.append((b0[k], b0[k + 1])); high.append((b1[k], b1[k + 1]))
+                        if low[low.count - 1].1 < high[high.count - 1].0 || high[high.count - 1].1 < low[low.count - 1].0 { ok = false }
+                        k += 2
+                    }
+                    if ok { lower = low; upper = high }
+                }
+            }
+            for (spanIndex, span) in spans.enumerated() {
+                var x0 = lower[spanIndex].0, x1 = lower[spanIndex].1
+                var u0 = upper[spanIndex].0, u1 = upper[spanIndex].1
+                if let clip {
+                    x0 = max(x0, clip.minEast); x1 = min(x1, clip.maxEast)
+                    u0 = max(u0, clip.minEast); u1 = min(u1, clip.maxEast)
+                }
+                guard span.1 - span.0 > 0.01, x1 - x0 > 0.01 || u1 - u0 > 0.01 else { continue }
+                x1 = max(x1, x0); u1 = max(u1, u0)
+                let sw = SIMD3<Float>(Float(x0), level, Float(-y0)), se = SIMD3<Float>(Float(x1), level, Float(-y0))
+                let ne = SIMD3<Float>(Float(u1), level, Float(-y1)), nw = SIMD3<Float>(Float(u0), level, Float(-y1))
+                let centre = (sw + ne) / 2 - up
+                mesh.addFlatTriangle(sw, se, ne, uv: uv, awayFrom: centre)
+                mesh.addFlatTriangle(sw, ne, nw, uv: uv, awayFrom: centre)
+            }
+        }
+    }
+
+    /// The triangles (corner indices, three at a time) whose middle lies inside the outline and in none of its holes.
+    static func insideTriangles(_ indices: [Int], ring: [SIMD2<Double>], holes: [[SIMD2<Double>]]) -> [Int] {
+        var kept: [Int] = []
+        var index = 0
+        while index + 2 < indices.count {
+            let a = ring[indices[index]], b = ring[indices[index + 1]], c = ring[indices[index + 2]]
+            let middle = (a + b + c) / 3
+            if PolygonTriangulator.contains(ring, middle), !holes.contains(where: { PolygonTriangulator.contains($0, middle) }) {
+                kept.append(contentsOf: indices[index..<(index + 3)])
+            }
+            index += 3
+        }
+        return kept
+    }
+
+    /// The height of the flat terrain inside an outline, or `nil` when the terrain inside is not flat (or too little of it is known).
+    /// A grid of up to 20 x 20 points over the bounding box; the points inside the outline are sorted and the middle half must lie
+    /// within 3 m (the elevation data is flat on a lake). The level is the median.
+    static func interiorLevel(_ ring: [SIMD2<Double>], heightAt: (Double, Double) -> Double?) -> Double? {
+        guard let found = Self.interior(ring, heightAt: heightAt), found.spread <= 3 else { return nil }
+        return found.median
+    }
+
+    /// The spread (middle half) and the median of the terrain heights inside an outline, or `nil` when too little of it is known.
+    static func interior(_ ring: [SIMD2<Double>], heightAt: (Double, Double) -> Double?) -> (spread: Double, median: Double)? {
+        var low = ring[0], high = ring[0]
+        for point in ring { low = simd_min(low, point); high = simd_max(high, point) }
+        let steps = 20
+        var heights: [Double] = []
+        for i in 0..<steps {
+            for j in 0..<steps {
+                let point = SIMD2(low.x + (high.x - low.x) * (Double(i) + 0.5) / Double(steps),
+                                  low.y + (high.y - low.y) * (Double(j) + 0.5) / Double(steps))
+                guard PolygonTriangulator.contains(ring, point), let height = heightAt(point.x, point.y) else { continue }
+                heights.append(height)
+            }
+        }
+        guard heights.count >= 20 else { return nil }
+        heights.sort()
+        return (heights[heights.count * 3 / 4] - heights[heights.count / 4], heights[heights.count / 2])
+    }
+
+    /// A triangle cut (across its longest edge, again and again) until its edges are at most `maxEdge` long, each corner at the
+    /// terrain height plus `lift`. `false` if a corner is where the terrain is not loaded (that part is left out).
+    private static func addDraped(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, maxEdge: Double, depth: Int,
+                                  heightAt: (Double, Double) -> Double?, lift: Double, uv: SIMD2<Float>, mesh: inout MeshData,
+                                  steep: inout Int, houses: [[SIMD2<Double>]] = []) -> Bool {
+        let ab = simd_distance(a, b), bc = simd_distance(b, c), ca = simd_distance(c, a)
+        if max(ab, bc, ca) > maxEdge, depth < 30 {
+            // The longest edge runs from p to q; r is the corner opposite to it. The corners keep their order (and so the winding).
+            let (p, q, r) = ab >= bc && ab >= ca ? (a, b, c) : (bc >= ca ? (b, c, a) : (c, a, b))
+            let m = (p + q) / 2
+            let first = addDraped(p, m, r, maxEdge: maxEdge, depth: depth + 1, heightAt: heightAt, lift: lift, uv: uv, mesh: &mesh, steep: &steep, houses: houses)
+            let second = addDraped(m, q, r, maxEdge: maxEdge, depth: depth + 1, heightAt: heightAt, lift: lift, uv: uv, mesh: &mesh, steep: &steep, houses: houses)
+            return first && second
+        }
+        // A triangle that touches a house is left out.
+        if !houses.isEmpty {
+            let middle = (a + b + c) / 3
+            for house in houses where PolygonTriangulator.contains(house, middle) || PolygonTriangulator.contains(house, a)
+                || PolygonTriangulator.contains(house, b) || PolygonTriangulator.contains(house, c) { return true }
+        }
+        guard let ha = heightAt(a.x, a.y), let hb = heightAt(b.x, b.y), let hc = heightAt(c.x, c.y) else { return false }
+        // Water does not lie on a hillside: where the ground is steep the triangle is left out.
+        if max(ha, hb, hc) - min(ha, hb, hc) > steepestWater * max(ab, bc, ca, 1) {
+            steep += 1
+            return true
+        }
+        let pa = SIMD3<Float>(Float(a.x), Float(ha + lift), Float(-a.y)), pb = SIMD3<Float>(Float(b.x), Float(hb + lift), Float(-b.y)),
+            pc = SIMD3<Float>(Float(c.x), Float(hc + lift), Float(-c.y))
+        mesh.addFlatTriangle(pa, pb, pc, uv: uv, awayFrom: (pa + pb + pc) / 3 - SIMD3<Float>(0, 1, 0))
+        return true
+    }
+}

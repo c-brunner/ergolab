@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+//
+// The Apple team ID is not kept in git. Create Config/Local.xcconfig (ignored by git) with one line:
+//   DEVELOPMENT_TEAM = <your team ID>
+#include? "Local.xcconfig"

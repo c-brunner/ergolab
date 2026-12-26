@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+
+import Foundation
+import simd
+
+// Textures of the live view, computed on the CPU from heights and rules: the ground of a terrain tile, the sky, the
+// road and the colour table of the plants. Output is plain RGBA bytes; the app turns them into textures.
+
+private func rgb(_ r: Float, _ g: Float, _ b: Float) -> SIMD3<Float> { SIMD3(r, g, b) / 255 }
+
+private func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
+
+private func bytes(_ c: SIMD3<Float>) -> [UInt8] {
+    [UInt8(min(max(c.x, 0), 1) * 255), UInt8(min(max(c.y, 0), 1) * 255), UInt8(min(max(c.z, 0), 1) * 255), 255]
+}
+
+public struct GroundSample: Sendable, Equatable {
+    public var albedo: SIMD3<Float>
+    /// 0 ... 1
+    public var snow: Float
+    public var rock: Float
+}
+
+/// What the ground looks like at one point, from altitude, slope, noise and season (stylised, saturated colours).
+public enum GroundClassifier {
+    public static func sample(altitude: Float, slopeDegrees: Float, noiseLarge: Float, noiseMedium: Float, noiseFine: Float,
+                              season: LiveSeason, latitude: Double, land: LandClass = .unknown) -> GroundSample {
+        let treeline = Float(SeasonRules.treeline(latitude: latitude)) + (noiseLarge - 0.5) * 300
+        let snowLine = Float(SeasonRules.snowLine(season: season, latitude: latitude)) + (noiseLarge - 0.5) * 250
+
+        let forestFloor: SIMD3<Float>, meadow: SIMD3<Float>, meadowAlt: SIMD3<Float>
+        switch season {
+        case .spring: forestFloor = rgb(60, 98, 48); meadow = rgb(128, 182, 76); meadowAlt = rgb(96, 150, 60)
+        case .summer: forestFloor = rgb(44, 82, 42); meadow = rgb(102, 160, 62); meadowAlt = rgb(84, 138, 52)
+        case .autumn: forestFloor = rgb(72, 84, 42); meadow = rgb(152, 140, 64); meadowAlt = rgb(132, 112, 52)
+        case .winter: forestFloor = rgb(52, 64, 48); meadow = rgb(150, 138, 110); meadowAlt = rgb(128, 116, 94)
+        }
+        let scree = rgb(150, 142, 132), rock = rgb(128, 120, 112), rockDark = rgb(96, 90, 86)
+
+        var colour = mix(meadowAlt, meadow, smoothstep(0.35, 0.65, noiseMedium))
+        // Forest floor below the tree line, patchy near it.
+        let belowTreeline = 1 - smoothstep(treeline - 120, treeline + 40, altitude)
+        var forest = belowTreeline * (0.35 + 0.65 * smoothstep(0.35, 0.6, noiseLarge))
+        // Mapped land cover (OpenStreetMap) replaces the guess where it is known.
+        switch land {
+        case .forest: forest = max(forest, 0.9 * (1 - smoothstep(treeline + 100, treeline + 300, altitude)))
+        case .meadow, .farmland, .scrub, .urban: forest = 0
+        default: break
+        }
+        colour = mix(colour, forestFloor, forest)
+        // Golden larches below the tree line in autumn.
+        if season == .autumn {
+            let band = smoothstep(treeline - 350, treeline - 150, altitude) * (1 - smoothstep(treeline - 20, treeline + 80, altitude))
+            colour = mix(colour, rgb(196, 120, 44), band * smoothstep(0.4, 0.6, noiseMedium))
+        }
+        // Scree and rock high up and on slopes.
+        colour = mix(colour, scree, smoothstep(treeline + 350, treeline + 900, altitude + (noiseMedium - 0.5) * 150))
+        let screeSlope = smoothstep(26, 34, slopeDegrees) * smoothstep(treeline - 100, treeline + 300, altitude)
+        colour = mix(colour, scree, screeSlope * 0.8)
+        let rockAmount = smoothstep(33, 45, slopeDegrees + (noiseFine - 0.5) * 10)
+        // Rock shows layers: ledges and faces alternate every few metres of height, with a slow drift between grey and warm tones.
+        let ledge = smoothstep(-0.25, 0.25, sin(altitude * 0.55 + noiseMedium * 4))
+        let drift = 0.5 + 0.5 * sin(altitude * 0.13 + noiseLarge * 6)
+        let layered = mix(mix(rockDark, rock, ledge), rgb(150, 118, 94), drift * 0.3 * (0.4 + 0.6 * ledge))
+        colour = mix(colour, layered, rockAmount)
+        switch land {
+        case .farmland:
+            let tone = smoothstep(0.3, 0.7, noiseMedium)
+            colour = mix(colour, mix(meadow, rgb(176, 156, 84), tone), 0.7)
+        case .scrub: colour = mix(colour, rgb(86, 100, 52), 0.65)
+        case .urban: colour = mix(colour, rgb(150, 148, 140), 0.6)
+        case .scree: colour = mix(colour, scree, 0.9)
+        case .rock: colour = mix(colour, layered, 0.9)
+        case .glacier: colour = mix(colour, rgb(222, 234, 246), 0.9)
+        case .water:
+            let lake = mix(rgb(40, 92, 138), rgb(74, 130, 174), noiseFine)
+            colour = season == .winter ? mix(lake, rgb(206, 222, 234), 0.6) : lake
+        default: break
+        }
+        colour = mix(colour, rock, smoothstep(2500, 3000, altitude) * 0.6)
+
+        // Snow lies on flat ground above the snow line and slides off steep rock.
+        var snow = smoothstep(snowLine - 150, snowLine + 150, altitude + (noiseMedium - 0.5) * 200)
+        snow *= 1 - 0.8 * smoothstep(40, 58, slopeDegrees)
+        if land != .water { colour = mix(colour, rgb(240, 244, 250), smoothstep(0.3, 0.6, snow)) }
+        // Snow patches stay on the ledges of rock faces well below the snow line.
+        let ledgeSnow = rockAmount * ledge * smoothstep(snowLine - 500, snowLine - 150, altitude) * smoothstep(0.35, 0.65, noiseFine)
+        colour = mix(colour, rgb(236, 240, 248), land == .water ? 0 : ledgeSnow * 0.85)
+
+        colour *= 0.92 + 0.16 * noiseFine
+        return GroundSample(albedo: colour, snow: snow, rock: rockAmount)
+    }
+}
+
+public struct GroundBakeSettings: Sendable {
+    public var environment: LiveEnvironment
+    /// Ground metres per height pixel of this tile.
+    public var metersPerPixel: Double
+    /// World position of the tile's pixel (0, 0) in web-mercator metres, and the size of one pixel in them: noise runs on
+    /// these so that colours continue across tile borders and zoom levels.
+    public var noiseOriginX: Double
+    public var noiseOriginY: Double
+    public var noiseStep: Double
+    /// 0 = clear, 1 = fully the haze colour (far rings are hazier: atmospheric perspective).
+    public var haze: Float
+    /// Height pixels per output pixel (2 gives a texture with half the width).
+    public var stride: Int
+    /// Mapped land cover, with the local position (metres east, north) of height pixel (0, 0) and the change per pixel to the
+    /// east (x) and to the south (y). Without a map the ground is guessed from altitude and slope.
+    public var landCover: LandCoverMap?
+    public var pixelOrigin = SIMD2<Double>(0, 0)
+    public var pixelEast = SIMD2<Double>(1, 0)
+    public var pixelSouth = SIMD2<Double>(0, -1)
+
+    public init(environment: LiveEnvironment, metersPerPixel: Double, noiseOriginX: Double, noiseOriginY: Double, noiseStep: Double,
+                haze: Float, stride: Int = 1, landCover: LandCoverMap? = nil, pixelOrigin: SIMD2<Double> = SIMD2(0, 0),
+                pixelEast: SIMD2<Double> = SIMD2(1, 0), pixelSouth: SIMD2<Double> = SIMD2(0, -1)) {
+        self.environment = environment
+        self.metersPerPixel = metersPerPixel
+        self.noiseOriginX = noiseOriginX
+        self.noiseOriginY = noiseOriginY
+        self.noiseStep = noiseStep
+        self.haze = haze
+        self.stride = max(stride, 1)
+        self.landCover = landCover
+        self.pixelOrigin = pixelOrigin
+        self.pixelEast = pixelEast
+        self.pixelSouth = pixelSouth
+    }
+}
+
+public enum GroundBaker {
+    /// The ground colours of a tile, lit by the sun (relief shading and cast shadows are baked in), as RGBA bytes,
+    /// `size / stride` pixels wide. Row 0 is the northern edge.
+    public static func bake(heights: [Float], size: Int, settings s: GroundBakeSettings) -> [UInt8] {
+        precondition(heights.count == size * size)
+        let out = max(size / s.stride, 1)
+        var pixels = [UInt8](repeating: 255, count: out * out * 4)
+        let env = s.environment
+        let mpp = Float(s.metersPerPixel)
+        let az = Float(env.sunAzimuth * .pi / 180), el = Float(env.sunElevation * .pi / 180)
+        let sunDirection = SIMD3<Float>(sin(az) * cos(el), cos(az) * cos(el), sin(el))     // east, north, up
+        let tanElevation = tan(max(el, 0.02))
+        let sunUp = env.sunElevation > 1 && env.sky.sunVisibility > 0.3
+        let sunColour = SunLight.color(elevation: env.sunElevation) * SunLight.strength(elevation: env.sunElevation) * env.sky.sunVisibility
+        let ambient = SunLight.ambient(elevation: env.sunElevation) * (1 + 0.25 * (1 - env.sky.sunVisibility))
+        let ambientTint = SIMD3<Float>(0.84, 0.92, 1.0)
+        let hazeColour = SkyBaker.horizonColor(sunElevation: env.sunElevation, sky: env.sky)
+        let hazeAmount = env.sky.haze(base: s.haze)
+        let dEast = sin(az), dSouth = -cos(az)         // the way to the sun in pixel steps (x east, y south)
+
+        func h(_ i: Int, _ j: Int) -> Float { heights[min(max(j, 0), size - 1) * size + min(max(i, 0), size - 1)] }
+
+        for oy in 0..<out {
+            let j = oy * s.stride
+            for ox in 0..<out {
+                let i = ox * s.stride
+                let here = h(i, j)
+                let step = s.stride
+                let gradientEast = (h(i + step, j) - h(i - step, j)) / (2 * Float(step) * mpp)
+                let gradientSouth = (h(i, j + step) - h(i, j - step)) / (2 * Float(step) * mpp)
+                let slope = atan(hypot(gradientEast, gradientSouth)) * 180 / .pi
+                let normal = simd_normalize(SIMD3<Float>(-gradientEast, gradientSouth, 1))       // east, north, up
+
+                let wx = s.noiseOriginX + Double(i) * s.noiseStep, wy = s.noiseOriginY + Double(j) * s.noiseStep
+                let large = Float(ValueNoise.fbm(wx / 900, wy / 900, octaves: 2, seed: 11))
+                let medium = Float(ValueNoise.fbm(wx / 120, wy / 120, octaves: 2, seed: 23))
+                let fine = Float(ValueNoise.noise(wx / 9, wy / 9, seed: 37))
+                var land = LandClass.unknown
+                if let cover = s.landCover {
+                    let east = s.pixelOrigin.x + Double(i) * s.pixelEast.x + Double(j) * s.pixelSouth.x
+                    let north = s.pixelOrigin.y + Double(i) * s.pixelEast.y + Double(j) * s.pixelSouth.y
+                    land = cover.landClass(east: east, north: north)
+                }
+                let ground = GroundClassifier.sample(altitude: here, slopeDegrees: slope, noiseLarge: large, noiseMedium: medium,
+                                                     noiseFine: fine, season: env.season, latitude: env.latitude, land: land)
+
+                var direct = max(simd_dot(normal, sunDirection), 0)
+                if sunUp, direct > 0 {
+                    // Cast shadow: walk towards the sun over the height grid.
+                    var distance: Float = 0
+                    var k = 1
+                    while k <= 40 {
+                        let pixels = Float(k) * 2 * Float(s.stride)
+                        let x = Float(i) + dEast * pixels, y = Float(j) + dSouth * pixels
+                        if x < 0 || y < 0 || x > Float(size - 1) || y > Float(size - 1) { break }
+                        distance = pixels * mpp
+                        if h(Int(x), Int(y)) > here + distance * tanElevation + 1 { direct *= 0.25; break }
+                        k += 1
+                    }
+                }
+                var light = ambientTint * ambient + sunColour * (direct * 0.85)
+                light = simd_min(light, SIMD3<Float>(repeating: 1.25))
+                var colour = ground.albedo * light
+                colour = mix(colour, hazeColour, hazeAmount)
+                let base = (oy * out + ox) * 4
+                let rgba = bytes(colour)
+                pixels[base] = rgba[0]; pixels[base + 1] = rgba[1]; pixels[base + 2] = rgba[2]
+            }
+        }
+        return pixels
+    }
+}
+
+public enum SkyBaker {
+    private struct Key { let elevation: Double; let zenith: SIMD3<Float>; let horizon: SIMD3<Float> }
+
+    // Sky colours by the elevation of the sun.
+    private static let keys: [Key] = [
+        Key(elevation: -14, zenith: rgb(4, 6, 18), horizon: rgb(14, 20, 45)),
+        Key(elevation: -4, zenith: rgb(30, 40, 85), horizon: rgb(120, 84, 120)),
+        Key(elevation: 3, zenith: rgb(70, 100, 175), horizon: rgb(255, 170, 110)),
+        Key(elevation: 15, zenith: rgb(80, 124, 200), horizon: rgb(255, 205, 150)),
+        Key(elevation: 40, zenith: rgb(62, 118, 206), horizon: rgb(178, 208, 236))
+    ]
+
+    private static func colours(sunElevation e: Double, sky: SkyConditions) -> (zenith: SIMD3<Float>, horizon: SIMD3<Float>) {
+        var result: (zenith: SIMD3<Float>, horizon: SIMD3<Float>)
+        if e <= keys[0].elevation {
+            result = (keys[0].zenith, keys[0].horizon)
+        } else if let last = keys.last, e >= last.elevation {
+            result = (last.zenith, last.horizon)
+        } else {
+            result = (keys[0].zenith, keys[0].horizon)
+            for (a, b) in zip(keys, keys.dropFirst()) where e <= b.elevation {
+                let t = Float((e - a.elevation) / (b.elevation - a.elevation))
+                result = (mix(a.zenith, b.zenith, t), mix(a.horizon, b.horizon, t))
+                break
+            }
+        }
+        // Cloud and fog turn the sky grey (a little cool) and make the zenith as light as the horizon.
+        let grey = sky.greyness
+        if grey > 0 {
+            let horizonLight = (result.horizon.x + result.horizon.y + result.horizon.z) / 3
+            let zenithLight = (result.zenith.x + result.zenith.y + result.zenith.z) / 3
+            let horizonGrey = SIMD3<Float>(horizonLight * 0.97, horizonLight, horizonLight * 1.04)
+            let zenithLevel = zenithLight * 0.4 + horizonLight * 0.6
+            let zenithGrey = SIMD3<Float>(zenithLevel * 0.96, zenithLevel, zenithLevel * 1.05)
+            result.horizon = mix(result.horizon, horizonGrey, grey)
+            result.zenith = mix(mix(result.zenith, zenithGrey, grey), result.horizon, Float(sky.fog) * 0.8)
+        }
+        return result
+    }
+
+    /// The colour of the sky at the horizon (also the haze colour of far terrain).
+    public static func horizonColor(sunElevation: Double, sky: SkyConditions = SkyConditions(cloudCover: 0, fog: 0)) -> SIMD3<Float> {
+        colours(sunElevation: sunElevation, sky: sky).horizon
+    }
+
+    /// The cloud layer seen from below: `value` is the raw noise (0 ... 1, for shading) and `density` how much cloud there is
+    /// (0 = blue sky, 1 = solid). The layer is a flat plane overhead, so clouds shrink towards the horizon like in a photo.
+    /// `shift` moves the look-up in the plane (used to look towards the sun for the shading). Zero for `direction.y <= 0`.
+    public static func cloudField(direction: SIMD3<Float>, cover: Double, shift: SIMD2<Double> = .zero) -> (value: Float, density: Float) {
+        guard cover > 0.001, direction.y > 0.01 else { return (0, 0) }
+        let scale = 2.4 / (Double(direction.y) + 0.14)
+        let x = Double(direction.x) * scale + 31.7 + shift.x, y = Double(direction.z) * scale - 12.3 + shift.y
+        let detail = ValueNoise.fbm(x, y, octaves: 4, seed: 77)
+        let groups = ValueNoise.fbm(x * 0.35 + 9, y * 0.35, octaves: 2, seed: 5)
+        let value = Float(detail * 0.72 + groups * 0.28)
+        let threshold = Float(0.84 - 0.62 * cover)
+        return (value, smoothstep(threshold, threshold + 0.16, value))
+    }
+
+    /// Just the density of `cloudField`.
+    public static func cloudDensity(direction: SIMD3<Float>, cover: Double) -> Float { cloudField(direction: direction, cover: cover).density }
+
+    /// An equirectangular sky: x = azimuth 0 ... 360 degrees from north, row 0 = straight up, the last row = 10 degrees
+    /// below the horizon (the same mapping as `SkyDomeMesh`). Gradient, glow and disc of the sun, then the clouds on top
+    /// (so a cloud in front of the sun hides it), shaded by looking through the cloud layer towards the sun.
+    public static func bake(width: Int, height: Int, environment env: LiveEnvironment, layer: SkyLayer = .all) -> [UInt8] {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let sky = env.sky
+        let (zenith, horizon) = colours(sunElevation: env.sunElevation, sky: sky)
+        let sunAz = Float(env.sunAzimuth * .pi / 180), sunEl = Float(env.sunElevation * .pi / 180)
+        let sun = SIMD3<Float>(sin(sunAz) * cos(sunEl), sin(sunEl), -cos(sunAz) * cos(sunEl))
+        let glowColour = SunLight.color(elevation: env.sunElevation)
+        let sunStrength = SunLight.strength(elevation: env.sunElevation + 6)
+        let greyAmount: Float = env.season == .winter ? 0.12 : 0
+        let fogDimming = 1 - 0.7 * Float(sky.fog)
+
+        // Clouds: lit by the sun (white at midday, orange low down), their shade bluish grey; dark at night.
+        let dayLight = smoothstep(-8, 12, Float(env.sunElevation))
+        let litColour = glowColour * (0.22 + 0.8 * dayLight)
+        let shadeColour = mix(zenith, horizon, 0.5) * 0.55 + SIMD3<Float>(repeating: 0.06 * dayLight)
+        let towardSun = SIMD2<Double>(Double(sun.x), Double(sun.z))
+        let towardLength = max(hypot(towardSun.x, towardSun.y), 1e-3)
+        let shift = towardSun / towardLength * 0.22
+        let drawsClouds = sky.cloudCover > 0.001
+
+        // Cloud layer: pixels without cloud keep a neutral cloud colour (alpha 0), so that smoothing at the edges does not darken.
+        let emptyCloud = mix(shadeColour, litColour, 0.6)
+        for row in 0..<height {
+            let elevation = 90 - 100 * Double(row) / Double(max(height - 1, 1))
+            let e = Float(elevation * .pi / 180)
+            let up = Float(max(elevation, 0) / 90)
+            var base = mix(horizon, zenith, pow(up, 0.55))
+            if elevation < 0 { base = horizon * 0.6 }
+            for column in 0..<width {
+                let a = Float(column) / Float(max(width - 1, 1)) * 2 * .pi
+                let direction = SIMD3<Float>(sin(a) * cos(e), sin(e), -cos(a) * cos(e))
+                let angle = acos(min(max(simd_dot(direction, sun), -1), 1))
+                var colour = base
+                var glow: Float = 0
+                if env.sunElevation > -6 {
+                    glow = (0.55 * exp(-pow(angle / 0.45, 2)) + 0.25 * exp(-pow(angle / 1.1, 2))) * fogDimming
+                    colour += glowColour * glow * SunLight.strength(elevation: env.sunElevation + 6)
+                    if env.sunElevation > 0 {
+                        // The disc (about 1.3 degrees) with a soft edge and a small bloom; fog softens it.
+                        let disc = smoothstep(0.024, 0.016, angle) * (1 - 0.6 * Float(sky.fog))
+                        let bloom = 0.45 * exp(-pow(angle / 0.06, 2)) * fogDimming
+                        let discColour = mix(SIMD3<Float>(repeating: 1), glowColour * 1.15, 0.3)
+                        colour = mix(colour + glowColour * bloom * sunStrength, discColour, disc)
+                    }
+                }
+                // The colours of the layers are clamped before they are mixed, so that the base and the cloud layer (each stored in bytes) add
+                // up to the whole sky.
+                colour = simd_clamp(colour, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
+                var alpha: Float = 1
+                if layer == .clouds {
+                    colour = emptyCloud
+                    alpha = 0
+                }
+                if layer != .base, drawsClouds, elevation > 0 {
+                    let field = cloudField(direction: direction, cover: sky.cloudCover)
+                    if field.density > 0.004 {
+                        let toward = cloudField(direction: direction, cover: sky.cloudCover, shift: shift).density
+                        // Thick cloud between here and the sun means shade; the raw value adds mottling (important when it is overcast).
+                        var light = 1 - min(max((toward - field.density) * 1.8 + field.density * 0.4 + (0.55 - field.value) * 0.9, 0), 0.85)
+                        light = min(light, 1)
+                        var cloud = mix(shadeColour, litColour, light)
+                        cloud *= 1 - 0.3 * sky.greyness
+                        cloud += glowColour * (glow * 0.5 * (1 - field.density * 0.5)) * sunStrength            // bright rims near the sun
+                        cloud = simd_clamp(cloud, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
+                        let fade = smoothstep(0.0, 0.12, sin(e))
+                        if layer == .clouds {
+                            colour = cloud
+                            alpha = field.density * fade
+                        } else {
+                            colour = mix(colour, cloud, field.density * fade)
+                        }
+                    }
+                }
+                if greyAmount > 0 {
+                    let grey = (colour.x + colour.y + colour.z) / 3
+                    colour = mix(colour, SIMD3<Float>(repeating: grey), greyAmount)
+                }
+                let index = (row * width + column) * 4
+                let rgba = bytes(colour)
+                pixels[index] = rgba[0]; pixels[index + 1] = rgba[1]; pixels[index + 2] = rgba[2]
+                if layer == .clouds { pixels[index + 3] = UInt8(min(max(alpha, 0), 1) * 255) }
+            }
+        }
+        return pixels
+    }
+}
+
+/// Which part of the sky a bake draws: everything, the sky and sun without clouds, or only the clouds (alpha = how much cloud).
+public enum SkyLayer: Sendable { case all, base, clouds }
+
+public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
+    case asphalt, gravel
+    public var id: String { rawValue }
+    public var title: String { self == .asphalt ? "Asphalt road" : "Gravel road" }
+    /// Width of the ribbon in metres.
+    public var width: Float { self == .asphalt ? 6 : 4.5 }
+    /// Length of the texture along the road in metres.
+    public static let textureLength: Float = 12
+}
+
+public enum RoadTextureBaker {
+    /// A road texture: x across the road (left to right), rows along it (one texture length). Asphalt has edge lines and a
+    /// dashed centre line; gravel has wheel ruts and edges that fade into the verge.
+    public static func bake(surface: RoadSurface, width: Int = 128, height: Int = 256) -> [UInt8] {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for row in 0..<height {
+            let v = Float(row) / Float(height)
+            for column in 0..<width {
+                let u = Float(column) / Float(width - 1)
+                let grain = Float(ValueNoise.noise(Double(column) * 0.9, Double(row) * 0.9, seed: 5))
+                let fine = Float(ValueNoise.noise(Double(column) * 0.15, Double(row) * 0.15, seed: 9))
+                var colour: SIMD3<Float>
+                switch surface {
+                case .asphalt:
+                    colour = rgb(64, 66, 70) * (0.88 + 0.24 * grain) * (0.94 + 0.12 * fine)
+                    // Slightly lighter worn lanes, darker patches.
+                    colour *= 1 - 0.07 * smoothstep(0.1, 0.0, abs(u - 0.5) - 0.38)
+                    let edge = (u > 0.05 && u < 0.075) || (u > 0.925 && u < 0.95)
+                    let dash = abs(u - 0.5) < 0.012 && v < 0.34
+                    if edge || dash { colour = rgb(232, 232, 226) * (0.92 + 0.08 * grain) }
+                case .gravel:
+                    colour = rgb(178, 158, 128) * (0.84 + 0.3 * grain) * (0.93 + 0.14 * fine)
+                    let rut = max(smoothstep(0.07, 0.0, abs(u - 0.3)), smoothstep(0.07, 0.0, abs(u - 0.7)))
+                    colour *= 1 - 0.18 * rut
+                    let verge = smoothstep(0.12, 0.0, min(u, 1 - u))
+                    colour = mix(colour, rgb(104, 128, 70), verge * 0.85)
+                }
+                let index = (row * width + column) * 4
+                let rgba = bytes(colour)
+                pixels[index] = rgba[0]; pixels[index + 1] = rgba[1]; pixels[index + 2] = rgba[2]
+            }
+        }
+        return pixels
+    }
+}
+
+/// The colours of plants and details: one row of colours; meshes point into it with a texture coordinate, so all
+/// of them share one material.
+public enum ObjectPalette {
+    public static let count = 61
+    public enum Index {
+        public static let trunk = 0, coniferDark = 1, coniferMid = 2, coniferLight = 3, tuft = 4, tuftLight = 5
+        public static let rock = 6, rockDark = 7, flowerYellow = 8, flowerPink = 9, flowerWhite = 10
+        public static let rail = 11, post = 12, larch = 13, snow = 14, bare = 15
+        public static let leaf = 16, leafLight = 17, birch = 18, skin = 19, jersey = 20, shorts = 21, helmet = 22
+        public static let tyre = 23, frame = 24, metal = 25, bush = 26, postRed = 27, postWhite = 28, water = 29
+        public static let wallWhite = 30, wallWood = 31, wallStone = 32, roofRed = 33, roofGrey = 34, roofBrown = 35, window = 36
+        /// Streets, paths and railways from the map.
+        public static let asphalt = 37, footpath = 38, gravelRoad = 39, ballast = 40, platform = 41
+        /// More wall and roof colours, for what the map says about a building.
+        public static let wallYellow = 42, wallBrick = 43, wallConcrete = 44, wallBeige = 45, wallPink = 46, wallGlass = 47
+        public static let roofDark = 48, roofGreen = 49, roofOrange = 50
+        /// Building details: window frames, light trim (sills, floor bands, cornices), stone plinth, shutters, wooden balcony.
+        public static let frameWhite = 51, trimLight = 52, plinth = 53, shutterGreen = 54, shutterBrown = 55, shutterRed = 56, balconyWood = 57
+        /// Curtains behind some windows (a lighter colour than the dark glass).
+        public static let curtain = 58
+        /// More flower colours for the meadows.
+        public static let flowerBlue = 59, flowerRed = 60
+    }
+
+    public static func uv(_ index: Int) -> SIMD2<Float> { SIMD2((Float(index) + 0.5) / Float(count), 0.5) }
+
+    public static func colors(season: LiveSeason) -> [SIMD3<Float>] {
+        var c: [SIMD3<Float>] = [
+            rgb(96, 68, 46), rgb(30, 94, 46), rgb(48, 128, 58), rgb(84, 162, 80), rgb(84, 142, 58), rgb(120, 170, 70),
+            rgb(138, 132, 124), rgb(98, 94, 92), rgb(246, 214, 60), rgb(232, 120, 170), rgb(245, 245, 240),
+            rgb(170, 172, 176), rgb(80, 80, 84), rgb(86, 140, 62), rgb(245, 248, 252), rgb(110, 100, 92),
+            rgb(84, 152, 54), rgb(134, 192, 72), rgb(226, 222, 210), rgb(226, 172, 132), rgb(232, 84, 40), rgb(38, 40, 48),
+            rgb(240, 240, 244), rgb(28, 28, 30), rgb(30, 92, 196), rgb(165, 168, 174), rgb(58, 104, 50), rgb(205, 40, 40),
+            rgb(236, 236, 232), rgb(52, 112, 164),
+            rgb(236, 230, 214), rgb(150, 108, 72), rgb(180, 174, 164), rgb(176, 72, 54), rgb(92, 96, 104), rgb(116, 78, 58), rgb(48, 66, 90),
+            rgb(66, 68, 74), rgb(186, 180, 168), rgb(156, 142, 118), rgb(112, 106, 100), rgb(176, 176, 172),
+            rgb(236, 214, 150), rgb(172, 92, 72), rgb(176, 176, 174), rgb(222, 200, 170), rgb(222, 170, 160), rgb(150, 176, 196),
+            rgb(58, 60, 66), rgb(84, 124, 104), rgb(200, 110, 60),
+            rgb(238, 234, 224), rgb(214, 208, 194), rgb(128, 122, 114), rgb(62, 108, 70), rgb(112, 74, 50), rgb(150, 56, 46), rgb(140, 100, 66),
+            rgb(206, 190, 158),
+            rgb(96, 128, 214), rgb(214, 62, 56)
+        ]
+        switch season {
+        case .spring: c[Index.tuft] = rgb(110, 170, 70); c[Index.tuftLight] = rgb(150, 195, 90); c[Index.larch] = rgb(150, 200, 80)
+            c[Index.leaf] = rgb(130, 190, 80); c[Index.leafLight] = rgb(175, 215, 110); c[Index.bush] = rgb(90, 150, 65)
+        case .summer: break
+        case .autumn: c[Index.tuft] = rgb(150, 130, 60); c[Index.tuftLight] = rgb(180, 150, 70); c[Index.larch] = rgb(214, 140, 40)
+            c[Index.leaf] = rgb(196, 118, 38); c[Index.leafLight] = rgb(228, 170, 52); c[Index.bush] = rgb(140, 105, 50)
+        case .winter: for roof in [Index.roofRed, Index.roofGrey, Index.roofBrown, Index.roofDark, Index.roofGreen, Index.roofOrange] { c[roof] = rgb(232, 236, 242) }
+            c[Index.water] = rgb(200, 218, 232); c[Index.tuft] = rgb(150, 138, 108); c[Index.tuftLight] = rgb(175, 165, 135); c[Index.larch] = rgb(140, 120, 100)
+            c[Index.leaf] = rgb(110, 100, 92); c[Index.leafLight] = rgb(120, 110, 100); c[Index.bush] = rgb(120, 108, 96)
+        }
+        return c
+    }
+
+    /// `count` x 1 pixels, RGBA.
+    public static func rgba(season: LiveSeason) -> [UInt8] { colors(season: season).flatMap { bytes($0) } }
+
+    /// Brightness of the rows of the shaded colour table. The cyclist and the runner are not lit by the scene (lit, their colours turned
+    /// pale in the sun); the shading comes from the table instead: a surface looks at a row by the direction it faces. Plants, rocks and houses
+    /// use row 0, the full colour.
+    public static let shadeBrightness: [Float] = [1.0, 0.86, 0.72, 0.58]
+    public static var shadeRows: Int { shadeBrightness.count }
+    private static let shadeLight = simd_normalize(SIMD3<Float>(-0.35, 0.85, 0.40))
+
+    /// The texture coordinate (v) for a smooth surface with this normal (the table is sampled between its
+    /// rows, so the brightness runs smoothly over a rounded body instead of in four steps). Row centres lie at (row + 0.5) / `shadeRows`.
+    public static func shadeCoordinate(normal: SIMD3<Float>) -> Float {
+        let length = simd_length(normal)
+        guard length > 1e-6 else { return 0.5 / Float(shadeRows) }
+        let h = simd_dot(normal / length, shadeLight) * 0.5 + 0.5
+        let row = min(max(1 - h, 0), 1) * Float(shadeRows - 1)
+        return (row + 0.5) / Float(shadeRows)
+    }
+
+    /// The colour table with one row per brightness (`count` x `shadeRows` pixels, RGBA); `factor` darkens everything when the sun is low.
+    public static func shadedRGBA(season: LiveSeason, factor: Float = 1) -> [UInt8] {
+        let colours = colors(season: season)
+        var result: [UInt8] = []
+        result.reserveCapacity(colours.count * shadeRows * 4)
+        for brightness in shadeBrightness {
+            for colour in colours { result += bytes(colour * brightness * factor) }
+        }
+        return result
+    }
+
+    /// The colour table for the cyclist and the runner: the scenery table with bright, saturated clothes and bike so that the figure stands out
+    /// in every season and weather (the scenery colours are toned down by the season; the figure is not).
+    public static func figureColors(season: LiveSeason) -> [SIMD3<Float>] {
+        var c = colors(season: season)
+        c[Index.jersey] = rgb(255, 60, 20)          // vivid red-orange
+        c[Index.shorts] = rgb(20, 70, 210)          // vivid blue
+        c[Index.helmet] = rgb(255, 214, 0)          // bright yellow
+        c[Index.frame] = rgb(0, 150, 255)           // bright blue bike
+        c[Index.skin] = rgb(240, 184, 140)
+        c[Index.postWhite] = rgb(255, 255, 255)     // the runner's bib
+        c[Index.postRed] = rgb(255, 40, 40)         // the runner's cap
+        return c
+    }
+
+    public static func figureRGBA(season: LiveSeason) -> [UInt8] { figureColors(season: season).flatMap { bytes($0) } }
+
+    /// The figure's colours with one row per brightness, like `shadedRGBA` (the figure is not dimmed by the time of day, but it is shaded by
+    /// the direction of each face, so that its rounded limbs show their form).
+    public static func figureShadedRGBA(season: LiveSeason) -> [UInt8] {
+        let colours = figureColors(season: season)
+        var result: [UInt8] = []
+        result.reserveCapacity(colours.count * shadeRows * 4)
+        for brightness in shadeBrightness {
+            for colour in colours { result += bytes(colour * brightness) }
+        }
+        return result
+    }
+}

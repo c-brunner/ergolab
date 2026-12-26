@@ -1,0 +1,1905 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+
+import Foundation
+import RealityKit
+import simd
+import UIKit
+import ErgoLabKit
+
+/// The 3D scene of the Playground tab (the live view spike, see Plans/live-view-plan.md): terrain streamed along the
+/// route, a road ribbon, plants and rocks, a sky, and a camera that follows a simulated rider. It does not touch the real
+/// live workout. All sizes are metres, x east, y up, z south.
+@MainActor
+final class PlaygroundScene {
+    private struct Ring {
+        let zoom: Int
+        /// Terrain tiles around the rider's tile (a 3 x 3 block).
+        let radius: Int
+        let textureStride: Int
+        /// Coarse levels sit under finer ones.
+        let drop: Float
+        let skirt: Float
+        let haze: Float
+    }
+
+    private static let rings: [Int: Ring] = [
+        14: Ring(zoom: 14, radius: 1, textureStride: 1, drop: 0, skirt: 25, haze: 0.0),
+        12: Ring(zoom: 12, radius: 1, textureStride: 2, drop: 12, skirt: 60, haze: 0.3),
+        10: Ring(zoom: 10, radius: 1, textureStride: 2, drop: 40, skirt: 200, haze: 0.62)
+    ]
+    private static let maxNearTiles = 14
+    private static let chunkLength = 250.0
+    private static let lookBehind = 300.0
+    private static let lookAhead = 1500.0
+
+    private enum TileStatus { case loading, loaded, failed(Date) }
+
+    private let model: PlaygroundModel
+
+    // Scene graph
+    let root = Entity()
+    private let terrainRoot = Entity()
+    private let sceneryRoot = Entity()
+    private let camera = PerspectiveCamera()
+    private let sun = DirectionalLight()
+    private let sky = ModelEntity()
+    /// The clouds: a second, slightly smaller dome with a transparent cloud texture that turns slowly (the wind).
+    private let cloudSky = ModelEntity()
+    private var cloudAngle = 0.0
+    private var cloudNormalMaterial: UnlitMaterial?
+    private var cloudFlashMaterial: UnlitMaterial?
+    private let rider = ModelEntity()
+    private let frontWheel = ModelEntity()
+    private let rearWheel = ModelEntity()
+    /// Handlebar and hands (cycling) or swinging arms (running) in the first-person view; hangs on the camera.
+    private let cockpit = ModelEntity()
+    // Rain and snow: 12 copies of one tile of streaks or flakes on a world grid around the rider.
+    private let precipitationRoot = Entity()
+    private var precipitationTiles: [ModelEntity] = []
+    private var precipitationKind: PrecipitationKind = .none
+    private var precipitationClock = 0.0
+    // Thunderstorm: flashes (sky, sun light, screen veil) and thunder after the flash.
+    private var stormOn = false
+    private var stormClock = 0.0
+    private var nextStrike = 0
+    private var pendingThunder: [(time: Double, distance: Double)] = []
+    private var skyNormalMaterial: UnlitMaterial?
+    private var skyFlashMaterial: UnlitMaterial?
+    private var skyFlashing = false
+    private var sunBaseIntensity: Float = 0
+    private var lastFlash: Float = 0
+    private let thunderSound = ThunderSound()
+    // The bolt in the sky while a strike flashes.
+    private let bolt = ModelEntity()
+    private var boltStrike = -1
+    private var cockpitMeshes: [MeshResource] = []
+    private var cockpitRunningMeshes: [MeshResource] = []
+    private var cockpitFrame = -1
+    var subscription: EventSubscription?
+
+    // Route and terrain
+    private var frame: LocalFrame?
+    private var route: LocalRoute?
+    private var sampler: TerrainSampler?
+    /// Where the road leaves the ground (bridges, tunnels) near the rider, found again when the map or the terrain changes or the rider has moved on.
+    private var roadLevels = RoadLevels()
+    private var roadLevelsKey: (bridges: Int, tunnels: Int, tiles: Int, centre: Double)?
+    /// 0 in the open, 1 in a tunnel: the sun light is dimmed with it.
+    private var tunnelDark = 0.0
+    private var environment: LiveEnvironment?
+    private var generation = 0
+    private var tileStatus: [TileID: TileStatus] = [:]
+    private var wantedMeshed: Set<TileID> = []
+    private var meshing: Set<TileID> = []
+    private var terrainEntities: [TileID: ModelEntity] = [:]
+    private var terrainTriangles: [TileID: Int] = [:]
+    private var chunks: [Int: [ModelEntity]] = [:]
+    private var chunkTriangles: [Int: Int] = [:]
+    private var chunkBuilding: Set<Int> = []
+    private var chunkBuildStarted: Date?
+    private var chunkFailures = 0
+    private var pendingLabels: [String] = []
+    private var slowestJobMs = 0.0
+    private var slowestJobLabel = ""
+    private var jobsRun = 0
+    private var chunkRetryAfter: [Int: Date] = [:]
+
+    // Materials
+    private var roadMaterials: [RoadSurface: UnlitMaterial] = [:]
+    private var objectMaterial: UnlitMaterial?
+    /// The cyclist and the runner: bright, saturated colours carried by a glow of their own (the sun light is dimmed so that the sum does not wash out), never fogged or toned by the season.
+    /// Unlit: the colours of the figure are shown as they are (lit, they were washed out by sun and tone mapping).
+    private var figureMaterial: UnlitMaterial?
+    private var figureMaterials: [any Material]? {
+        if let figureMaterial { return [figureMaterial] }
+        if let objectMaterial { return [objectMaterial] }
+        return nil
+    }
+    // Fog on scenery: one colour table (and road texture) per distance band, see SkyConditions.hazeBandEdges.
+    private enum HazeKind { case road(RoadSurface), palette, wall(Int) }
+    private struct HazeTarget { let entity: ModelEntity; let kind: HazeKind; var band: Int = -1 }
+    private var hazeTargets: [ObjectIdentifier: HazeTarget] = [:]
+    private var hazeObjectMaterials: [UnlitMaterial] = []
+    private var hazeRoadMaterials: [Int: UnlitMaterial] = [:]          // key: band * 10 + surface index
+    /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
+    private var wallMaterials: [Int: UnlitMaterial] = [:]
+    private var wallPixelCache: [Int: [UInt8]] = [:]
+    private var hazeAmounts: [Float] = []
+    private var hazeColour = SIMD3<Float>(repeating: 1)
+    private var hazeClock = 0.0
+    private var riderVariants: [MeshResource] = []
+    private var runnerVariants: [MeshResource] = []
+    private var appliedSport: LiveSport = .cycling
+    private var wheelMesh: MeshResource?
+    private var riderFrame = -1
+    private var pendingApply: [() -> Void] = []
+
+    // OpenStreetMap land cover
+    private enum OSMStatus { case loading, loaded, failed(Date) }
+    private var landCover: LandCoverMap?
+    private var osmStatus: [Int: OSMStatus] = [:]
+    private var courseKey = ""
+    private var courseSerial = 0
+    private var osmWaitStart: Date?
+
+    // Download of the whole course in advance
+    /// A map answer of the course that the cache gets in advance (`key` is the cache key, `position` the distance along the route).
+    private struct PrefetchItem {
+        let key: String
+        let position: Double
+        let kind: Kind
+        let index: Int
+        enum Kind { case window, detail, roads }
+    }
+    private var prefetchTask: Task<Void, Never>?
+    private var terrainPrefetchComplete = false
+    private var osmPrefetchItems: [PrefetchItem] = []
+    private var osmPrefetchDone = Set<String>()
+    private var osmPrefetching = false
+    private var osmPrefetchRetryAfter: Date?
+    /// Changes with every course and every cleared cache, so that an answer of an older task is ignored.
+    private var prefetchSerial = 0
+    private var osmWater: [Int: OSMData] = [:]
+    private var osmRoads: [Int: [OSMRoad]] = [:]
+    private var waterEntities: [Int: ModelEntity] = [:]
+    private var waterComplete: [Int: Bool] = [:]
+    private var waterBuilding: Set<Int> = []
+    private var waterTileCount: [Int: Int] = [:]
+    private var waterPieceCount: [Int: Int] = [:]
+    // OpenStreetMap details (buildings, trees, streets, railways) in pieces of 1 km along the route
+    private var osmDetailStatus: [Int: OSMStatus] = [:]
+    private var osmDetailData: [Int: OSMData] = [:]
+    private var detailEntities: [Int: ModelEntity] = [:]
+    /// The textured walls of a detail piece, one entity per wall colour.
+    private var detailWallEntities: [Int: [ModelEntity]] = [:]
+    /// Wind turbine and windmill rotors of a detail piece: one entity each, turned about its hub every frame.
+    private struct SpinningRotor { let entity: ModelEntity; let axis: SIMD3<Float>; let radiansPerSecond: Float }
+    private var detailRotors: [Int: [SpinningRotor]] = [:]
+    private var rotorClock = 0.0
+    private var detailComplete: [Int: Bool] = [:]
+    private var detailBuilding: Set<Int> = []
+    private var detailTileCount: [Int: Int] = [:]
+    // The other roads in the distance (every usual class within 1.5 km of a 4 km window)
+    private var osmFarStatus: [Int: OSMStatus] = [:]
+    private var osmFarStreets: [Int: [OSMStreet]] = [:]
+    private var farEntities: [Int: ModelEntity] = [:]
+    private var farComplete: [Int: Bool] = [:]
+    private var farBuilding: Set<Int> = []
+    private var farTileCount: [Int: Int] = [:]
+    private var appliedSettings = PlaygroundModel.Settings()
+
+    // Motion and measurements
+    private var distance = 0.0
+    private var smoothedTarget: SIMD2<Double>?
+    private var crankPhase = 0.0
+    private var wheelAngle = 0.0
+    private var smoothedPitch = 0.0
+    private var smoothedLean = 0.0
+    private var lastHeading: Double?
+    private static let crankFrames = 12
+    private var lastGround: Double = 800
+    private var streamingClock = 0.0
+    private var metricsClock = 0.0
+    private var recorder = FrameRecorder()
+    private var waiting = 0.0
+    private var waitingNow = false
+    private var peakMemory = 0.0
+    private var worstThermal = 0
+    private var trianglesText = ""
+
+    init(model: PlaygroundModel) {
+        self.model = model
+    }
+
+    // MARK: Setup
+
+    func install() {
+        camera.camera.near = 0.3
+        camera.camera.far = 300_000
+        camera.camera.fieldOfViewInDegrees = 60
+        root.addChild(camera)
+        camera.addChild(cockpit)
+        cockpit.isEnabled = false
+        root.addChild(precipitationRoot)
+        root.addChild(bolt)
+        bolt.isEnabled = false
+        root.addChild(sun)
+        root.addChild(sky)
+        root.addChild(cloudSky)
+        cloudSky.isEnabled = false
+        root.addChild(terrainRoot)
+        root.addChild(sceneryRoot)
+        root.addChild(rider)
+
+        if let mesh = try? MeshResource.generate(from: [descriptor(SkyDomeMesh.build(radius: 120_000, rings: 24, segments: 48, flipV: model.settings.flipV), name: "sky")]) {
+            sky.model = ModelComponent(mesh: mesh, materials: [UnlitMaterial(color: .gray)])
+        }
+        riderVariants = (0..<Self.crankFrames).compactMap { index in
+            let angle = RiderMotion.crankAngle(phase: Double(index) / Double(Self.crankFrames))
+            return try? MeshResource.generate(from: [figureDescriptor(RiderMesh.build(crankAngle: angle, withWheels: false), name: "rider \(index)")])
+        }
+        runnerVariants = (0..<Self.crankFrames).compactMap { index in
+            try? MeshResource.generate(from: [figureDescriptor(RunnerMesh.build(phase: Double(index) / Double(Self.crankFrames)), name: "runner \(index)")])
+        }
+        if let handlebar = try? MeshResource.generate(from: [figureDescriptor(CockpitMesh.cycling(), name: "handlebar")]) { cockpitMeshes = [handlebar] }
+        cockpitRunningMeshes = (0..<Self.crankFrames).compactMap { index in
+            try? MeshResource.generate(from: [figureDescriptor(CockpitMesh.running(phase: Double(index) / Double(Self.crankFrames)), name: "arms \(index)")])
+        }
+        wheelMesh = try? MeshResource.generate(from: [figureDescriptor(RiderMesh.wheel(), name: "wheel")])
+        frontWheel.position = RiderMesh.frontAxle
+        rearWheel.position = RiderMesh.rearAxle
+        rider.addChild(frontWheel)
+        rider.addChild(rearWheel)
+        updateRiderModel()
+
+        if route != nil { rebuildAll() }
+    }
+
+    /// Starts a new course: everything is cleared and streamed again from the start.
+    func setCourse(title: String, points: [GeoPoint]) {
+        guard points.count >= 2 else { return }
+        let frame = LocalFrame(origin: points[0])
+        let route = LocalRoute(points: points, frame: frame, spacing: 3, smoothing: 3)
+        guard !route.isEmpty else { return }
+        self.frame = frame
+        self.route = route
+        distance = 0
+        smoothedTarget = nil
+        lastGround = points[0].elevation ?? 800
+        recorder.reset()
+        waiting = 0
+        peakMemory = 0
+        worstThermal = 0
+        model.courseTitle = title
+        model.courseMeters = route.totalMeters
+        model.courseTrack = CourseTrack(points: points)
+        model.distance = 0
+        model.status = "Loading terrain…"
+        courseSerial += 1
+        courseKey = "\(title.filter { $0.isLetter || $0.isNumber })-\(points.count)"
+        osmStatus = [:]
+        osmWaitStart = nil
+        osmWater = [:]
+        osmRoads = [:]
+        osmDetailStatus = [:]
+        osmDetailData = [:]
+        osmFarStatus = [:]
+        osmFarStreets = [:]
+        resetLandCover()
+        // The height sampler belongs to the frame of the course: a new course has a new origin, and the old sampler would look up
+        // heights at the wrong place (the first course worked, every later one never found terrain under its road).
+        sampler = nil
+        roadLevels = RoadLevels()
+        roadLevelsKey = nil
+        tunnelDark = 0
+        tileStatus = [:]
+        rebuildAll()
+        startPrefetch()
+    }
+
+    private func resetLandCover() {
+        guard let route else { return }
+        let b = OSMWindows.courseBounds(route: route)
+        landCover = LandCoverMap(minEast: b.minEast, minNorth: b.minNorth, maxEast: b.maxEast, maxNorth: b.maxNorth)
+    }
+
+    func pause() {
+        model.isPlaying = false
+        thunderSound.stop()
+    }
+
+    func clearCache() async {
+        await TerrainTileLoader.shared.clearCache()
+        await OverpassLoader.shared.clearCache()
+        resetMapData()
+        rebuildAll()
+        startPrefetch()
+    }
+
+    // MARK: Download of the whole course in advance
+
+    /// Puts everything the course needs into the disk cache, in the background: all elevation tiles (`CoursePrefetch.terrainTiles`, four at a
+    /// time) and all land cover windows and detail pieces (one request at a time, from `updateOSM` when the rider's own needs are served). A
+    /// course that has been opened once then needs no network, also after the app was closed (the cache is kept on the disk).
+    private func startPrefetch() {
+        prefetchSerial += 1
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        terrainPrefetchComplete = false
+        osmPrefetching = false
+        osmPrefetchRetryAfter = nil
+        osmPrefetchDone = []
+        osmPrefetchItems = []
+        model.prefetchTilesDone = 0
+        model.prefetchTilesTotal = 0
+        model.prefetchMapDone = 0
+        model.prefetchMapTotal = 0
+        guard let route else { return }
+        var items: [PrefetchItem] = []
+        for k in 0..<OSMWindows.count(route: route) {
+            items.append(PrefetchItem(key: "\(courseKey)-w\(k)-v6", position: Double(k) * OSMWindows.length, kind: .window, index: k))
+            items.append(PrefetchItem(key: "\(courseKey)-r\(k)-v1", position: Double(k) * OSMWindows.length, kind: .roads, index: k))
+        }
+        for j in 0..<OSMDetails.count(route: route) {
+            items.append(PrefetchItem(key: "\(courseKey)-d\(j)-v6", position: Double(j) * OSMDetails.length, kind: .detail, index: j))
+        }
+        osmPrefetchItems = items
+        startTerrainPrefetch()
+    }
+
+    private func startTerrainPrefetch() {
+        guard prefetchTask == nil, !terrainPrefetchComplete, let route, let frame else { return }
+        let tiles = CoursePrefetch.terrainTiles(route: route, frame: frame)
+        model.prefetchTilesTotal = tiles.count
+        let serial = prefetchSerial
+        prefetchTask = Task {
+            var pending = tiles
+            var done = 0
+            while !pending.isEmpty {
+                var failed: [TileID] = []
+                for start in stride(from: 0, to: pending.count, by: 4) {
+                    if Task.isCancelled { return }
+                    let batch = Array(pending[start..<min(start + 4, pending.count)])
+                    let results = await withTaskGroup(of: (TileID, Bool).self) { group -> [(TileID, Bool)] in
+                        for id in batch { group.addTask { (id, await TerrainTileLoader.shared.prefetch(id)) } }
+                        var collected: [(TileID, Bool)] = []
+                        for await result in group { collected.append(result) }
+                        return collected
+                    }
+                    for (id, ok) in results {
+                        if ok { done += 1 } else { failed.append(id) }
+                    }
+                    if Task.isCancelled || serial != prefetchSerial { return }
+                    model.prefetchTilesDone = done
+                }
+                pending = failed
+                // Tiles that could not be had (no network) are tried again after half a minute.
+                if !pending.isEmpty { try? await Task.sleep(for: .seconds(30)) }
+                if Task.isCancelled || serial != prefetchSerial { return }
+            }
+            terrainPrefetchComplete = true
+            prefetchTask = nil
+        }
+    }
+
+    /// The next map answer of the course that is not in the cache yet, nearest ahead of the rider first (and then those behind). One request
+    /// at a time; after a failure the next try comes after a minute.
+    private func prefetchOSMAhead(route: LocalRoute, frame: LocalFrame) {
+        guard !osmPrefetching else { return }
+        if let retry = osmPrefetchRetryAfter, Date() < retry { return }
+        var best: PrefetchItem?
+        var bestDistance = Double.infinity
+        for item in osmPrefetchItems where !osmPrefetchDone.contains(item.key) {
+            let status: OSMStatus?
+            switch item.kind {
+            case .window: status = osmStatus[item.index]
+            case .detail: status = osmDetailStatus[item.index]
+            case .roads: status = osmFarStatus[item.index]
+            }
+            if case .loaded? = status {
+                osmPrefetchDone.insert(item.key)
+                continue
+            }
+            let ahead = item.position >= distance - 1000 ? item.position - distance : item.position - distance + route.totalMeters + 1000
+            if ahead < bestDistance {
+                best = item
+                bestDistance = ahead
+            }
+        }
+        model.prefetchMapDone = osmPrefetchDone.count
+        guard let item = best else { return }
+        osmPrefetching = true
+        let serial = prefetchSerial
+        Task {
+            let ok: Bool
+            switch item.kind {
+            case .window:
+                let box = OSMWindows.box(route: route, index: item.index, frame: frame)
+                ok = await OverpassLoader.shared.prefetch(key: item.key, south: box.south, west: box.west, north: box.north, east: box.east)
+            case .detail:
+                let corridor = OSMDetails.corridor(route: route, index: item.index, frame: frame)
+                ok = await OverpassLoader.shared.prefetchDetails(key: item.key, corridor: corridor)
+            case .roads:
+                let corridor = OSMWindows.corridor(route: route, index: item.index, frame: frame)
+                ok = await OverpassLoader.shared.prefetchRoads(key: item.key, corridor: corridor)
+            }
+            guard serial == prefetchSerial else { return }
+            osmPrefetching = false
+            if ok {
+                osmPrefetchDone.insert(item.key)
+                model.prefetchMapDone = osmPrefetchDone.count
+            } else {
+                osmPrefetchRetryAfter = Date().addingTimeInterval(60)
+            }
+        }
+    }
+
+    /// Forgets what has been read from OpenStreetMap (the downloads on disk stay) so that it is read and painted again.
+    private func resetMapData() {
+        courseSerial += 1
+        osmStatus = [:]
+        osmWaitStart = nil
+        osmWater = [:]
+        osmRoads = [:]
+        osmDetailStatus = [:]
+        osmDetailData = [:]
+        osmFarStatus = [:]
+        osmFarStreets = [:]
+        resetLandCover()
+    }
+
+    // MARK: Environment and rebuild
+
+    /// Clears everything built so far and starts again with the current settings (the heights that are loaded stay).
+    private func rebuildAll() {
+        guard let frame else { return }
+        generation += 1
+        pendingApply.removeAll()
+        let settings = model.settings
+        appliedSettings = settings
+        let environment = LiveEnvironment(setting: settings.season, time: settings.time, customHour: settings.customHour,
+                                          latitude: frame.origin.latitude, weather: settings.weather)
+        self.environment = environment
+
+        for entity in terrainEntities.values { entity.removeFromParent() }
+        for entity in waterEntities.values { entity.removeFromParent() }
+        waterEntities = [:]
+        waterComplete = [:]
+        waterBuilding = []
+        waterTileCount = [:]
+        waterPieceCount = [:]
+        for entity in detailEntities.values { entity.removeFromParent() }
+        detailEntities = [:]
+        for entities in detailWallEntities.values { for entity in entities { entity.removeFromParent() } }
+        detailWallEntities = [:]
+        for rotors in detailRotors.values { for rotor in rotors { rotor.entity.removeFromParent() } }
+        detailRotors = [:]
+        detailComplete = [:]
+        detailBuilding = []
+        detailTileCount = [:]
+        for entity in farEntities.values { entity.removeFromParent() }
+        farEntities = [:]
+        farComplete = [:]
+        farBuilding = []
+        farTileCount = [:]
+        for entities in chunks.values { for entity in entities { entity.removeFromParent() } }
+        hazeTargets = [:]
+        terrainEntities = [:]
+        terrainTriangles = [:]
+        chunks = [:]
+        chunkTriangles = [:]
+        chunkBuilding = []
+        chunkRetryAfter = [:]
+        meshing = []
+        if sampler == nil { sampler = TerrainSampler(frame: frame) }
+        sampler?.steps[14] = settings.nearStep
+
+        applyLookMaterials(environment)
+        configurePrecipitation(settings.weather.precipitation)
+        configureStorm(on: settings.weather.hasLightning)
+        updateSun(environment)
+        streamingClock = 10          // stream at once
+    }
+
+    private func applyLookMaterials(_ environment: LiveEnvironment) {
+        let settings = model.settings
+        // Sky (sun and colours) and, on top of it, the clouds as a second dome that can turn.
+        let skyPixels = SkyBaker.bake(width: 1024, height: 384, environment: environment, layer: .base)
+        let cloudPixels = SkyBaker.bake(width: 1024, height: 384, environment: environment, layer: .clouds)
+        let flashColour = SIMD3<Float>(0.9, 0.94, 1)
+        skyFlashMaterial = nil
+        cloudFlashMaterial = nil
+        cloudNormalMaterial = nil
+        skyFlashing = false
+        if let texture = try? makeTexture(rgba: skyPixels, width: 1024, height: 384, mipmaps: false) {
+            var material = UnlitMaterial()
+            material.color = .init(tint: .white, texture: .init(texture))
+            sky.model?.materials = [material]
+            skyNormalMaterial = material
+            if settings.weather.hasLightning,
+               let lit = try? makeTexture(rgba: HazeTint.apply(rgba: skyPixels, colour: flashColour, amount: 0.7), width: 1024, height: 384, mipmaps: false) {
+                var flashMaterial = UnlitMaterial()
+                flashMaterial.color = .init(tint: .white, texture: .init(lit))
+                skyFlashMaterial = flashMaterial
+            }
+        }
+        cloudSky.isEnabled = false
+        if environment.sky.cloudCover > 0.001,
+           let texture = try? makeTexture(rgba: cloudPixels, width: 1024, height: 384, mipmaps: false, alpha: true) {
+            func cloudMaterial(_ texture: TextureResource) -> UnlitMaterial {
+                var material = UnlitMaterial()
+                material.color = .init(tint: .white, texture: .init(texture))
+                material.blending = .transparent(opacity: .init(floatLiteral: 1))
+                return material
+            }
+            cloudNormalMaterial = cloudMaterial(texture)
+            cloudSky.model?.materials = [cloudMaterial(texture)]
+            if settings.weather.hasLightning,
+               let lit = try? makeTexture(rgba: HazeTint.apply(rgba: cloudPixels, colour: flashColour, amount: 0.8), width: 1024, height: 384,
+                                          mipmaps: false, alpha: true) {
+                cloudFlashMaterial = cloudMaterial(lit)
+            }
+            cloudSky.isEnabled = true
+        }
+        if let mesh = try? MeshResource.generate(from: [descriptor(SkyDomeMesh.build(radius: 120_000, rings: 24, segments: 48, flipV: settings.flipV), name: "sky")]) {
+            sky.model?.mesh = mesh
+        }
+        if let mesh = try? MeshResource.generate(from: [descriptor(SkyDomeMesh.build(radius: 119_000, rings: 24, segments: 48, flipV: settings.flipV), name: "clouds")]) {
+            cloudSky.model = ModelComponent(mesh: mesh, materials: cloudNormalMaterial.map { [$0] } ?? [UnlitMaterial()])
+        }
+        // Road
+        let factor = SunLight.unlitFactor(elevation: environment.sunElevation)
+        roadMaterials = [:]
+        wallMaterials = [:]
+        for surface in RoadSurface.allCases {
+            if let texture = try? makeTexture(rgba: roadPixels(surface), width: 128, height: 256, mipmaps: true) {
+                var material = UnlitMaterial()
+                material.color = .init(tint: UIColor(white: CGFloat(factor), alpha: 1), texture: .init(texture))
+                roadMaterials[surface] = material
+            }
+        }
+        // Plants, rocks and houses: one colour table with a row per brightness. They are not lit by the scene: lit (sun plus a glow, tone mapped)
+        // the green of the trees turned white in clear weather. The shading comes from the table (the row follows the direction a face looks at,
+        // see `descriptor(_:name:shaded:)`), the time of day from the same factor as the ground and the road.
+        let objectFactor = SunLight.unlitFactor(elevation: environment.sunElevation)
+        if let texture = try? makeTexture(rgba: ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor),
+                                          width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
+            var material = UnlitMaterial()
+            material.color = .init(tint: .white, texture: .init(texture))
+            objectMaterial = material
+            if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
+                // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
+                // they are, in sun, fog, rain and snow.
+                var figure = UnlitMaterial()
+                figure.color = .init(tint: .white, texture: .init(figureTexture))
+                figureMaterial = figure
+            }
+            updateRiderModel()
+            buildHazeMaterials(environment, base: material)
+        }
+    }
+
+    /// Colour tables for the distance bands of fog. Without fog every band uses the normal material.
+    private func buildHazeMaterials(_ environment: LiveEnvironment, base: UnlitMaterial) {
+        hazeAmounts = environment.sky.objectHazeAmounts()
+        hazeColour = SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: environment.sky)
+        hazeRoadMaterials = [:]
+        wallMaterials = [:]
+        hazeObjectMaterials = []
+        guard environment.sky.hasObjectHaze else { return }
+        let palette = ObjectPalette.shadedRGBA(season: environment.season, factor: SunLight.unlitFactor(elevation: environment.sunElevation))
+        for amount in hazeAmounts {
+            guard let texture = try? makeTexture(rgba: HazeTint.apply(rgba: palette, colour: hazeColour, amount: amount),
+                                                 width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) else {
+                hazeObjectMaterials.append(base)
+                continue
+            }
+            var material = base
+            material.color = .init(tint: .white, texture: .init(texture))
+            hazeObjectMaterials.append(material)
+        }
+    }
+
+    /// The road material of a surface for a band (made on demand, because the road texture is baked on the CPU).
+    private func hazeRoadMaterial(_ surface: RoadSurface, band: Int) -> UnlitMaterial? {
+        guard !hazeAmounts.isEmpty, hazeAmounts[min(band, hazeAmounts.count - 1)] > 0, let environment else { return roadMaterials[surface] }
+        let key = band * 10 + (RoadSurface.allCases.firstIndex(of: surface) ?? 0)
+        if let cached = hazeRoadMaterials[key] { return cached }
+        let pixels = HazeTint.apply(rgba: roadPixels(surface), colour: hazeColour, amount: hazeAmounts[band])
+        guard let texture = try? makeTexture(rgba: pixels, width: 128, height: 256, mipmaps: true) else { return roadMaterials[surface] }
+        var material = UnlitMaterial()
+        let factor = SunLight.unlitFactor(elevation: environment.sunElevation)
+        material.color = .init(tint: UIColor(white: CGFloat(factor), alpha: 1), texture: .init(texture))
+        hazeRoadMaterials[key] = material
+        return material
+    }
+
+    /// The material of a textured wall colour for a fog band (made on demand: the texture is baked on the CPU, tinted by the fog like the road).
+    private func wallMaterial(_ index: Int, band: Int) -> UnlitMaterial? {
+        guard let environment else { return nil }
+        let fogged = environment.sky.hasObjectHaze && !hazeAmounts.isEmpty
+        let band = fogged ? min(band, hazeAmounts.count - 1) : 0
+        let key = band * 100 + index
+        if let cached = wallMaterials[key] { return cached }
+        var pixels = wallPixelCache[index] ?? WallTexture.bake(palette: index)
+        wallPixelCache[index] = pixels
+        if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
+        guard let texture = try? makeTexture(rgba: pixels, width: WallTexture.size, height: WallTexture.size, mipmaps: true) else { return nil }
+        var material = UnlitMaterial()
+        material.color = .init(tint: UIColor(white: CGFloat(SunLight.unlitFactor(elevation: environment.sunElevation)), alpha: 1), texture: .init(texture))
+        wallMaterials[key] = material
+        return material
+    }
+
+    private func registerHaze(_ entity: ModelEntity, kind: HazeKind) {
+        guard environment?.sky.hasObjectHaze == true else { return }
+        var target = HazeTarget(entity: entity, kind: kind)
+        applyHaze(&target)
+        hazeTargets[ObjectIdentifier(entity)] = target
+    }
+
+    /// Horizontal distance from the rider to the nearest point of an entity's bounds.
+    private func distanceToRider(_ entity: ModelEntity) -> Double {
+        let bounds = entity.visualBounds(relativeTo: sceneryRoot)
+        let p = rider.position(relativeTo: sceneryRoot)
+        let dx = max(bounds.min.x - p.x, 0, p.x - bounds.max.x)
+        let dz = max(bounds.min.z - p.z, 0, p.z - bounds.max.z)
+        return Double((dx * dx + dz * dz).squareRoot())
+    }
+
+    private func applyHaze(_ target: inout HazeTarget) {
+        let band = SkyConditions.hazeBand(distance: distanceToRider(target.entity))
+        guard band != target.band else { return }
+        target.band = band
+        switch target.kind {
+        case .palette:
+            if band < hazeObjectMaterials.count { target.entity.model?.materials = [hazeObjectMaterials[band]] }
+        case .road(let surface):
+            if let material = hazeRoadMaterial(surface, band: band) { target.entity.model?.materials = [material] }
+        case .wall(let index):
+            if let material = wallMaterial(index, band: band) { target.entity.model?.materials = [material] }
+        }
+    }
+
+    /// Moves scenery that the rider has come closer to (or left behind) into the matching fog band.
+    private func updateHaze() {
+        guard environment?.sky.hasObjectHaze == true else {
+            hazeTargets = [:]
+            return
+        }
+        for key in Array(hazeTargets.keys) {
+            guard var target = hazeTargets[key] else { continue }
+            if target.entity.parent == nil { hazeTargets[key] = nil; continue }
+            applyHaze(&target)
+            hazeTargets[key] = target
+        }
+    }
+
+    /// The road texture of a surface; wet in rain, whitened in snowfall.
+    private func roadPixels(_ surface: RoadSurface) -> [UInt8] {
+        let tint = model.settings.weather.precipitation.roadTint
+        return HazeTint.apply(rgba: RoadTextureBaker.bake(surface: surface), colour: tint.colour, amount: tint.amount)
+    }
+
+    private func configurePrecipitation(_ kind: PrecipitationKind) {
+        precipitationKind = kind
+        thunderSound.setRain(kind == .rain)
+        for tile in precipitationTiles { tile.removeFromParent() }
+        precipitationTiles = []
+        guard kind != .none,
+              let resource = try? MeshResource.generate(from: [descriptor(PrecipitationMesh.build(kind: kind), name: "precipitation")]) else { return }
+        var material = UnlitMaterial()
+        let c = kind.colour
+        material.color = .init(tint: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1))
+        material.blending = .transparent(opacity: .init(floatLiteral: kind.opacity))
+        material.faceCulling = .none
+        for _ in 0..<12 {
+            let tile = ModelEntity(mesh: resource, materials: [material])
+            precipitationRoot.addChild(tile)
+            precipitationTiles.append(tile)
+        }
+    }
+
+    private func configureStorm(on: Bool) {
+        stormOn = on
+        stormClock = 0
+        nextStrike = 0
+        pendingThunder = []
+        lastFlash = 0
+        model.flash = 0
+        boltStrike = -1
+        bolt.isEnabled = false
+        if skyFlashing {
+            sky.model?.materials = skyNormalMaterial.map { [$0] } ?? []
+            cloudSky.model?.materials = cloudNormalMaterial.map { [$0] } ?? []
+        }
+        skyFlashing = false
+    }
+
+    /// Lightning: the flash lights the sky, the sun light and (as a white veil on the screen) everything; the thunder follows after the
+    /// distance of the strike divided by the speed of sound.
+    private func updateStorm(dt: Double) {
+        guard stormOn else { return }
+        stormClock += dt
+        let flash = Thunderstorm.flash(at: stormClock)
+        if abs(flash - lastFlash) > 0.01 || (flash == 0 && lastFlash != 0) {
+            lastFlash = flash
+            model.flash = Double(flash)
+            sun.light.intensity = currentSunIntensity(flash: flash)
+            let shouldFlash = flash > 0.25
+            if shouldFlash != skyFlashing, let skyFlashMaterial, let skyNormalMaterial {
+                skyFlashing = shouldFlash
+                sky.model?.materials = [shouldFlash ? skyFlashMaterial : skyNormalMaterial]
+                if let cloudFlashMaterial, let cloudNormalMaterial { cloudSky.model?.materials = [shouldFlash ? cloudFlashMaterial : cloudNormalMaterial] }
+            }
+        }
+        updateBolt(flash: flash)
+        while true {
+            let strike = Thunderstorm.strike(index: nextStrike)
+            guard strike.time <= stormClock else { break }
+            pendingThunder.append((strike.time + strike.thunderDelay, strike.distance))
+            nextStrike += 1
+        }
+        while let due = pendingThunder.first(where: { $0.time <= stormClock }) {
+            pendingThunder.removeAll { $0.time == due.time }
+            let distance = due.distance
+            Task.detached(priority: .utility) {
+                let samples = Thunderstorm.thunder(distance: distance)
+                await self.thunderSound.play(samples)
+            }
+        }
+    }
+
+    /// The bolt of the strike that is flashing: a jagged ribbon from 1.8 km up to the ground, standing where the strike hit (the distance of
+    /// the strike, at its bearing from where the rider was looking when it began) and turned towards the camera. Shown while the flash is on.
+    private func updateBolt(flash: Float) {
+        let around = Int((stormClock - Thunderstorm.firstStrike) / Thunderstorm.spacing)
+        var active = -1
+        for index in max(around - 1, 0)...max(around + 1, 0) {
+            let strike = Thunderstorm.strike(index: index)
+            if stormClock >= strike.time && stormClock < strike.time + 1.5 { active = index }
+        }
+        guard active >= 0, flash > 0.15 else {
+            bolt.isEnabled = false
+            return
+        }
+        if active != boltStrike {
+            boltStrike = active
+            let strike = Thunderstorm.strike(index: active)
+            let cameraPosition = camera.position(relativeTo: root)
+            let forward = camera.convert(direction: SIMD3<Float>(0, 0, -1), to: root)
+            let heading = atan2(Double(forward.x), Double(-forward.z))             // 0 = north
+            let angle = heading + strike.bearing
+            let distance = min(max(strike.distance, 1200), 6000)
+            let base = SIMD3<Float>(cameraPosition.x + Float(sin(angle) * distance), cameraPosition.y - 40, cameraPosition.z - Float(cos(angle) * distance))
+            let mesh = LightningBolt.build(seed: UInt64(active) &+ 101, height: 1900, width: Float(distance) * 0.006 + 4)
+            guard let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "bolt")]) else { return }
+            var material = UnlitMaterial()
+            material.color = .init(tint: UIColor(red: 0.92, green: 0.95, blue: 1, alpha: 1))
+            material.faceCulling = .none
+            bolt.model = ModelComponent(mesh: resource, materials: [material])
+            bolt.look(at: SIMD3<Float>(cameraPosition.x, base.y, cameraPosition.z), from: base, relativeTo: nil)
+        }
+        bolt.isEnabled = true
+    }
+
+    /// The clouds drift: the cloud dome turns slowly about the vertical axis (about 0.03 degrees a second, 50 degrees in half an hour;
+    /// faster in a storm). The sun is part of the other dome, so it stays where it is.
+    private func updateClouds(dt: Double) {
+        guard cloudSky.isEnabled else { return }
+        let speed = model.settings.weather.hasLightning ? 0.0012 : 0.0005
+        cloudAngle = (cloudAngle + dt * speed).truncatingRemainder(dividingBy: 2 * .pi)
+        cloudSky.orientation = simd_quatf(angle: Float(cloudAngle), axis: SIMD3<Float>(0, 1, 0))
+    }
+
+    /// Turns the blades of wind turbines and windmills (a few entities at most, so every frame is fine); the angle is reduced to one turn so that it stays exact.
+    private func updateRotors(dt: Double) {
+        guard !detailRotors.isEmpty else { return }
+        rotorClock += dt
+        for rotors in detailRotors.values {
+            for rotor in rotors where rotor.entity.parent != nil {
+                let angle = Float((Double(rotor.radiansPerSecond) * rotorClock).truncatingRemainder(dividingBy: 2 * .pi))
+                rotor.entity.orientation = simd_quatf(angle: angle, axis: rotor.axis)
+            }
+        }
+    }
+
+    private func updatePrecipitation(dt: Double) {
+        guard precipitationKind != .none, !precipitationTiles.isEmpty else { return }
+        if precipitationKind == .rain && !thunderSound.isRainOn { thunderSound.setRain(true) }       // after the tab was left and came back
+        precipitationClock += dt
+        let origins = PrecipitationMesh.tileOrigins(camera: camera.position(relativeTo: root), time: precipitationClock,
+                                                    fallSpeed: precipitationKind.fallSpeed, sway: precipitationKind.sway)
+        for (tile, origin) in zip(precipitationTiles, origins) { tile.position = origin }
+    }
+
+    private func updateRiderModel() {
+        guard let materials = figureMaterials else { return }
+        let running = model.sport == .running
+        appliedSport = model.sport
+        guard let first = (running ? runnerVariants : riderVariants).first else { return }
+        rider.model = ModelComponent(mesh: first, materials: materials)
+        riderFrame = 0
+        cockpitFrame = -1
+        frontWheel.isEnabled = !running
+        rearWheel.isEnabled = !running
+        if let wheelMesh {
+            frontWheel.model = ModelComponent(mesh: wheelMesh, materials: materials)
+            rearWheel.model = ModelComponent(mesh: wheelMesh, materials: materials)
+        }
+    }
+
+    /// The light of the sun: dimmed to a tenth inside a tunnel, plus the flash of lightning.
+    private func currentSunIntensity(flash: Float) -> Float {
+        sunBaseIntensity * Float(1 - 0.9 * tunnelDark) + 30_000 * flash
+    }
+
+    /// The road levels around the rider: bridges and tunnels the route follows, found again when the map or the terrain changed or the rider
+    /// has moved 1 km on. Sets the dimming of the sun inside a tunnel.
+    private func updateRoadLevels(route: LocalRoute) {
+        let bridges = landCover?.bridges.count ?? 0, tunnels = landCover?.tunnels.count ?? 0, tiles = sampler?.tiles.count ?? 0
+        var unchanged = false
+        if let key = roadLevelsKey { unchanged = key.bridges == bridges && key.tunnels == tunnels && key.tiles == tiles && abs(key.centre - distance) < 1000 }
+        if !unchanged {
+            roadLevelsKey = (bridges, tunnels, tiles, distance)
+            if bridges + tunnels == 0 { roadLevels = RoadLevels() } else {
+                let sampler = self.sampler
+                roadLevels = RoadLevels.make(route: route, landCover: landCover, from: distance - 500, to: distance + 1500) { east, north in
+                    sampler?.height(east: east, north: north)
+                }
+            }
+        }
+        let dark = roadLevels.darkness(at: distance)
+        if abs(dark - tunnelDark) > 0.01 {
+            tunnelDark = dark
+            sun.light.intensity = currentSunIntensity(flash: lastFlash)
+        }
+    }
+
+    private func updateSun(_ environment: LiveEnvironment) {
+        let direction = environment.sunDirection
+        let colour = SunLight.color(elevation: environment.sunElevation)
+        sun.light.color = UIColor(red: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1)
+        sunBaseIntensity = Float(3500 * SunLight.strength(elevation: environment.sunElevation) * environment.sky.sunVisibility + 150)
+        sun.light.intensity = currentSunIntensity(flash: lastFlash)
+        let target = rider.position
+        sun.look(at: target, from: target + direction * 100, relativeTo: nil)
+    }
+
+    // MARK: Per frame
+
+    func step(deltaTime dt: Double) {
+        guard let route, environment != nil else {
+            return
+        }
+        if model.settings != appliedSettings {
+            rebuildAll()
+            return
+        }
+        if model.sport != appliedSport { updateRiderModel() }
+        if let scrub = model.scrubTo {
+            distance = min(max(scrub, 0), route.totalMeters)
+            model.scrubTo = nil
+            smoothedTarget = nil
+            lastHeading = nil
+            osmWaitStart = nil
+        }
+
+        // Ride: wait (and count the waiting) when the road ahead is not built yet.
+        waitingNow = false
+        if model.isPlaying, distance < route.totalMeters {
+            if roadReady(at: min(distance + 60, route.totalMeters)) {
+                distance = min(distance + model.speedKmh / 3.6 * dt, route.totalMeters)
+                crankPhase += model.sport.cyclesPerSecond(cadence: model.cadence) * dt
+                wheelAngle += model.speedKmh / 3.6 * dt / Double(RiderMesh.wheelRadius)
+                recorder.add(dt)
+            } else {
+                waitingNow = true
+                waiting += dt
+            }
+        }
+
+        streamingClock += dt
+        if streamingClock >= 0.4 {
+            streamingClock = 0
+            updateStreaming()
+        }
+        runPendingWork()
+        hazeClock += dt
+        if hazeClock >= 0.5 {
+            hazeClock = 0
+            updateHaze()
+        }
+        updateCamera(route: route, dt: dt)
+        updatePrecipitation(dt: dt)
+        updateStorm(dt: dt)
+        updateClouds(dt: dt)
+        updateRotors(dt: dt)
+
+        metricsClock += dt
+        if metricsClock >= 0.5 {
+            metricsClock = 0
+            publishMetrics()
+        }
+    }
+
+    private func roadReady(at meters: Double) -> Bool {
+        guard let route else { return false }
+        if meters >= route.totalMeters - 1 { return true }
+        guard chunks[Int(meters / Self.chunkLength)] != nil else { return false }
+        // The fine terrain under the rider and under the road ahead must be drawn too: without it only the coarse levels (lower and
+        // blocky) are there, and the camera ends up inside them with no road or figure in sight.
+        return groundReady(at: meters) && groundReady(at: max(0, meters - 60))
+    }
+
+    /// The fine (zoom 14) terrain tile at a distance along the route is drawn, or cannot be (its heights did not load).
+    private func groundReady(at meters: Double) -> Bool {
+        guard let route, let frame else { return true }
+        let p = route.point(at: meters)
+        let g = frame.geo(east: p.x, north: p.y)
+        let id = TileMath.tile(latitude: g.latitude, longitude: g.longitude, zoom: 14)
+        if terrainEntities[id] != nil { return true }
+        if case .failed? = tileStatus[id] { return true }
+        return false
+    }
+
+    private func groundHeight(east: Double, north: Double) -> Double {
+        if let h = sampler?.height(east: east, north: north) { lastGround = h }
+        return lastGround
+    }
+
+    /// The height of the road at a place and its distance along the route: the ground, or the levelled road on a bridge or in a tunnel.
+    private func roadHeight(east: Double, north: Double, at distanceAlong: Double) -> Double {
+        let ground = groundHeight(east: east, north: north)
+        return roadLevels.resolve(at: distanceAlong, ground: ground).height
+    }
+
+    /// The first-person view shows the handlebar with the hands (cycling) or the swinging arms (running) on the camera itself.
+    private func updateCockpit(mode: CameraMode, sport: LiveSport) {
+        let visible = !mode.showsRider && objectMaterial != nil
+        cockpit.isEnabled = visible
+        camera.camera.near = visible ? 0.1 : 0.3
+        guard visible, let materials = figureMaterials else { return }
+        let meshes = sport == .running ? cockpitRunningMeshes : cockpitMeshes
+        guard !meshes.isEmpty else { return }
+        let frame = sport == .running ? RiderMotion.frameIndex(phase: crankPhase, frames: meshes.count) : 0
+        if frame != cockpitFrame || cockpit.model == nil {
+            cockpit.model = ModelComponent(mesh: meshes[min(frame, meshes.count - 1)], materials: materials)
+            cockpitFrame = frame
+        }
+        // Cycling: the bike rocks gently with the pedal strokes.
+        if sport == .cycling {
+            let sway = Float(sin(crankPhase * 2 * .pi)) * 0.006
+            cockpit.position = SIMD3(sway, 0, 0)
+            cockpit.orientation = simd_quatf(angle: sway * 0.8, axis: [0, 0, 1])
+        } else {
+            cockpit.position = .zero
+            cockpit.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
+        }
+    }
+
+    private func updateCamera(route: LocalRoute, dt: Double) {
+        let mode = model.cameraMode
+        let lift = Double(SceneryChunk.roadLift)
+        let sport = model.sport
+        let pose = ChaseCamera.pose(route: route, distance: distance, behind: mode.behindDistance(for: sport), lookAhead: mode.lookAhead)
+        let blend = FollowSmoothing.factor(dt: dt, tau: 0.35)
+        let target = smoothedTarget.map { $0 + (pose.target - $0) * blend } ?? pose.target
+        smoothedTarget = target
+
+        updateRoadLevels(route: route)
+        // The road does not follow the ground over a bridge or through a tunnel: the camera and the rider stand on the road.
+        let cameraGround = roadHeight(east: pose.position.x, north: pose.position.y, at: distance - mode.behindDistance(for: sport))
+        let targetGround = roadHeight(east: target.x, north: target.y, at: distance + mode.lookAhead)
+        let position = SIMD3<Float>(Float(pose.position.x), Float(cameraGround + lift + mode.cameraHeight(for: sport)), Float(-pose.position.y))
+        let looking = SIMD3<Float>(Float(target.x), Float(targetGround + lift + mode.lookAtHeight(for: sport)), Float(-target.y))
+        camera.look(at: looking, from: position, relativeTo: nil)
+        sky.position = position
+        cloudSky.position = position
+        updateCockpit(mode: mode, sport: sport)
+
+        // The figure: on the road, tilted with the slope, leaning into bends, legs and wheels turning.
+        let heading = pose.heading
+        let forward = SIMD2<Double>(sin(heading), cos(heading))
+        let riderGround = roadHeight(east: pose.rider.x, north: pose.rider.y, at: distance)
+        let behindHeight = roadHeight(east: pose.rider.x - forward.x, north: pose.rider.y - forward.y, at: distance - 1)
+        let aheadHeight = roadHeight(east: pose.rider.x + forward.x, north: pose.rider.y + forward.y, at: distance + 1)
+        var turnRate = 0.0
+        if let lastHeading, dt > 0 { turnRate = RiderMotion.angleDifference(from: lastHeading, to: heading) / dt }
+        lastHeading = heading
+        let moving = model.isPlaying && !waitingNow
+        let smoothing = FollowSmoothing.factor(dt: dt, tau: 0.3)
+        smoothedPitch += (RiderMotion.pitch(heightBehind: behindHeight, heightAhead: aheadHeight, span: 2) - smoothedPitch) * smoothing
+        smoothedLean += (RiderMotion.lean(speed: moving ? model.speedKmh / 3.6 : 0, turnRate: turnRate) - smoothedLean) * smoothing
+
+        rider.isEnabled = mode.showsRider
+        rider.position = SIMD3<Float>(Float(pose.rider.x), Float(riderGround) + SceneryChunk.roadLift, Float(-pose.rider.y))
+        rider.orientation = simd_quatf(angle: Float(-heading), axis: [0, 1, 0])
+            * simd_quatf(angle: Float(smoothedPitch), axis: [1, 0, 0])
+            * simd_quatf(angle: Float(-smoothedLean), axis: [0, 0, 1])
+        let variants = sport == .running ? runnerVariants : riderVariants
+        let frameIndex = RiderMotion.frameIndex(phase: crankPhase, frames: variants.count)
+        if frameIndex != riderFrame, frameIndex < variants.count, var component = rider.model {
+            component.mesh = variants[frameIndex]
+            rider.model = component
+            riderFrame = frameIndex
+        }
+        let spin = simd_quatf(angle: -Float(wheelAngle.truncatingRemainder(dividingBy: 2 * .pi)), axis: [1, 0, 0])
+        frontWheel.orientation = spin
+        rearWheel.orientation = spin
+        if let environment { sun.look(at: rider.position, from: rider.position + environment.sunDirection * 100, relativeTo: nil) }
+    }
+
+    // MARK: Streaming
+
+    private func ringTiles(around centre: TileID, radius: Int) -> [TileID] {
+        var tiles = [centre]
+        for dy in -radius...radius {
+            for dx in -radius...radius where dx != 0 || dy != 0 {
+                tiles.append(TileID(zoom: centre.zoom, x: centre.x + dx, y: centre.y + dy))
+            }
+        }
+        return tiles
+    }
+
+    private func updateStreaming() {
+        guard let route, let frame else { return }
+        startTerrainPrefetch()
+        updateOSM()
+        updateWater()
+        updateDetailMeshes()
+        updateFarMeshes()
+        let here = route.point(at: distance)
+        let geo = frame.geo(east: here.x, north: here.y)
+
+        var near = ringTiles(around: TileMath.tile(latitude: geo.latitude, longitude: geo.longitude, zoom: 14), radius: 1)
+        for id in route.tiles(from: distance - 200, to: distance + 2200, frame: frame, zoom: 14) where !near.contains(id) { near.append(id) }
+        near = Array(near.prefix(Self.maxNearTiles))
+        let mid = ringTiles(around: TileMath.tile(latitude: geo.latitude, longitude: geo.longitude, zoom: 12), radius: 1)
+        let far = ringTiles(around: TileMath.tile(latitude: geo.latitude, longitude: geo.longitude, zoom: 10), radius: 1)
+        wantedMeshed = Set(near + mid + far)
+
+        var fetch = wantedMeshed
+        for id in wantedMeshed { fetch.insert(id.east); fetch.insert(id.south); fetch.insert(id.southEast) }
+        let now = Date()
+        for id in fetch {
+            switch tileStatus[id] {
+            case nil: startLoading(id)
+            case .failed(let when)? where now.timeIntervalSince(when) > 8: startLoading(id)
+            default: break
+            }
+        }
+
+        // Forget what is no longer needed.
+        for (id, entity) in terrainEntities where !wantedMeshed.contains(id) {
+            entity.removeFromParent()
+            terrainEntities[id] = nil
+            terrainTriangles[id] = nil
+        }
+        for id in Array(tileStatus.keys) where !fetch.contains(id) {
+            tileStatus[id] = nil
+            sampler?.tiles[id] = nil
+        }
+
+        // Build terrain tiles whose own heights and the heights of the tiles beside them are in (nearest levels first).
+        // (Not before the land cover of the rider's own window is in, so that nothing has to be rebuilt right after.)
+        let blocked = osmBlocksMeshing
+        if !blocked {
+            for id in (near + mid + far) where terrainEntities[id] == nil && !meshing.contains(id) && meshing.count < 2 {
+                if isReadyToMesh(id) { startMeshing(id) }
+            }
+            updateChunks()
+        }
+    }
+
+    // MARK: OpenStreetMap land cover
+
+    private var osmBlocksMeshing: Bool {
+        guard let route else { return false }
+        func settled(_ status: OSMStatus?) -> Bool {
+            switch status {
+            case .loaded?, .failed?: return true
+            default: return false
+            }
+        }
+        // The land cover window and the details piece under the rider are waited for, so that the ground, the trees and the houses are
+        // not built twice: up to 45 s when the ride starts (or jumps), but only 8 s while riding. A ride at 70 km/h crosses a 1 km piece
+        // in 51 s, so a slow server must not stop the rider (the waiting was 91 s in 10 minutes); what arrives later is built in again.
+        let riding = terrainEntities.keys.contains { $0.zoom == 14 }
+        let waitLimit: TimeInterval = riding ? 8 : 45
+        if settled(osmStatus[OSMWindows.index(atDistance: distance, route: route)]),
+           settled(osmDetailStatus[OSMDetails.index(atDistance: distance, route: route)]) {
+            osmWaitStart = nil
+            return false
+        }
+        let started = osmWaitStart ?? Date()
+        osmWaitStart = started
+        return Date().timeIntervalSince(started) < waitLimit
+    }
+
+    private enum OSMJob { case land(Int), detail(Int), roads(Int) }
+
+    /// Fetches the map data around the rider, one request at a time: the land cover window under the rider, the details (buildings, trees,
+    /// streets, railways) of the piece under the rider, the next pieces ahead, then the land cover windows ahead.
+    private func updateOSM() {
+        guard let route, landCover != nil else { return }
+        for status in osmStatus.values { if case .loading = status { return } }
+        for status in osmDetailStatus.values { if case .loading = status { return } }
+        let now = Date()
+        var jobs: [OSMJob] = [.land(OSMWindows.index(atDistance: distance, route: route)), .detail(OSMDetails.index(atDistance: distance, route: route))]
+        for j in OSMDetails.indices(route: route, from: distance, to: distance + 2500) { jobs.append(.detail(j)) }
+        for k in OSMWindows.indices(route: route, from: distance - 500, to: distance + 6000) { jobs.append(.land(k)) }
+        for k in OSMWindows.indices(route: route, from: distance - 500, to: distance + 4000) { jobs.append(.roads(k)) }
+        var nearFailed = false
+        for job in jobs {
+            switch job {
+            case .land(let k):
+                switch osmStatus[k] {
+                case nil:
+                    startOSM(k)
+                    return
+                case .failed(let when)? where now.timeIntervalSince(when) > 45:
+                    startOSM(k)
+                    return
+                case .failed?:
+                    nearFailed = true
+                default:
+                    continue
+                }
+            case .detail(let j):
+                switch osmDetailStatus[j] {
+                case nil:
+                    startDetail(j)
+                    return
+                case .failed(let when)? where now.timeIntervalSince(when) > 45:
+                    startDetail(j)
+                    return
+                case .failed?:
+                    nearFailed = true
+                default:
+                    continue
+                }
+            case .roads(let k):
+                switch osmFarStatus[k] {
+                case nil:
+                    startFar(k)
+                    return
+                case .failed(let when)? where now.timeIntervalSince(when) > 45:
+                    startFar(k)
+                    return
+                case .failed?:
+                    nearFailed = true
+                default:
+                    continue
+                }
+            }
+        }
+        // Everything near the rider is served: the rest of the course goes into the cache (not while a server keeps failing for the rider).
+        if !nearFailed, let frame { prefetchOSMAhead(route: route, frame: frame) }
+    }
+
+    /// Builds the lake surfaces and river ribbons of the windows near the rider. A window is built again when terrain
+    /// heights have arrived since a lake had to be left out.
+    private func updateWater() {
+        guard let route, let sampler, waterBuilding.isEmpty else { return }
+        for k in OSMWindows.indices(route: route, from: distance - 1000, to: distance + 3500) {
+            guard let data = osmWater[k], !(data.polygons.isEmpty && data.waterways.isEmpty) else { continue }
+            // The houses near the lake come with the detail pieces: the water is built again when one more of them has arrived.
+            let from = Double(k) * OSMWindows.length - 800, to = Double(k + 1) * OSMWindows.length + 800
+            let pieces = OSMDetails.indices(route: route, from: max(from, 0), to: to).filter { osmDetailData[$0] != nil }
+            if waterComplete[k] == true, waterPieceCount[k] == pieces.count { continue }
+            if let seen = waterTileCount[k], seen == sampler.tiles.count, waterPieceCount[k] == pieces.count { continue }
+            waterTileCount[k] = sampler.tiles.count
+            waterPieceCount[k] = pieces.count
+            waterBuilding.insert(k)
+            let snapshot = sampler
+            let started = generation
+            let serial = courseSerial
+            let clip = OSMWindows.bounds(route: route, index: k, padding: 800)
+            let houses = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.buildings.map { $0.ring } }
+            Task.detached(priority: .utility) {
+                let result = WaterMesh.build(data, clip: clip, buildings: houses) { east, north in snapshot.height(east: east, north: north) }
+                await self.finishWater(k, result, started, serial)
+            }
+            return
+        }
+    }
+
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ started: Int, _ serial: Int) {
+        enqueue("water \(k)") { [self] in
+            waterBuilding.remove(k)
+            guard started == generation, serial == courseSerial else { return }
+            waterComplete[k] = result.skipped == 0
+            waterEntities[k]?.removeFromParent()
+            waterEntities[k] = nil
+            guard !result.mesh.isEmpty, let objectMaterial,
+                  let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true)]) else { return }
+            let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+            sceneryRoot.addChild(entity)
+            waterEntities[k] = entity
+            registerHaze(entity, kind: .palette)
+            chunkTriangles[-1 - k] = result.mesh.triangleCount
+        }
+    }
+
+    private func startOSM(_ k: Int) {
+        guard let route, let frame else { return }
+        osmStatus[k] = .loading
+        let serial = courseSerial
+        let box = OSMWindows.box(route: route, index: k, frame: frame)
+        let key = "\(courseKey)-w\(k)-v6"
+        let snapshot = landCover
+        let knownStreets = osmDetailData.values.flatMap { $0.streets.map(\.points) }
+        Task {
+            let data = await OverpassLoader.shared.load(key: key, south: box.south, west: box.west, north: box.north, east: box.east)
+            var painted: (map: LandCoverMap, data: OSMData)?
+            if let data, let snapshot {
+                painted = await Task.detached(priority: .utility) { () -> (map: LandCoverMap, data: OSMData)? in
+                    guard var parsed = OverpassParser.parse(data, frame: frame) else { return nil }
+                    OverpassParser.dropEngulfing(&parsed.polygons, route: route)
+                    var map = snapshot
+                    map.paint(parsed)
+                    Self.keepRoadsFree(of: &map, route: route, lines: parsed.roads.map(\.points) + knownStreets)
+                    var water = OSMData()
+                    water.polygons = parsed.polygons.filter { $0.landClass == .water }
+                    water.waterways = parsed.waterways
+                    water.roads = parsed.roads
+                    return (map, water)
+                }.value
+            }
+            self.finishOSM(k, painted?.map, painted?.data, serial)
+        }
+    }
+
+    private func finishOSM(_ k: Int, _ map: LandCoverMap?, _ water: OSMData?, _ serial: Int) {
+        guard serial == courseSerial else { return }
+        guard let map else {
+            osmStatus[k] = .failed(Date())
+            return
+        }
+        landCover = map
+        osmWater[k] = water
+        osmRoads[k] = water?.roads ?? []
+        osmStatus[k] = .loaded
+        invalidate(window: k)
+    }
+
+    private func startDetail(_ j: Int) {
+        guard let route, let frame else { return }
+        osmDetailStatus[j] = .loading
+        let serial = courseSerial
+        let corridor = OSMDetails.corridor(route: route, index: j, frame: frame)
+        let key = "\(courseKey)-d\(j)-v6"
+        let snapshot = landCover
+        let bounds = OSMDetails.bounds(route: route, index: j)
+        Task {
+            let data = await OverpassLoader.shared.loadDetails(key: key, corridor: corridor)
+            var painted: (map: LandCoverMap, data: OSMData)?
+            if let data, let snapshot {
+                painted = await Task.detached(priority: .utility) { () -> (map: LandCoverMap, data: OSMData)? in
+                    guard var parsed = OverpassParser.parse(data, frame: frame) else { return nil }
+                    OverpassParser.dropEngulfing(&parsed.polygons, route: route)
+                    var map = snapshot
+                    map.paint(parsed)
+                    Self.keepRoadsFree(of: &map, route: route, lines: parsed.streets.map(\.points))
+                    // Trees are known along this piece now: no more guessed ones where the map shows no forest.
+                    map.markSurveyed(minEast: bounds.minEast, minNorth: bounds.minNorth, maxEast: bounds.maxEast, maxNorth: bounds.maxNorth)
+                    var keep = OSMData()
+                    keep.buildings = parsed.buildings
+                    keep.streets = parsed.streets
+                    keep.railways = parsed.railways
+                    keep.bridges = parsed.bridges
+                    keep.barriers = parsed.barriers
+                    keep.signs = parsed.signs
+                    keep.wires = parsed.wires
+                    keep.cliffs = parsed.cliffs
+                    keep.boulders = parsed.boulders
+                    keep.furniture = parsed.furniture
+                    keep.landmarks = parsed.landmarks
+                    keep.piers = parsed.piers
+                    keep.polygons = parsed.polygons.filter { $0.crop != nil }
+                    return (map, keep)
+                }.value
+            }
+            self.finishDetail(j, painted?.map, painted?.data, serial)
+        }
+    }
+
+    /// Ice does not lie on a road: the cells along the ride route and the mapped roads and streets lose their glacier class.
+    nonisolated private static func keepRoadsFree(of map: inout LandCoverMap, route: LocalRoute, lines: [[SIMD2<Double>]]) {
+        map.clear(.glacier, alongRoute: route, radius: 12)
+        for line in lines { map.clear(.glacier, near: line, radius: 10) }
+    }
+
+    private func finishDetail(_ j: Int, _ map: LandCoverMap?, _ data: OSMData?, _ serial: Int) {
+        guard serial == courseSerial else { return }
+        guard let map else {
+            osmDetailStatus[j] = .failed(Date())
+            return
+        }
+        landCover = map
+        osmDetailData[j] = data
+        osmDetailStatus[j] = .loaded
+        // Road chunks of this piece built before its trees and land use were known are built again.
+        let start = Double(j) * OSMDetails.length - 100, end = Double(j + 1) * OSMDetails.length + 100
+        for (index, entities) in Array(chunks) {
+            let middle = (Double(index) + 0.5) * Self.chunkLength
+            guard middle >= start, middle <= end else { continue }
+            for entity in entities { entity.removeFromParent() }
+            chunks[index] = nil
+            chunkTriangles[index] = nil
+        }
+    }
+
+    // MARK: Other roads in the distance
+
+    private func startFar(_ k: Int) {
+        guard let route, let frame else { return }
+        osmFarStatus[k] = .loading
+        let serial = courseSerial
+        let corridor = OSMWindows.corridor(route: route, index: k, frame: frame)
+        let key = "\(courseKey)-r\(k)-v1"
+        Task {
+            let data = await OverpassLoader.shared.loadRoads(key: key, corridor: corridor)
+            var streets: [OSMStreet]?
+            if let data {
+                streets = await Task.detached(priority: .utility) { () -> [OSMStreet]? in
+                    OverpassParser.parse(data, frame: frame)?.streets
+                }.value
+            }
+            self.finishFar(k, streets, serial)
+        }
+    }
+
+    private func finishFar(_ k: Int, _ streets: [OSMStreet]?, _ serial: Int) {
+        guard serial == courseSerial else { return }
+        guard let streets else {
+            osmFarStatus[k] = .failed(Date())
+            return
+        }
+        osmFarStreets[k] = streets
+        osmFarStatus[k] = .loaded
+    }
+
+    /// Builds the roads of the distance (beyond the 280 m of the detail pieces) of the windows near the rider, as far as the finest terrain
+    /// heights are loaded, and again when more tiles have arrived; windows far behind or ahead are taken down again.
+    private func updateFarMeshes() {
+        guard let route, let sampler else { return }
+        let keep = Set(OSMWindows.indices(route: route, from: distance - 1500, to: distance + 3500))
+        for k in Array(farEntities.keys) where !keep.contains(k) {
+            farEntities[k]?.removeFromParent()
+            farEntities[k] = nil
+            farComplete[k] = nil
+            farTileCount[k] = nil
+            chunkTriangles[-20_000 - k] = nil
+        }
+        guard farBuilding.isEmpty else { return }
+        for k in keep.sorted() {
+            guard let streets = osmFarStreets[k], !streets.isEmpty else { continue }
+            if farComplete[k] == true { continue }
+            if let seen = farTileCount[k], seen == sampler.tiles.count { continue }
+            farTileCount[k] = sampler.tiles.count
+            farBuilding.insert(k)
+            let snapshot = sampler
+            let started = generation
+            let serial = courseSerial
+            Task.detached(priority: .utility) {
+                let heightAt: (Double, Double) -> Double? = { east, north in snapshot.nearHeight(east: east, north: north) }
+                let result = StreetMesh.build(streets: streets, railways: [], heightAt: heightAt, avoiding: route, reach: 0, limit: 2500,
+                                              minimumDistance: 285, spacing: 12, drawsWhatIsKnown: true)
+                await self.finishFarMesh(k, result.mesh, result.skipped, started, serial)
+            }
+            return
+        }
+    }
+
+    private func finishFarMesh(_ k: Int, _ mesh: MeshData, _ skipped: Int, _ started: Int, _ serial: Int) {
+        enqueue("roads \(k)") { [self] in
+            farBuilding.remove(k)
+            guard started == generation, serial == courseSerial else { return }
+            farComplete[k] = skipped == 0
+            farEntities[k]?.removeFromParent()
+            farEntities[k] = nil
+            guard !mesh.isEmpty, let objectMaterial,
+                  let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "roads \(k)", shaded: true)]) else { return }
+            let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+            sceneryRoot.addChild(entity)
+            farEntities[k] = entity
+            registerHaze(entity, kind: .palette)
+            chunkTriangles[-20_000 - k] = mesh.triangleCount
+        }
+    }
+
+    /// Builds the houses, streets, railways and platforms of the pieces near the rider (again when terrain heights have arrived since
+    /// something had to be left out).
+    private func updateDetailMeshes() {
+        guard let route, let sampler, detailBuilding.isEmpty else { return }
+        for j in OSMDetails.indices(route: route, from: distance - 600, to: distance + 2500) {
+            guard let data = osmDetailData[j], !(data.buildings.isEmpty && data.streets.isEmpty && data.railways.isEmpty && data.bridges.isEmpty
+                                                 && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty) else { continue }
+            if detailComplete[j] == true { continue }
+            if let seen = detailTileCount[j], seen == sampler.tiles.count { continue }
+            detailTileCount[j] = sampler.tiles.count
+            detailBuilding.insert(j)
+            let snapshot = sampler
+            let started = generation
+            let serial = courseSerial
+            let roadWidth = Double(model.settings.surface.width)
+            Task.detached(priority: .utility) {
+                let heightAt: (Double, Double) -> Double? = { east, north in snapshot.height(east: east, north: north) }
+                var mesh = MeshData()
+                let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
+                mesh.append(houses.mesh)
+                let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
+                                               bridges: data.bridges)
+                mesh.append(streets.mesh)
+                let barriers = BarrierMesh.build(barriers: data.barriers, heightAt: heightAt, avoiding: route, roadClearance: roadWidth / 2 + 0.6)
+                mesh.append(barriers.mesh)
+                let signs = TrafficSignMesh.build(signs: data.signs, route: route, heightAt: heightAt)
+                mesh.append(signs.mesh)
+                let wires = WireMesh.build(wires: data.wires, heightAt: heightAt, avoiding: route)
+                mesh.append(wires.mesh)
+                let rocks = CliffMesh.build(cliffs: data.cliffs, boulders: data.boulders, heightAt: heightAt, avoiding: route)
+                mesh.append(rocks.mesh)
+                let furniture = FurnitureMesh.build(furniture: data.furniture, route: route, heightAt: heightAt)
+                mesh.append(furniture.mesh)
+                let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route)
+                mesh.append(crops.mesh)
+                let landmarks = LandmarkMesh.build(landmarks: data.landmarks, route: route, spinning: true, heightAt: heightAt)
+                mesh.append(landmarks.mesh)
+                let crossings = LevelCrossingMesh.build(crossings: LevelCrossingMesh.crossings(railways: data.railways, route: route), route: route,
+                                                        roadWidth: roadWidth, heightAt: heightAt)
+                mesh.append(crossings.mesh)
+                let piers = PierMesh.build(piers: data.piers, heightAt: heightAt)
+                mesh.append(piers.mesh)
+                let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
+                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped
+                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, skippedParts, started, serial)
+            }
+            return
+        }
+    }
+
+    private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ skipped: Int, _ started: Int,
+                                  _ serial: Int) {
+        enqueue("details \(j)") { [self] in
+            detailBuilding.remove(j)
+            guard started == generation, serial == courseSerial else { return }
+            detailComplete[j] = skipped == 0
+            detailEntities[j]?.removeFromParent()
+            detailEntities[j] = nil
+            for entity in detailWallEntities[j] ?? [] { entity.removeFromParent() }
+            detailWallEntities[j] = nil
+            for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
+            detailRotors[j] = nil
+            var triangles = 0
+            if !mesh.isEmpty, let objectMaterial,
+               let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "details \(j)", shaded: true)]) {
+                let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+                sceneryRoot.addChild(entity)
+                detailEntities[j] = entity
+                registerHaze(entity, kind: .palette)
+                triangles += mesh.triangleCount
+            }
+            // The walls: one entity per wall colour, with the tiled texture of that colour (brick, stone, boards, plaster ...).
+            var wallEntities: [ModelEntity] = []
+            for (index, wallMesh) in walls.sorted(by: { $0.key < $1.key }) where !wallMesh.isEmpty {
+                guard let material = wallMaterial(index, band: 0),
+                      let resource = try? MeshResource.generate(from: [descriptor(wallMesh, name: "walls \(j) \(index)")]) else { continue }
+                let entity = ModelEntity(mesh: resource, materials: [material])
+                sceneryRoot.addChild(entity)
+                wallEntities.append(entity)
+                registerHaze(entity, kind: .wall(index))
+                triangles += wallMesh.triangleCount
+            }
+            detailWallEntities[j] = wallEntities
+            // Turning blades: a mesh around the hub in an entity of its own, placed at the hub and turned about the axis of the rotor in `updateRotors`.
+            var spinning: [SpinningRotor] = []
+            if let objectMaterial {
+                for (n, rotor) in rotors.enumerated() where !rotor.mesh.isEmpty {
+                    guard let resource = try? MeshResource.generate(from: [descriptor(rotor.mesh, name: "rotor \(j) \(n)", shaded: true)]) else { continue }
+                    let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+                    entity.position = rotor.pivot
+                    sceneryRoot.addChild(entity)
+                    registerHaze(entity, kind: .palette)
+                    spinning.append(SpinningRotor(entity: entity, axis: rotor.axis, radiansPerSecond: rotor.radiansPerSecond))
+                    triangles += rotor.mesh.triangleCount
+                }
+            }
+            detailRotors[j] = spinning
+            if triangles > 0 { chunkTriangles[-10_000 - j] = triangles } else { chunkTriangles[-10_000 - j] = nil }
+        }
+    }
+
+    /// Removes the finest terrain tiles and the road chunks inside a window, so that they are built again with the new land cover.
+    private func invalidate(window k: Int) {
+        guard let route, let frame else { return }
+        let b = OSMWindows.bounds(route: route, index: k)
+        func inside(_ east: Double, _ north: Double) -> Bool { east >= b.minEast && east <= b.maxEast && north >= b.minNorth && north <= b.maxNorth }
+        for (id, entity) in Array(terrainEntities) where id.zoom == 14 {
+            let g = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
+            let c = frame.local(latitude: g.latitude, longitude: g.longitude)
+            if inside(c.x, c.y) {
+                entity.removeFromParent()
+                terrainEntities[id] = nil
+                terrainTriangles[id] = nil
+            }
+        }
+        for (index, entities) in Array(chunks) {
+            let p = route.point(at: (Double(index) + 0.5) * Self.chunkLength)
+            if inside(p.x, p.y) {
+                for entity in entities { entity.removeFromParent() }
+                chunks[index] = nil
+                chunkTriangles[index] = nil
+            }
+        }
+    }
+
+    private func isLoaded(_ id: TileID) -> Bool { if case .loaded? = tileStatus[id] { return true } else { return false } }
+
+    private func isSettled(_ id: TileID) -> Bool {
+        switch tileStatus[id] {
+        case .loaded?, .failed?: return true
+        default: return false
+        }
+    }
+
+    private func isReadyToMesh(_ id: TileID) -> Bool {
+        isLoaded(id) && isSettled(id.east) && isSettled(id.south) && isSettled(id.southEast)
+    }
+
+    private func startLoading(_ id: TileID) {
+        tileStatus[id] = .loading
+        let currentGeneration = generation
+        Task {
+            let tile = await TerrainTileLoader.shared.load(id)
+            self.finishLoading(id, tile, currentGeneration)
+        }
+    }
+
+    private func finishLoading(_ id: TileID, _ tile: HeightTile?, _ loadedGeneration: Int) {
+        // The generation changes on a new course; heights stay valid, so a late tile is still kept.
+        _ = loadedGeneration
+        if let tile {
+            sampler?.tiles[id] = tile
+            tileStatus[id] = .loaded
+        } else {
+            tileStatus[id] = .failed(Date())
+        }
+    }
+
+    // MARK: Terrain tiles
+
+    private func startMeshing(_ id: TileID) {
+        guard let sampler, let frame, let environment, let ring = Self.rings[id.zoom], let tile = sampler.tiles[id] else { return }
+        meshing.insert(id)
+        let snapshot = sampler
+        let flip = model.settings.flipV
+        let step = sampler.steps[id.zoom] ?? 2
+        let started = generation
+        // Where the tile's height pixels lie on the ground (local metres), for the land cover lookup.
+        func local(_ x: Int, _ y: Int) -> SIMD2<Double> {
+            let g = TileMath.coordinate(pixelX: Double(x), pixelY: Double(y), zoom: id.zoom)
+            return frame.local(latitude: g.latitude, longitude: g.longitude)
+        }
+        let pixelOrigin = local(id.x * 256, id.y * 256)
+        let pixelEast = (local(id.x * 256 + 256, id.y * 256) - pixelOrigin) / 256
+        let pixelSouth = (local(id.x * 256, id.y * 256 + 256) - pixelOrigin) / 256
+        let land = landCover
+        // The finest terrain is lowered a little along the route so that its triangles do not cover the road; the coarse levels take the
+        // lowest height around each vertex near the route, so that they do not rise above the fine terrain (pale facets over the hills).
+        let routeForHeights = route
+        let zoom = id.zoom
+        Task.detached(priority: .userInitiated) {
+            func raw(_ gx: Int, _ gy: Int) -> Float {
+                if let h = snapshot.pixelHeight(zoom: zoom, gx: gx, gy: gy) { return h }
+                let x = min(max(gx - id.x * 256, 0), 255), y = min(max(gy - id.y * 256, 0), 255)
+                return tile.heights[y * 256 + x]
+            }
+            let mesh = TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, drop: ring.drop, skirt: ring.skirt, flipV: flip) { gx, gy in
+                let height = raw(gx, gy)
+                guard let routeForHeights else { return height }
+                let position = pixelOrigin + pixelEast * Double(gx - id.x * 256) + pixelSouth * Double(gy - id.y * 256)
+                let distance = routeForHeights.distanceToRoute(east: position.x, north: position.y)
+                if zoom == 14 { return height - Float(SceneryRules.roadTrench(distance: distance)) }
+                let weight = CoarseTerrain.weight(zoom: zoom, distanceToRoute: distance)
+                guard weight > 0 else { return height }
+                let lowest = CoarseTerrain.lowest(gx: gx, gy: gy, radius: step, stride: max(1, step / 4), sample: raw)
+                return height - (height - min(lowest, height)) * Float(weight)
+            }
+            let centre = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
+            let merc = TileMath.mercatorMetersPerPixel(zoom: id.zoom)
+            let bake = GroundBakeSettings(environment: environment, metersPerPixel: TileMath.metersPerPixel(latitude: centre.latitude, zoom: id.zoom),
+                                          noiseOriginX: Double(id.x * 256) * merc, noiseOriginY: Double(id.y * 256) * merc, noiseStep: merc,
+                                          haze: ring.haze, stride: ring.textureStride, landCover: land, pixelOrigin: pixelOrigin,
+                                          pixelEast: pixelEast, pixelSouth: pixelSouth)
+            let pixels = GroundBaker.bake(heights: tile.heights, size: 256, settings: bake)
+            await self.finishMeshing(id, mesh, pixels, size: 256 / ring.textureStride, started)
+        }
+    }
+
+    private func finishMeshing(_ id: TileID, _ mesh: MeshData, _ pixels: [UInt8], size: Int, _ started: Int) {
+        enqueue("terrain \(id.path)") { [self] in
+            meshing.remove(id)
+            guard started == generation, wantedMeshed.contains(id), terrainEntities[id] == nil else { return }
+            do {
+                let resource = try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")])
+                let texture = try makeTexture(rgba: pixels, width: size, height: size, mipmaps: true)
+                var material = UnlitMaterial()
+                material.color = .init(tint: .white, texture: .init(texture))
+                let entity = ModelEntity(mesh: resource, materials: [material])
+                terrainRoot.addChild(entity)
+                terrainEntities[id] = entity
+                terrainTriangles[id] = mesh.triangleCount
+            } catch {
+                model.errorText = "Terrain tile \(id.path): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: Work queue
+
+    /// Creating meshes and textures has to happen on the main thread. To keep a frame short, finished work waits here and
+    /// is applied in small portions (about 4 ms per frame) instead of all at once.
+    private func enqueue(_ label: String = "work", _ work: @escaping () -> Void) {
+        pendingApply.append(work)
+        pendingLabels.append(label)
+    }
+
+    /// Runs queued jobs for about 4 ms a frame; a single job can take longer (a big mesh in a Debug build), which stalls that frame, so the
+    /// slowest job is remembered and shown in the report.
+    private func runPendingWork() {
+        guard !pendingApply.isEmpty else { return }
+        let started = CACurrentMediaTime()
+        while !pendingApply.isEmpty {
+            let jobStart = CACurrentMediaTime()
+            let label = pendingLabels.isEmpty ? "work" : pendingLabels.removeFirst()
+            pendingApply.removeFirst()()
+            let took = (CACurrentMediaTime() - jobStart) * 1000
+            jobsRun += 1
+            if took > slowestJobMs { slowestJobMs = took; slowestJobLabel = label }
+            if CACurrentMediaTime() - started > 0.004 { break }
+        }
+    }
+
+    // MARK: Road, rails, plants (route chunks)
+
+    private func updateChunks() {
+        guard let route, let environment else { return }
+        let first = Int(max(0, distance - Self.lookBehind) / Self.chunkLength)
+        let last = Int(min(distance + Self.lookAhead, route.totalMeters) / Self.chunkLength)
+        for (k, entities) in chunks where k < first || k > last {
+            for entity in entities { entity.removeFromParent() }
+            chunks[k] = nil
+            chunkTriangles[k] = nil
+        }
+        if !chunkBuilding.isEmpty, let began = chunkBuildStarted, Date().timeIntervalSince(began) > 30 {
+            chunkBuilding = []                       // a build that never reported back must not block the others for ever
+            chunkBuildStarted = nil
+            chunkFailures += 1
+        }
+        guard chunkBuilding.isEmpty else { return }
+        // The chunk under the rider first, then ahead, then behind.
+        guard last >= first else { return }
+        let current = min(max(first, Int(distance / Self.chunkLength)), last)
+        let order: [Int] = Array(current...last) + Array(first..<current)
+        for k in order where chunks[k] == nil {
+            if let retry = chunkRetryAfter[k], retry > Date() { continue }
+            startChunk(k, environment: environment)
+            break
+        }
+    }
+
+    private func startChunk(_ k: Int, environment: LiveEnvironment) {
+        guard let route, let sampler else { return }
+        chunkBuilding.insert(k)
+        chunkBuildStarted = Date()
+        let params = SceneryParams(season: environment.season, latitude: environment.latitude, baseHeight: 0, surface: model.settings.surface,
+                                   seed: 7, density: model.settings.plantDensity)
+        let start = Double(k) * Self.chunkLength
+        let end = min(start + Self.chunkLength, route.totalMeters)
+        let flip = model.settings.flipV
+        let snapshot = sampler
+        let started = generation
+        let land = landCover
+        let roads = osmRoads[OSMWindows.index(atDistance: (start + end) / 2, route: route)] ?? []
+        Task.detached(priority: .userInitiated) {
+            var chunkParams = params
+            if let mapped = RoadSurfaceMatcher.surface(route: route, from: start, to: end, roads: roads) { chunkParams.surface = mapped }
+            let data = SceneryChunk.build(route: route, from: start, to: end, params: chunkParams, flipV: flip, landCover: land) { east, north in
+                snapshot.nearHeight(east: east, north: north)
+            }
+            await self.finishChunk(k, data, started)
+        }
+    }
+
+    private func finishChunk(_ k: Int, _ data: SceneryChunkData?, _ started: Int) {
+        guard let data else {
+            chunkBuilding.remove(k)
+            chunkFailures += 1
+            if started == generation { chunkRetryAfter[k] = Date().addingTimeInterval(1.5) }      // terrain under the road is not in yet
+            return
+        }
+        enqueue("road chunk \(k)") { [self] in
+            chunkBuilding.remove(k)
+            guard started == generation else { return }
+            applyChunk(k, data)
+        }
+    }
+
+    private func applyChunk(_ k: Int, _ data: SceneryChunkData) {
+        var entities: [ModelEntity] = []
+        func add(_ mesh: MeshData, _ material: any Material, _ name: String, haze: HazeKind) {
+            var isPalette = false
+            if case .palette = haze { isPalette = true }
+            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette)]) else { return }
+            let entity = ModelEntity(mesh: resource, materials: [material])
+            sceneryRoot.addChild(entity)
+            entities.append(entity)
+            registerHaze(entity, kind: haze)
+        }
+        if let roadMaterial = roadMaterials[data.surface] { add(data.road, roadMaterial, "road \(k)", haze: .road(data.surface)) }
+        if let objectMaterial {
+            add(data.rails, objectMaterial, "rails \(k)", haze: .palette)
+            add(data.objects, objectMaterial, "plants \(k)", haze: .palette)
+        }
+        chunks[k] = entities
+        chunkTriangles[k] = data.road.triangleCount + data.rails.triangleCount + data.objects.triangleCount
+    }
+
+    // MARK: Helpers
+
+    /// `shaded`: a mesh of the plant colour table, whose texture coordinates pick the row (the brightness) by the direction of the face.
+    private func descriptor(_ data: MeshData, name: String, shaded: Bool = false) -> MeshDescriptor {
+        var d = MeshDescriptor(name: name)
+        d.positions = MeshBuffers.Positions(data.positions)
+        if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
+        if shaded, data.normals.count == data.uvs.count {
+            // Row 0 is the full colour: every face of a plant, rock or house uses it (no shading).
+            let rows = Float(ObjectPalette.shadeRows)
+            var uvs = data.uvs
+            for index in uvs.indices { uvs[index].y = 0.5 / rows }
+            d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
+        } else {
+            d.textureCoordinates = MeshBuffers.TextureCoordinates(data.uvs)
+        }
+        d.primitives = .triangles(data.indices)
+        return d
+    }
+
+    /// The cyclist, the runner and their parts: smooth surfaces whose texture coordinate (v) runs continuously with the direction of the face, so
+    /// that the table of figure colours (one row per brightness) shades them softly. 
+    private func figureDescriptor(_ data: MeshData, name: String) -> MeshDescriptor {
+        var d = MeshDescriptor(name: name)
+        d.positions = MeshBuffers.Positions(data.positions)
+        if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
+        var uvs = data.uvs
+        if data.normals.count == uvs.count {
+            for index in uvs.indices { uvs[index].y = ObjectPalette.shadeCoordinate(normal: data.normals[index]) }
+        }
+        d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
+        d.primitives = .triangles(data.indices)
+        return d
+    }
+
+    private struct TextureFailure: LocalizedError { var errorDescription: String? { "Could not create a texture." } }
+
+    private func makeTexture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool, alpha: Bool = false) throws -> TextureResource {
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                                  bitmapInfo: CGBitmapInfo(rawValue: (alpha ? CGImageAlphaInfo.last : CGImageAlphaInfo.noneSkipLast).rawValue), provider: provider, decode: nil,
+                                  shouldInterpolate: true, intent: .defaultIntent) else { throw TextureFailure() }
+        let options = TextureResource.CreateOptions(semantic: .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none)
+        return try TextureResource(image: image, withName: nil, options: options)
+    }
+
+    // MARK: Measurements
+
+    private func publishMetrics() {
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let thermal = PlaygroundDevice.thermalName(thermalState)
+        let thermalRank = PlaygroundDevice.thermalRank(thermal)
+        worstThermal = max(worstThermal, thermalRank)
+        let memory = PlaygroundDevice.memoryMB()
+        peakMemory = max(peakMemory, memory)
+        let terrainTotal = terrainTriangles.values.reduce(0, +)
+        let waterTotal = chunkTriangles.filter { $0.key < 0 }.values.reduce(0, +)
+        let sceneryTotal = chunkTriangles.filter { $0.key >= 0 }.values.reduce(0, +)
+        let triangles = terrainTotal + sceneryTotal + waterTotal
+        trianglesText = "terrain \(terrainTotal / 1000)k, road and plants \(sceneryTotal / 1000)k, water and buildings \(waterTotal / 1000)k"
+        var loading = 0, loaded = 0
+        for status in tileStatus.values {
+            switch status {
+            case .loading: loading += 1
+            case .loaded: loaded += 1
+            case .failed: break
+            }
+        }
+        model.fps = recorder.currentFPS
+        model.averageFPS = recorder.averageFPS
+        model.lowFPS = recorder.lowFPS
+        model.memoryMB = memory
+        model.peakMemoryMB = peakMemory
+        model.thermal = thermal
+        model.worstThermal = ["nominal", "fair", "serious", "critical"][worstThermal]
+        model.triangles = triangles
+        model.tilesLoaded = loaded
+        model.tilesLoading = loading
+        model.waitingSeconds = waiting
+        if let route {
+            model.osmTotal = OSMWindows.count(route: route)
+            model.osmLoaded = osmStatus.values.filter { if case .loaded = $0 { return true } else { return false } }.count
+            model.osmDetailTotal = OSMDetails.count(route: route)
+            model.prefetchMapTotal = osmPrefetchItems.count
+            model.osmDetailLoaded = osmDetailStatus.values.filter { if case .loaded = $0 { return true } else { return false } }.count
+        }
+        model.distance = distance
+        model.elapsed = recorder.seconds
+        if let route {
+            if osmBlocksMeshing { model.status = "Loading land cover (OpenStreetMap)…" }
+            else if waitingNow { model.status = "Waiting for the road ahead: " + waitReason(route: route) }
+            else if distance >= route.totalMeters { model.status = "End of the course" }
+            else if terrainEntities.isEmpty { model.status = "Loading terrain…" }
+            else { model.status = model.isPlaying ? "Riding" : "Paused" }
+        }
+        let ringsBuilt = Dictionary(grouping: terrainEntities.keys, by: \.zoom).mapValues(\.count)
+        Task {
+            let stats = await TerrainTileLoader.shared.stats()
+            self.model.downloadedMB = Double(stats.bytesDownloaded) / 1_048_576
+            self.model.cacheHits = stats.cacheHits
+            let osm = await OverpassLoader.shared.stats()
+            self.model.osmMB = Double(osm.bytesDownloaded) / 1_048_576
+            // The newest problem of the two downloaders; the line goes away when the latest request worked.
+            let tileProblem = stats.lastFailure.map { "\($0) (\(stats.failures) failed)" }
+            let osmProblem = osm.lastFailure.map { "\($0) (\(osm.failures) failed)" }
+            let current = self.model.errorText ?? ""
+            if current.isEmpty || current.hasPrefix("OSM ") || current.hasPrefix("Tile ") { self.model.errorText = tileProblem ?? osmProblem }
+            self.model.report = self.makeReport(stats: stats, ringsBuilt: ringsBuilt)
+        }
+    }
+
+    /// Why the road ahead is not there yet, in a few words for the status line and the report.
+    private func waitReason(route: LocalRoute) -> String {
+        let k = Int(min(distance + 60, route.totalMeters) / Self.chunkLength)
+        var parts: [String] = []
+        if chunkBuilding.contains(k) { parts.append("chunk \(k) is being built") }
+        else if !chunkBuilding.isEmpty { parts.append("chunk \(chunkBuilding.sorted().first ?? 0) is being built, chunk \(k) is next") }
+        else if let retry = chunkRetryAfter[k], retry > Date() { parts.append("chunk \(k): terrain heights under the road are missing, trying again") }
+        else if sampler == nil { parts.append("no terrain sampler yet") }
+        else if chunks[k] != nil { parts.append("fine terrain under the road is not drawn yet, \(meshing.count) tiles being built") }
+        else { parts.append("chunk \(k) is not started yet") }
+        parts.append("\(pendingApply.count) jobs queued")
+        if slowestJobMs > 250 { parts.append("slowest job \(slowestJobLabel) \(Int(slowestJobMs)) ms") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func makeReport(stats: TerrainTileLoader.Stats, ringsBuilt: [Int: Int]) -> String {
+        func f(_ value: Double, _ digits: Int = 1) -> String { String(format: "%.\(digits)f", value) }
+        let settings = model.settings
+        let env = environment
+        let tilesText = ringsBuilt.sorted { $0.key > $1.key }.map { entry in "z\(entry.key): \(entry.value)" }.joined(separator: ", ")
+        let worstSecond = recorder.worstWindowFPS.isFinite ? f(recorder.worstWindowFPS) : "-"
+        let seasonText = env?.season.title ?? "-"
+        let sunText = f(env?.sunElevation ?? 0, 0)
+        return """
+        ErgoLab live view spike
+        Device: \(PlaygroundDevice.machine), iOS \(UIDevice.current.systemVersion), \(PlaygroundDevice.buildKind)
+        Course: \(model.courseTitle), \(f(model.courseMeters / 1000, 1)) km, at \(f(distance / 1000, 2)) km
+        Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
+        Surface: \(settings.surface.title)" (from the map where mapped)", near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %
+        Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
+        FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
+        Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB
+        Thermal: now \(model.thermal), worst \(model.worstThermal)
+        Triangles: \(model.triangles) (\(trianglesText)), terrain tiles built \(tilesText)
+        Data: downloaded \(f(Double(stats.bytesDownloaded) / 1_048_576, 1)) MB in \(stats.tilesDownloaded) tiles, \(stats.cacheHits) from cache, \(stats.failures) failed
+        Course in the cache: elevation tiles \(model.prefetchTilesDone) of \(model.prefetchTilesTotal), map answers \(model.prefetchMapDone) of \(model.prefetchMapTotal)
+        Map (OpenStreetMap): other roads (\(osmFarStatus.values.filter { if case .loaded = $0 { return true } else { return false } }.count) windows read), \(model.osmLoaded) of \(model.osmTotal) windows and \(model.osmDetailLoaded) of \(model.osmDetailTotal) detail pieces loaded, \(f(model.osmMB, 1)) MB downloaded
+        Waiting for terrain: \(f(waiting)) s
+        Road chunks: \(chunks.count) built, \(chunkBuilding.count) building, \(chunkFailures) failed tries; main-thread jobs: \(jobsRun) run, \(pendingApply.count) queued, slowest \(slowestJobLabel) \(Int(slowestJobMs)) ms
+        """
+    }
+}
+

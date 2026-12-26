@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+
+import Foundation
+import Observation
+import UIKit
+import ErgoLabKit
+
+/// What the Playground screen shows and changes. The scene reads the settings and writes the measurements, at a few Hz.
+@MainActor
+@Observable
+final class PlaygroundModel {
+    struct Settings: Equatable {
+        var season: LiveSeasonSetting = .auto
+        var time: TimeOfDayChoice = .goldenHour
+        var weather: WeatherChoice = .partlyCloudy
+        var customHour: Double = 12
+        var surface: RoadSurface = .asphalt
+        /// Pixels between terrain vertices near the rider: 2 = about 13 m, 1 = about 6.5 m (four times the triangles). The fine grid is the default;
+        /// the screen's switch turns it off for slower phones.
+        var nearStep = 1
+        /// Plants per area, 0.1 ... 1.
+        var plantDensity = 1.0
+        /// Texture orientation switch for testing (RealityKit's texture origin is to be confirmed on the device).
+        var flipV = true
+    }
+
+    var settings = Settings()
+    var speedKmh = 30.0
+    /// Pedalling rate of the figure (revolutions per minute). A slider here; the real app would use the sensor.
+    var cadence = 85.0
+    var cameraMode: CameraMode = .chase
+    /// Which figure is shown: a cyclist or a runner. (Not part of `Settings`: changing it does not rebuild the scenery.)
+    var sport: LiveSport = .cycling
+    var isPlaying = true
+    /// Brightness of the lightning flash right now (0 ... 1); the screen draws a white veil with it.
+    var flash = 0.0
+    var courseTitle = "No course"
+    var courseMeters = 0.0
+    /// The course as a track for the map beside the live view (set with the course).
+    var courseTrack: CourseTrack?
+    /// Distance of the rider, updated a few times per second.
+    var distance = 0.0
+    /// Set by the position slider; the scene takes it over and clears it.
+    var scrubTo: Double?
+
+    // Measurements
+    var fps = 0.0
+    var averageFPS = 0.0
+    var lowFPS = 0.0
+    var memoryMB = 0.0
+    var peakMemoryMB = 0.0
+    var thermal = "nominal"
+    var worstThermal = "nominal"
+    var triangles = 0
+    var tilesLoaded = 0
+    var tilesLoading = 0
+    var downloadedMB = 0.0
+    var cacheHits = 0
+    var waitingSeconds = 0.0
+    var osmLoaded = 0
+    var osmTotal = 0
+    var osmDetailLoaded = 0
+    var osmDetailTotal = 0
+    var osmMB = 0.0
+    /// Progress of the download of the whole course into the cache in advance (see `PlaygroundScene.startTerrainPrefetch`).
+    var prefetchTilesDone = 0
+    var prefetchTilesTotal = 0
+    var prefetchMapDone = 0
+    var prefetchMapTotal = 0
+    var status = "Choose a course"
+    var errorText: String?
+    var elapsed = 0.0
+    var report = ""
+}
+
+enum PlaygroundDevice {
+    static var machine: String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafePointer(to: &info.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+    }
+
+    static var buildKind: String {
+        #if DEBUG
+        return "DEBUG build (slow: measure with a Release build)"
+        #else
+        return "Release build"
+        #endif
+    }
+
+    /// Memory the app uses, in megabytes (the footprint that iOS counts against the app).
+    static func memoryMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(task_self_trap(), task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
+
+    static func thermalRank(_ name: String) -> Int { ["nominal": 0, "fair": 1, "serious": 2, "critical": 3][name] ?? 0 }
+}
+
+/// Collects frame times while the ride runs and turns them into the numbers of the success criteria.
+struct FrameRecorder {
+    private(set) var frameTimes: [Double] = []
+    private(set) var seconds = 0.0
+    private var windowSeconds = 0.0
+    private var windowFrames = 0
+    private(set) var worstWindowFPS = Double.infinity
+    private(set) var currentFPS = 0.0
+
+    mutating func reset() { self = FrameRecorder() }
+
+    mutating func add(_ dt: Double) {
+        guard dt > 0, dt < 1 else { return }
+        if frameTimes.count >= 20_000 { frameTimes.removeFirst(2_000) }
+        frameTimes.append(dt)
+        seconds += dt
+        windowSeconds += dt
+        windowFrames += 1
+        if windowSeconds >= 1 {
+            currentFPS = Double(windowFrames) / windowSeconds
+            if seconds > 5 { worstWindowFPS = min(worstWindowFPS, currentFPS) }      // ignore the loading burst at the start
+            windowSeconds = 0
+            windowFrames = 0
+        }
+    }
+
+    var averageFPS: Double { frameTimes.isEmpty ? 0 : Double(frameTimes.count) / frameTimes.reduce(0, +) }
+
+    /// The frame rate of the slowest 1 % of the frames.
+    var lowFPS: Double {
+        guard frameTimes.count >= 20 else { return 0 }
+        let sorted = frameTimes.sorted()
+        return 1 / sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))]
+    }
+}

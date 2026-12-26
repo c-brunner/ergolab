@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Christian Brunner
+
+name: ErgoLab
+
+# Generate the Xcode project with XcodeGen:
+#   brew install xcodegen
+#   xcodegen generate
+#   open ErgoLab.xcodeproj
+#
+# Before the first run: put your Apple team ID into Config/Local.xcconfig (not in git, see Config/Signing.xcconfig) and
+# set PRODUCT_BUNDLE_IDENTIFIER below.
+# HealthKit and Bluetooth need a real device (the simulator has no Bluetooth).
+
+options:
+  bundleIdPrefix: com.cbrunner          # TODO: your reverse-DNS prefix
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"               # Swift 6 language mode, like the ErgoLabKit package (if a build error blocks you, "5.0" plus the line below gives warnings only)
+    # SWIFT_STRICT_CONCURRENCY: complete
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "0.1.0"
+
+packages:
+  ErgoLabKit:
+    path: .
+
+targets:
+  ErgoLab:
+    type: application
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: App
+    dependencies:
+      - package: ErgoLabKit
+        product: ErgoLabKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cbrunner.ergolab     # TODO
+        TARGETED_DEVICE_FAMILY: "1,2"                    # iPhone + iPad
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Config/ErgoLab.entitlements
+        INFOPLIST_FILE: Config/Info.plist
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: ErgoLab
+        NSHumanReadableCopyright: "Copyright © 2026 Christian Brunner"
+        UILaunchScreen:
+          UIColorName: AppLaunchBackground
+          UIImageName: AppLaunchLogo
+          UIImageRespectsSafeAreaInsets: false
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - bluetooth-central                            # keep receiving bike data with the screen locked
+        NSUbiquitousContainers:                          # the "ErgoLab" folder in iCloud Drive (Files app)
+          iCloud.com.cbrunner.ergolab:
+            NSUbiquitousContainerIsDocumentScopePublic: true
+            NSUbiquitousContainerName: ErgoLab
+            NSUbiquitousContainerSupportedFolderLevels: Any
+        ITSAppUsesNonExemptEncryption: false             # only standard HTTPS: no export compliance question for every TestFlight build
+        NSBluetoothAlwaysUsageDescription: ErgoLab connects to your exercise bike and heart-rate, power and cadence sensors over Bluetooth.
+        NSHealthShareUsageDescription: ErgoLab only saves workouts to Apple Health; it does not read your Health data.
+        NSHealthUpdateUsageDescription: ErgoLab saves your indoor cycling and running workouts, with power, speed, distance, heart rate and energy, to Apple Health.
+    entitlements:
+      path: Config/ErgoLab.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+        com.apple.developer.icloud-services: [CloudDocuments]
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.cbrunner.ergolab]
+        com.apple.developer.ubiquity-container-identifiers: [iCloud.com.cbrunner.ergolab]
+
+  # The same unit tests as `swift test`, so Product -> Test (Cmd-U) works in the app project.
+  ErgoLabTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/ErgoLabKitTests
+    dependencies:
+      - package: ErgoLabKit
+        product: ErgoLabKit
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.cbrunner.ergolab.tests
+
+schemes:
+  ErgoLab:
+    build:
+      targets:
+        ErgoLab: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - ErgoLabTests
