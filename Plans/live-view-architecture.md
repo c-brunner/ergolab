@@ -261,7 +261,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 - All Kit logic is covered by Swift Testing in `Tests/ErgoLabKitTests/` (`LiveViewTests.swift`, about 275 tests in 37 suites for the live view; 569 tests in the whole package, all passing on 20 Dec).
 - Tests check geometry (triangle counts, positions on the right side of the road, normals pointing out), parsers (JSON snippets of Overpass answers), rules (probabilities, shares, levels), cache policy and the query text.
 - Not covered by any test: anything that needs RealityKit or a device (materials, haze bands, cloud alpha, work queue timing, audio, frame rate). That is why every object is **(device)** until a screenshot shows it.
-- Workflow (`CLAUDE.md`): `xcodegen generate`, build, run the tests, update `ARCHITECTURE.md` + copy, the progress log and, when needed, the plan, in the same commit; push at once (no CI until credits are back).
+- Workflow (`CLAUDE.md`): `xcodegen generate`, build, run the tests, update `ARCHITECTURE.md` + copy, the progress log and, when needed, the plan, in the same commit; push at once and check that the CI run is green.
 
 ## 17. Restrictions and known limits (all in one place)
 
