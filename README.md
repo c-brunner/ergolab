@@ -30,6 +30,38 @@ editing built-ins, `.zwo` workout import, ride import, reports) works the same f
 - **Backup and sync:** every ride and workout is also kept as a file (FIT and lossless JSON). Optional iCloud Drive sync
   restores items on another device and propagates deletions. There is no CloudKit; the SwiftData store is always the master copy.
 
+## Screenshots
+
+Taken in the iOS simulator with made-up demo data. Maps: Apple Maps.
+
+**Choose a workout and ride it**
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/workout-library.png" width="260" alt="Workout Library with cards for each training goal"><br>Workout selection by training goal</td>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/workout-view.png" width="260" alt="Ride screen with timer, workout chart, live values and power column"><br>Workout view</td>
+</tr>
+</table>
+
+**Create your own**
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/workout-builder.png" width="260" alt="Workout builder with a preview chart and editable segments"><br>Workout builder</td>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/course-builder.png" width="260" alt="Course builder with a route drawn on a map"><br>Course drawn on the map</td>
+</tr>
+</table>
+
+**Look back**
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/ride-history.png" width="260" alt="Reports tab with totals and the list of past rides"><br>Ride history</td>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/ride-summary.png" width="260" alt="Ride summary with power chart and execution score"><br>Ride summary</td>
+<td width="33%" align="center" valign="top"><img src="docs/screenshots/reports.png" width="260" alt="Reports tab with a weekly time chart"><br>Weekly reports</td>
+</tr>
+</table>
+
 ## Get it running
 
 ```bash

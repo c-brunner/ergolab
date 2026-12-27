@@ -81,6 +81,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 26 Dec 2026 | **Apple team ID out of the files:** it comes from `Config/Local.xcconfig` (ignored by git) through `Config/Signing.xcconfig`, and from the secret `APPLE_TEAM_ID` in the TestFlight workflow. No e-mail address is in any file. `project.yml.example` shows the project file with placeholders. | `project.yml`, `project.yml.example`, `Tools/BikeTracer/project.yml`, `testflight.yml`, `.gitignore`, docs |
 | 26 Dec 2026 | **CI is in use again:** the workflow runs in the public repository on every push to `main` and on pull requests; the first run was green (588 + 13 package tests, app build and tests). The working rules say so now. Documents only, no code change. | `CLAUDE.md`, `ARCHITECTURE.md`, `Plans/live-view-architecture.md` |
 | 26 Dec 2026 | **Shared test scheme:** `DirconProtocolTests` added to the `ErgoLabKit` scheme, so Cmd-U on the package runs both test targets. | `.swiftpm/xcode/xcshareddata/xcschemes/ErgoLabKit.xcscheme` |
+| 27 Dec 2026 | **Screenshots in the README** (workout selection and view, workout and course builder, ride history, ride summary, reports), taken in the simulator with demo data through a temporary local patch that is not part of the repository. Seen while doing it: in the app, the course builder's bottom banner covers the Apple Maps logo and "Legal" link. | `README.md`, `docs/screenshots/` |
 
 ## Open and unverified
 
