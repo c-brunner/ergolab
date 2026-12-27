@@ -32,7 +32,7 @@ settings:
     SWIFT_VERSION: "6.0"               # Swift 6 language mode, like the ErgoLabKit package (if a build error blocks you, "5.0" plus the line below gives warnings only)
     # SWIFT_STRICT_CONCURRENCY: complete
     CURRENT_PROJECT_VERSION: 1
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0"
 
 packages:
   ErgoLabKit:
@@ -59,6 +59,8 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: ErgoLab
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSHumanReadableCopyright: "Copyright © 2026 Christian Brunner"
         UILaunchScreen:
           UIColorName: AppLaunchBackground

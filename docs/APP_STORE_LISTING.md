@@ -9,7 +9,7 @@ checklist) are in `APP_STORE.md`.
 | App name | 30 | 7 |
 | Subtitle | 30 | 25 |
 | Promotional text | 170 | 147 |
-| Description | 4000 | 3881 |
+| Description | 4000 | 3963 |
 | Keywords | 100 | 96 |
 | What's New | 4000 | 340 |
 
@@ -42,13 +42,18 @@ Structured cycling and running workouts, FTP and threshold tests, live charts an
 Turn your Bluetooth indoor bike or treadmill into a structured training partner. ErgoLab connects over Bluetooth (FTMS), runs your workout, controls the machine for you and keeps a complete history. No account, no subscription, no ads.
 
 TWO SPORTS, ONE APP
-Cycling workouts target power as a percentage of your FTP. Running workouts target belt speed as a percentage of your threshold pace, with an optional incline. Switch between cycling and running at any time; your workouts, favourites and history are kept separate for each sport.
+Cycling workouts target power as a percentage of your FTP. Running workouts target belt speed as a percentage of your threshold pace, with an optional incline. Each sport keeps its own workouts, favourites and history.
 
 93 BUILT-IN WORKOUTS
-- 72 cycling workouts: fat burning, endurance, threshold, climbing, HIIT, strength, cadence and recovery, from steady rides and ramps to long intervals, race simulations and climbs
+- 72 cycling workouts: fat burning, endurance, threshold, climbing, HIIT, strength, cadence and recovery
 - 21 running workouts: fat burning, endurance, threshold, climbing, HIIT and recovery, including hill and hike sessions
 - Edit any built-in workout and reset it later
 - Star your favourites for quick access from Home
+
+COURSES
+- Draw a route on the map, import a GPX file or add one of the built-in classic routes
+- On a bike the target power follows the climbs and descents; on a treadmill the incline does
+- Map and elevation data come from online services
 
 BUILD AND IMPORT
 - A workout builder with steps, ramps and loops, and a live preview chart
@@ -64,16 +69,15 @@ A RIDE SCREEN BUILT FOR TRAINING
 - Live power, cadence, speed, distance, heart rate, resistance or incline, timer and energy
 - A workout chart with your achieved line, plus the planned incline for running and your heart rate when a strap is connected
 - Coaching hints for the current step
-- Portrait and landscape layouts on iPhone, iPad split view and Stage Manager
+- Portrait and landscape, iPad split view and Stage Manager
 - An unfinished ride is recovered after a crash or a closed app
 
 MACHINE CONTROL
 - Bikes: ERG mode, with automatic resistance control that chases your target watts on bikes that cannot hold a target power themselves. Manual resistance and per-bike calibration are included.
 - Treadmills: target speed and incline are sent when a step changes, so your own adjustments on the console stay until the next step. Set your own speed and incline limits.
-- At the end of a workout the machine eases down to its lowest speed or resistance
-- A separate default machine for cycling and for running, all set up on one Devices tab
+- A separate default machine for cycling and for running
 - Connect heart-rate straps and other Bluetooth sensors, and choose for which sport each is used
-- A 5-4-3-2-1-GO count-in while the machine and sensors connect; everything is released when the workout ends, so you can use the same machine from your iPhone and your iPad
+- Everything is released when the workout ends, so your iPhone and iPad can share a machine
 
 AFTER THE WORKOUT
 - Summary with execution score and an interactive chart: switch speed, power, cadence, incline, heart rate and the planned target on and off, and open the chart full screen
@@ -84,7 +88,7 @@ AFTER THE WORKOUT
 
 YOUR DATA STAYS YOURS
 - No account, no ads, no tracking, no analytics
-- Everything is stored on your device; every ride and workout is also kept as a file (FIT and JSON)
+- Your data is stored on your device; every ride and workout is also kept as a file (FIT and JSON)
 - Optional iCloud Drive sync restores your rides and workouts on another device
 
 COMPATIBILITY
