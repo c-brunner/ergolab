@@ -59,7 +59,8 @@ struct CourseBuilderView: View {
                 .onChange(of: preference) { _, new in new.store(for: sport) }
                 TextField("Course name", text: $title).textFieldStyle(.roundedBorder).padding([.horizontal, .top], 12)
                 map
-                    .overlay(alignment: .bottom) { banner }
+                    // An inset, not an overlay: the map then keeps the Apple Maps logo and "Legal" link above the banner.
+                    .safeAreaInset(edge: .bottom, spacing: 0) { banner }
                     .padding(.top, 12)
             }
             .navigationTitle(existing == nil ? "New course" : "Edit course")

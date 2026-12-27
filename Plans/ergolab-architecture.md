@@ -442,6 +442,8 @@ Both are implemented in `FTPTest.swift` as workouts plus a result calculator.
 
 **Continuous integration (`.github/workflows/ci.yml`).** Every push to `main` and every pull request of the public repository runs the package tests (`swift test`), then builds the app and runs its tests on an iPhone simulator without signing.
 
+**Map attribution.** Nothing may cover the Apple Maps logo and "Legal" link: a panel at the edge of a map is added with `safeAreaInset`, not `overlay` (course builder).
+
 **Screenshots.** The images in the README are in `docs/screenshots/` (simulator, demo data); retake them when one of the shown screens changes noticeably.
 
 ### 9.1 Releasing to TestFlight (`.github/workflows/testflight.yml`)
