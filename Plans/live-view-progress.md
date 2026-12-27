@@ -84,6 +84,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 27 Dec 2026 | **Screenshots in the README** (workout selection and view, workout and course builder, ride history, ride summary, reports), taken in the simulator with demo data through a temporary local patch that is not part of the repository. Seen while doing it: in the app, the course builder's bottom banner covers the Apple Maps logo and "Legal" link. | `README.md`, `docs/screenshots/` |
 | 27 Dec 2026 | **Apple Maps attribution in the course builder:** the bottom banner is a safe area inset now, so the logo and "Legal" link stay visible (fixes what the screenshot entry noted). | `App/Views/CourseBuilderView.swift`, `ARCHITECTURE.md` |
 | 27 Dec 2026 | **First TestFlight build and store page:** build uploaded by hand (version 1.0); privacy policy `docs/PRIVACY.md`; courses added to the store description. Fixed: `Info.plist` had fixed version 1.0 and build 1, so the version settings and the TestFlight workflow's numbers were ignored. | `project.yml`, `Config/Info.plist`, `docs/` |
+| 27 Dec 2026 | **App Store header and search results images:** original artwork from the icon and an interval workout, uploaded to the Asset Library and placed on version 1.0; goes to review with the version. | `Branding/`, `Tools/render-svg.swift`, `docs/APP_STORE.md` |
 
 ## Open and unverified
 

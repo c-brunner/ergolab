@@ -15,6 +15,11 @@ Privacy answers, permissions, review notes and checklist. The listing text is in
 The listing text (name, subtitle, promotional text, description, keywords, What's New, screenshots) is in
 `APP_STORE_LISTING.md`.
 
+## Header and search results images
+
+`Branding/AppStoreHeader.svg` and `AppStoreSearch.svg` (export: `Branding/README.md`) are uploaded to the Asset Library and placed on version 1.0
+(27 Dec 2026). They are reviewed with the version and show on iOS and iPadOS 27 and later. To replace one: version page, tab "Header and Search Results".
+
 ## Privacy answers
 
 - **Data collection:** no analytics, no accounts, nothing is sent to the developer. The app does make network requests: elevation lookups (Open-Meteo,
