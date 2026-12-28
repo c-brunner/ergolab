@@ -108,7 +108,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | `PlaygroundView` | Screen, controls, side map, status box, flash veil |
 | `PlaygroundModel` | `Settings`, speed, cadence, camera mode, sport, live metrics |
 | `TerrainTileLoader`, `OverpassLoader`, `LiveDataCache` | Network and disk (actors/async), server list, retries, cache |
-| `ThunderSound`, `AudioSessionControl` | Thunder and rain audio, audio session on its own serial queue |
+| `LiveSound`, `AudioSessionControl` | Thunder, rain, tyres, footsteps and wind (the only audio engine of the live view), audio session on its own serial queue |
 
 ## 5. Frames, route and heights
 
@@ -246,7 +246,8 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 
 - **Cyclist** (`RiderMesh`, about 8,000 triangles per pose, 12 leg poses swapped by cadence; wheels spin with the speed; tilt with the slope and lean into bends by `RiderMotion`) and **runner** (`RunnerMesh`, about 5,500 triangles, 12 stride poses; one stride = two steps). Both are lofted from elliptical cross-sections with a normal at every vertex (`FigureParts`: `addLoft`, `addLimb`, `addCapsule`, `addEllipsoid`, `addRing`; `HumanParts`: leg, shoe, torso, arm, hand, neck, head).
 - **Camera modes** (`CameraMode`): chase, far chase, handlebar (first person). The first-person parts (`CockpitMesh`: drop bars, hoods, computer, gloved hands, forearms; for running swinging arms and a watch at eye height 1.62 m) hang as children of the camera; near plane 0.1 m in this view, 0.3 m otherwise. Running: camera 25 % closer, 10 km/h, 170 steps/min default.
-- Restrictions: no face, no cloth folds, no standing on the pedals, no second skin tone, no footprints, dust or step sounds.
+- Restrictions: no face, no cloth folds, no standing on the pedals, no second skin tone, no footprints.
+- **Sound and dust of the ride** (28 Dec): `GroundContact` (surface + snow + rain) picks the synthesised tyre loop or footstep (`RideSound`), `RideSoundMix` the volumes, `Footfall` the moment a foot lands (from the pose phase), `GroundPuffs` dust, spray or snow behind the wheel and under the shoes (at most 40 discs that face the camera, 16 opacity steps per kind). Decisions: synthesised instead of recorded (no licences, no files); one owner of the audio engine (`LiveSound`); the snow rule is shared with the road texture (`SceneryRules.isSnowy`). Restrictions: no echo in tunnels, no camera shake, no puddles **(device)**
 
 ## 13. Frame budget, threading and consistency
 
@@ -288,4 +289,4 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
-4. Then, in the order of the plan: frame cap, instancing, moving lift cabins, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces that are left (stairs, sand, mud), scenery lab screen, sound by surface, the HUD.
+4. Then, in the order of the plan: frame cap, instancing, moving lift cabins, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces that are left (stairs, sand, mud), scenery lab screen, the HUD.

@@ -71,7 +71,16 @@ final class PlaygroundScene {
     private var skyFlashing = false
     private var sunBaseIntensity: Float = 0
     private var lastFlash: Float = 0
-    private let thunderSound = ThunderSound()
+    private let sound = LiveSound()
+    /// The live view is on the screen (frames can still come in after it was left).
+    private var isShown = true
+    // Dust, spray or snow behind the rider: a fixed set of soft discs that face the camera.
+    private var puffs = GroundPuffs()
+    private var puffEntities: [ModelEntity] = []
+    /// The materials of the puffs from hardly visible to full, for each kind (`puffMaterial`).
+    private var puffMaterials: [GroundPuffKind: [UnlitMaterial]] = [:]
+    private var puffTexture: TextureResource?
+    private var rideText = "-"
     // The bolt in the sky while a strike flashes.
     private let bolt = ModelEntity()
     private var boltStrike = -1
@@ -341,6 +350,7 @@ final class PlaygroundScene {
     }
 
     private func resetSurfaces() {
+        puffs.reset()
         windowWays = [:]
         detailWays = [:]
         waySamples = [:]
@@ -355,8 +365,12 @@ final class PlaygroundScene {
 
     func pause() {
         model.isPlaying = false
-        thunderSound.stop()
+        isShown = false
+        sound.stop()
     }
+
+    /// The live view is back on the screen.
+    func resume() { isShown = true }
 
     func clearCache() async {
         await TerrainTileLoader.shared.clearCache()
@@ -604,6 +618,7 @@ final class PlaygroundScene {
         if let mesh = try? MeshResource.generate(from: [descriptor(SkyDomeMesh.build(radius: 119_000, rings: 24, segments: 48, flipV: settings.flipV), name: "clouds")]) {
             cloudSky.model = ModelComponent(mesh: mesh, materials: cloudNormalMaterial.map { [$0] } ?? [UnlitMaterial()])
         }
+        puffMaterials = [:]
         // Road
         roadMaterials = [:]
         wallMaterials = [:]
@@ -802,7 +817,7 @@ final class PlaygroundScene {
 
     private func configurePrecipitation(_ kind: PrecipitationKind) {
         precipitationKind = kind
-        thunderSound.setRain(kind == .rain)
+        sound.setRain(kind == .rain)
         for tile in precipitationTiles { tile.removeFromParent() }
         precipitationTiles = []
         guard kind != .none,
@@ -864,7 +879,7 @@ final class PlaygroundScene {
             let distance = due.distance
             Task.detached(priority: .utility) {
                 let samples = Thunderstorm.thunder(distance: distance)
-                await self.thunderSound.play(samples)
+                await self.sound.play(samples)
             }
         }
     }
@@ -925,7 +940,7 @@ final class PlaygroundScene {
 
     private func updatePrecipitation(dt: Double) {
         guard precipitationKind != .none, !precipitationTiles.isEmpty else { return }
-        if precipitationKind == .rain && !thunderSound.isRainOn { thunderSound.setRain(true) }       // after the tab was left and came back
+        if precipitationKind == .rain, isShown { sound.setRain(true) }       // (leaving the tab had stopped it)
         precipitationClock += dt
         let origins = PrecipitationMesh.tileOrigins(camera: camera.position(relativeTo: root), time: precipitationClock,
                                                     fallSpeed: precipitationKind.fallSpeed, sway: precipitationKind.sway)
@@ -1031,8 +1046,10 @@ final class PlaygroundScene {
             smoothedTarget = nil
             lastHeading = nil
             osmWaitStart = nil
+            puffs.reset()
         }
 
+        let distanceBefore = distance, phaseBefore = crankPhase
         // Ride: wait (and count the waiting) when the road ahead is not built yet.
         waitingNow = false
         if model.isPlaying, distance < route.totalMeters {
@@ -1060,6 +1077,7 @@ final class PlaygroundScene {
             updateHaze()
         }
         updateCamera(route: route, dt: dt)
+        updateGroundContact(from: distanceBefore, phase: phaseBefore, dt: dt)
         updatePrecipitation(dt: dt)
         updateStorm(dt: dt)
         updateClouds(dt: dt)
@@ -1071,6 +1089,82 @@ final class PlaygroundScene {
             publishMetrics()
         }
     }
+
+    /// Sound and dust of the wheels or shoes on the ground they touch, after the ride moved on from a distance and a phase of the figure.
+    private func updateGroundContact(from distanceBefore: Double, phase phaseBefore: Double, dt: Double) {
+        guard let environment, isShown else { return }
+        let rolled = distance - distanceBefore
+        let moving = model.isPlaying && !waitingNow && rolled > 0
+        let surface = surfaces.surface(at: distance), sport = model.sport
+        let inTunnel = tunnelDark > 0.5
+        let snowy = SceneryRules.isSnowy(surface, altitude: lastGround, snowLine: environment.snowLine, inTunnel: inTunnel)
+        let ground = GroundContact.on(surface, snowy: snowy, wet: precipitationKind == .rain && !inTunnel)
+        let speed = model.speedKmh / 3.6
+        let mix = RideSoundMix.make(ground: ground, sport: sport, metersPerSecond: speed, moving: moving && model.rideSounds)
+        sound.ride(mix)
+
+        let kind = GroundPuffKind.on(surface, snowy: snowy, precipitation: precipitationKind, season: environment.season, inTunnel: inTunnel)
+        puffs.advance(dt)
+        if moving {
+            let forward = rider.orientation.act(SIMD3<Float>(0, 0, -1))
+            if sport == .cycling {
+                let axle = RiderMesh.rearAxle
+                puffs.roll(kind, meters: rolled, speed: speed, at: rider.position + rider.orientation.act(SIMD3(0, 0, axle.z)), forward: forward)
+            } else if let landing = Footfall.landing(from: phaseBefore, to: crankPhase) {
+                if let mix { sound.step(landing.foot, count: landing.count, ground: ground, volume: mix.step) }
+                let shoe = SIMD3<Float>(landing.foot == .right ? 0.085 : -0.085, 0, -0.25)
+                puffs.step(kind, at: rider.position + rider.orientation.act(shoe), forward: forward)
+            }
+        }
+        sound.update(dt)
+        drawPuffs()
+        guard metricsClock + dt >= 0.5 else { return }         // (the report is written now)
+        rideText = "\(ground.rawValue) (tyres \(mix?.rolling ?? 0), wind \(mix?.wind ?? 0), step \(mix?.step ?? 0)), \(sound.state), "
+            + "\(sound.stepsPlayed) steps played, \(kind.map(\.rawValue) ?? "no dust"), \(puffs.puffs.count(where: \.isAlive)) puffs"
+    }
+
+    /// Every puff has an entity of its own, made when it is first needed and hidden when the puff is gone.
+    private func drawPuffs() {
+        while puffEntities.count < puffs.puffs.count {
+            let entity = ModelEntity(mesh: .generatePlane(width: 1, height: 1))
+            entity.isEnabled = false
+            root.addChild(entity)
+            puffEntities.append(entity)
+        }
+        let towardsCamera = camera.orientation(relativeTo: root)
+        for (index, entity) in puffEntities.enumerated() {
+            guard index < puffs.puffs.count, puffs.puffs[index].isAlive, let material = puffMaterial(puffs.puffs[index]) else {
+                if entity.isEnabled { entity.isEnabled = false }
+                continue
+            }
+            let puff = puffs.puffs[index]
+            entity.model?.materials = [material]
+            entity.position = puff.position
+            entity.orientation = towardsCamera
+            entity.scale = SIMD3(repeating: puff.size)
+            entity.isEnabled = true
+        }
+    }
+
+    /// One of `puffSteps` materials of rising opacity, in the light of the time of day.
+    private func puffMaterial(_ puff: GroundPuffs.Puff) -> UnlitMaterial? {
+        let steps = Self.puffSteps
+        if puffMaterials[puff.kind] == nil {
+            if puffTexture == nil { puffTexture = try? makeTexture(rgba: GroundPuffs.texture(), width: 64, height: 64, mipmaps: true, alpha: true) }
+            guard let puffTexture, let environment else { return nil }
+            let c = puff.kind.colour * SunLight.unlitFactor(elevation: environment.sunElevation)
+            puffMaterials[puff.kind] = (1...steps).map { step in
+                var material = UnlitMaterial()
+                material.color = .init(tint: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), texture: .init(puffTexture))
+                material.blending = .transparent(opacity: .init(floatLiteral: Float(step) / Float(steps) * Self.puffStrongest))
+                return material
+            }
+        }
+        let step = Int((puff.opacity / Self.puffStrongest * Float(steps)).rounded())
+        return step < 1 ? nil : puffMaterials[puff.kind]?[min(step, steps) - 1]
+    }
+    private static let puffSteps = 16
+    private static let puffStrongest: Float = 0.7
 
     private func roadReady(at meters: Double) -> Bool {
         guard let route else { return false }
@@ -2287,6 +2381,7 @@ final class PlaygroundScene {
         Course: \(model.courseTitle), \(f(model.courseMeters / 1000, 1)) km, at \(f(distance / 1000, 2)) km
         Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
+        Sound here: \(rideText)
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB

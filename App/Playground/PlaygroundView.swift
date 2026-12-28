@@ -89,6 +89,7 @@ struct PlaygroundView: View {
             if model.courseMeters == 0 { await loadBuiltIn("at.bike.grossglockner") }
         }
         .onAppear {
+            scene.resume()
             // The phone must not dim or lock while the live view runs: it is watched, not touched.
             idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
@@ -224,6 +225,7 @@ struct PlaygroundView: View {
 
                 Toggle("Fine terrain grid near the road (about 6 m)", isOn: Binding(
                     get: { model.settings.nearStep == 1 }, set: { model.settings.nearStep = $0 ? 1 : 2 }))
+                Toggle("Ride sounds (tyres, steps, wind)", isOn: $model.rideSounds)
                 Toggle("Sun shadows (test)", isOn: $model.settings.sunShadows)
                 Toggle("Map beside the view", isOn: $showsMap)
                 HStack {

@@ -17,6 +17,11 @@ public enum SceneryRules {
         return max(0, altitudeFactor * forest * slopeFactor) * 0.9
     }
 
+    /// Whether trodden snow lies on the ride's way: on paths above the snow line. Roads are cleared.
+    public static func isSnowy(_ surface: RoadSurface, altitude: Double, snowLine: Double, inTunnel: Bool) -> Bool {
+        surface.isPath && !inTunnel && altitude > snowLine
+    }
+
     /// How much of the ground carries grass tufts and flowers (0 ... 1): none on rock, scree or snow.
     public static func meadowCover(altitude: Double, slopeDegrees: Double, treeline: Double, snowLine: Double) -> Double {
         var cover = 1 - smoothstep(28, 40, slopeDegrees)
@@ -173,7 +178,8 @@ public enum SceneryChunk {
         func distance(_ index: Int) -> Double { min(Double(first + index) * stationSpacing, route.totalMeters) }
         func look(_ index: Int) -> (surface: RoadSurface, snowy: Bool) {
             let surface = surfaces.surface(at: (distance(index) + distance(index + 1)) / 2)
-            return (surface, surface.isPath && !inTunnel[index] && Double(stations[index].center.y) + params.baseHeight > snowLine)
+            return (surface, SceneryRules.isSnowy(surface, altitude: Double(stations[index].center.y) + params.baseHeight, snowLine: snowLine,
+                                                  inTunnel: inTunnel[index]))
         }
         var pieceStart = 0
         for index in 0..<(stations.count - 1) {

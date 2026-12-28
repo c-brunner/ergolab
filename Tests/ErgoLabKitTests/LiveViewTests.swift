@@ -4552,3 +4552,136 @@ struct LiveBuildingColourTests {
         #expect(abs((ys.max() ?? 0) - 20.05) < 0.001 && abs((ys.min() ?? 0) - (20 - 0.2 + 0.05)) < 0.001)   // 10 % over two metres
     }
 }
+
+@Suite("Live view: sound and dust of the ride")
+struct RideGroundTests {
+    private func loudness(_ samples: ArraySlice<Float>) -> Float { (samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(max(samples.count, 1))).squareRoot() }
+    /// Sign changes per second: how high a noise sounds.
+    private func brightness(_ samples: [Float], sampleRate: Double) -> Double {
+        Double(zip(samples, samples.dropFirst()).count { ($0 < 0) != ($1 < 0) }) / Double(samples.count) * sampleRate
+    }
+
+    @Test func everySurfaceHasItsContact() {
+        #expect(GroundContact.on(.asphalt, snowy: false, wet: false) == .asphalt)
+        #expect(GroundContact.on(.asphalt, snowy: false, wet: true) == .wetAsphalt)
+        #expect(GroundContact.on(.track, snowy: false, wet: true) == .gravel)
+        #expect(GroundContact.on(.forestTrail, snowy: false, wet: false) == .earth)
+        #expect(GroundContact.on(.boardwalk, snowy: true, wet: false) == .snow)
+    }
+
+    @Test func nothingIsHeardWhileNothingMoves() {
+        for sport in LiveSport.allCases {
+            #expect(RideSoundMix.make(ground: .asphalt, sport: sport, metersPerSecond: 8, moving: false) == nil)
+            #expect(RideSoundMix.make(ground: .asphalt, sport: sport, metersPerSecond: 0, moving: true) == nil)
+        }
+    }
+
+    @Test func tyresAndStepsExcludeEachOther() throws {
+        let ride = try #require(RideSoundMix.make(ground: .gravel, sport: .cycling, metersPerSecond: 8, moving: true))
+        let run = try #require(RideSoundMix.make(ground: .gravel, sport: .running, metersPerSecond: 3, moving: true))
+        #expect(ride.rolling > 0 && ride.step == 0)
+        #expect(run.rolling == 0 && run.step > 0)
+        let fast = try #require(RideSoundMix.make(ground: .gravel, sport: .cycling, metersPerSecond: 40, moving: true))
+        #expect(fast.rolling > ride.rolling && fast.wind > ride.wind && fast.rate > ride.rate)
+        #expect(fast.rolling + fast.wind <= 1)
+    }
+
+    @Test(arguments: [120.0, 170, 200]) func twoStepsInAStride(cadence: Double) {
+        // One minute at 60 frames a second, with an uneven frame now and then.
+        var phase = 0.0, feet: [Footfall.Foot] = [], time = 0.0, frame = 0
+        while time < 60 {
+            let dt = frame.isMultiple(of: 97) ? 0.05 : 1.0 / 60
+            let next = phase + LiveSport.running.cyclesPerSecond(cadence: cadence) * dt
+            if let landing = Footfall.landing(from: phase, to: next) { feet.append(landing.foot) }
+            phase = next; time += dt; frame += 1
+        }
+        #expect(abs(Double(feet.count) - cadence) <= 2)
+        #expect(zip(feet, feet.dropFirst()).allSatisfy { $0 != $1 })
+    }
+
+    @Test func aLongFrameGivesOneStep() {
+        #expect(Footfall.landing(from: 0.2, to: 0.3)?.foot == .right)
+        #expect(Footfall.landing(from: 0.7, to: 0.8)?.foot == .left)
+        #expect(Footfall.landing(from: 0.3, to: 0.7) == nil)
+        #expect(Footfall.landing(from: 1, to: 1) == nil)
+        #expect(Footfall.landing(from: 0.2, to: 7.8)?.foot == .left)
+    }
+
+    /// The figure's lower foot is the one that is said to have landed.
+    @Test func theFootThatLandsIsOnTheGround() {
+        for (phase, side) in [(Footfall.rightPhase, Float(1)), (Footfall.leftPhase, Float(-1))] {
+            let mesh = RunnerMesh.build(phase: phase + 0.02)
+            let right = mesh.positions.filter { $0.x > 0.03 }.map(\.y).min() ?? 0, left = mesh.positions.filter { $0.x < -0.03 }.map(\.y).min() ?? 0
+            #expect((left - right) * side > 0.02)
+        }
+    }
+
+    @Test(arguments: GroundContact.allCases) func rollingLoopsHaveNoSeam(ground: GroundContact) {
+        let rate = 22_050.0
+        let loop = RideSound.rolling(ground, seconds: 2, sampleRate: rate)
+        #expect(loop.count == 44_100)
+        #expect(loop.allSatisfy { abs($0) <= 0.9 && $0.isFinite })
+        #expect(abs(loudness(loop[...]) - 0.14) < 0.03)
+        // The step from the last sample to the first is no larger than the largest ones inside.
+        let steps = zip(loop, loop.dropFirst()).map { abs($0 - $1) }.sorted()
+        #expect(abs(loop[0] - loop[loop.count - 1]) <= steps[steps.count * 999 / 1000])
+        // Nor does the loudness jump there.
+        let start = loudness(loop[0..<4_410]), end = loudness(loop[(loop.count - 4_410)...])
+        #expect(max(start, end) / min(start, end) < 2)
+        #expect(RideSound.rolling(ground, seconds: 2, sampleRate: rate) == loop)
+    }
+
+    @Test func groundsSoundDifferent() {
+        func height(_ ground: GroundContact) -> Double { brightness(RideSound.rolling(ground, seconds: 1), sampleRate: 44_100) }
+        let asphalt = height(.asphalt), wet = height(.wetAsphalt), gravel = height(.gravel), earth = height(.earth)
+        #expect(earth < gravel && asphalt < gravel && asphalt * 2 < wet)
+    }
+
+    @Test(arguments: GroundContact.allCases) func stepsAreShortAndVary(ground: GroundContact) {
+        let steps = (0..<RideSound.stepVariants).map { RideSound.footstep(ground, variant: $0, sampleRate: 22_050) }
+        for step in steps {
+            let peak = step.map { abs($0) }.max() ?? 0
+            #expect(peak > 0.5 && peak <= 0.71)
+            #expect(abs(step[0]) < 0.05 && abs(step[step.count - 1]) < 0.001)
+            #expect(loudness(step[0..<(step.count / 2)]) > loudness(step[(step.count / 2)...]) * 4)
+        }
+        #expect(Set(steps.map { $0.map(\.bitPattern) }).count == steps.count)
+        #expect(RideSound.footstep(ground, variant: 2, sampleRate: 22_050) == steps[2])
+    }
+
+    @Test func dustNeedsDryGround() {
+        func puff(_ surface: RoadSurface, snowy: Bool = false, _ rain: PrecipitationKind = .none, _ season: LiveSeason = .summer, tunnel: Bool = false) -> GroundPuffKind? {
+            .on(surface, snowy: snowy, precipitation: rain, season: season, inTunnel: tunnel)
+        }
+        #expect(puff(.gravel) == .dust && puff(.asphalt) == nil && puff(.forestTrail) == nil)
+        #expect(puff(.gravel, .rain) == nil && puff(.asphalt, .rain) == .spray && puff(.asphalt, .rain, tunnel: true) == nil)
+        #expect(puff(.trail, .none, .winter) == nil && puff(.trail, snowy: true, .none, .winter) == .snow)
+    }
+
+    @Test func puffsStayFewRiseAndFade() {
+        var puffs = GroundPuffs()
+        var most = 0
+        for _ in 0..<600 {
+            puffs.advance(1.0 / 60)
+            puffs.roll(.dust, meters: 12.0 / 60, speed: 12, at: SIMD3(0, 10, 0), forward: SIMD3(0, 0, -1))
+            most = max(most, puffs.puffs.count { $0.isAlive })
+        }
+        #expect(most > 10 && puffs.puffs.count <= GroundPuffs.capacity)
+        #expect(puffs.puffs.allSatisfy { $0.position.y > 9.9 && $0.position.y < 11.5 && $0.opacity <= 0.7 })
+        for _ in 0..<120 { puffs.advance(1.0 / 60) }
+        #expect(puffs.puffs.allSatisfy { !$0.isAlive && $0.opacity == 0 })
+        // A slow wheel and a road without dust throw nothing up.
+        var still = GroundPuffs()
+        still.roll(.dust, meters: 1, speed: 1, at: .zero, forward: SIMD3(0, 0, -1))
+        still.roll(nil, meters: 1, speed: 10, at: .zero, forward: SIMD3(0, 0, -1))
+        still.step(nil, at: .zero, forward: SIMD3(0, 0, -1))
+        #expect(still.puffs.isEmpty)
+    }
+
+    @Test func puffTextureIsSoftAtItsEdge() {
+        let size = 32, pixels = GroundPuffs.texture(size: size)
+        #expect(pixels.count == size * size * 4)
+        #expect((0..<size).allSatisfy { pixels[$0 * 4 + 3] == 0 && pixels[($0 * size) * 4 + 3] == 0 })
+        #expect(pixels[(size / 2 * size + size / 2) * 4 + 3] > 200)
+    }
+}

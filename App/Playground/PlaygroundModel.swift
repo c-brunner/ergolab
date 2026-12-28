@@ -35,6 +35,8 @@ final class PlaygroundModel {
     /// Which figure is shown: a cyclist or a runner. (Not part of `Settings`: changing it does not rebuild the scenery.)
     var sport: LiveSport = .cycling
     var isPlaying = true
+    /// Tyres, footsteps and wind (the workout sound switch in Me > Sounds turns them off too).
+    var rideSounds = true
     /// Brightness of the lightning flash right now (0 ... 1); the screen draws a white veil with it.
     var flash = 0.0
     var courseTitle = "No course"
