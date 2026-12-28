@@ -9,11 +9,13 @@ import Foundation
 public enum CoarseTerrain {
     /// How much a coarse vertex at `distanceToRoute` metres from the route takes the lowest height around it (1 = fully, 0 = not at all):
     /// fully where the finer levels cover the ground, fading out beyond, and not at all far away (the skyline keeps its peaks).
+    /// The distances follow from how far the finer level reaches from the rider (3 x 3 tiles: up to 4.7 km at zoom 14, 19 km at zoom 12);
+    /// measured on the Grossglockner elevation data, shorter ones (6 to 10 km at zoom 10) leave 8 % of the zoom 12 ground covered.
     public static func weight(zoom: Int, distanceToRoute: Double) -> Double {
         let (full, none): (Double, Double)
         switch zoom {
-        case 12: (full, none) = (2500, 4500)
-        case 10: (full, none) = (6000, 10_000)
+        case 12: (full, none) = (3500, 5500)
+        case 10: (full, none) = (12_000, 18_000)
         default: return 0
         }
         if distanceToRoute <= full { return 1 }

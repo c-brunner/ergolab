@@ -179,6 +179,8 @@ public struct LocalRoute: Sendable {
     /// The route points sorted into a grid of square cells (for "how far is this spot from the road?").
     private let grid: [GridKey: [Int32]]
     private static let cellSize = 24.0
+    /// A route point about every 100 m and the last one, for distances of kilometres (`farDistance`).
+    private let sparse: [SIMD2<Double>]
 
     private struct GridKey: Hashable, Sendable { var x: Int32; var y: Int32 }
 
@@ -224,6 +226,24 @@ public struct LocalRoute: Sendable {
             cells[key, default: []].append(Int32(index))
         }
         grid = cells
+        var few: [SIMD2<Double>] = []
+        var next = -Double.infinity
+        for i in c.indices where c[i] >= next || i == c.count - 1 {
+            few.append(SIMD2(e[i], n[i]))
+            next = c[i] + 100
+        }
+        sparse = few
+    }
+
+    /// The distance (m) from a spot to the route over any range, up to about 50 m too long (less the farther away). `distanceToRoute` is
+    /// exact but only looks a few cells around. Infinite for an empty route.
+    public func farDistance(east e: Double, north n: Double) -> Double {
+        var best = Double.infinity
+        for p in sparse {
+            let dx = p.x - e, dy = p.y - n
+            best = min(best, dx * dx + dy * dy)
+        }
+        return best.squareRoot()
     }
 
     /// The distance (m) from a spot to the nearest part of the route, looking at most about `limit` metres around (up to 24 m

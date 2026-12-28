@@ -2733,15 +2733,27 @@ struct LiveBuildingColourTests {
     @Test func theCoarseLevelsFollowTheFineOnesOnlyNearTheRoute() {
         #expect(CoarseTerrain.weight(zoom: 14, distanceToRoute: 0) == 0)
         #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 0) == 1)
-        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 2500) == 1)
-        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 4500) == 0)
-        let between = CoarseTerrain.weight(zoom: 12, distanceToRoute: 3500)
+        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 3500) == 1)
+        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 5500) == 0)
+        let between = CoarseTerrain.weight(zoom: 12, distanceToRoute: 4500)
         #expect(between > 0.4 && between < 0.6)
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 6000) == 1)
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 10_000) == 0)
+        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 12_000) == 1)
+        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 18_000) == 0)
         #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 20_000) == 0)
         // Weaker the farther away.
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 7000) > CoarseTerrain.weight(zoom: 10, distanceToRoute: 9000))
+        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 13_000) > CoarseTerrain.weight(zoom: 10, distanceToRoute: 16_000))
+    }
+
+    @Test func theFarDistanceReachesKilometresSoThatDistantPeaksKeepTheirHeight() {
+        let frame = LocalFrame(origin: GeoPoint(latitude: 47, longitude: 12))
+        let ends = [0.0, 5000].map { frame.geo(east: $0, north: 0) }
+        let route = LocalRoute(points: ends.map { GeoPoint(latitude: $0.latitude, longitude: $0.longitude) }, frame: frame)
+        for north in [500.0, 3000, 8000, 20_000] { #expect(abs(route.farDistance(east: 2530, north: north) - north) < 5) }
+        #expect(abs(route.farDistance(east: 9000, north: 0) - 4000) < 10)           // beyond the end of the route
+        #expect(route.farDistance(east: 1050, north: 0) <= 55)                      // at most half the spacing too long
+        // The exact distance stops at its limit: with it every peak counted as near and was lowered.
+        #expect(route.distanceToRoute(east: 2530, north: 20_000) == 24)
+        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: route.farDistance(east: 2530, north: 20_000)) == 0)
     }
 }
 

@@ -1602,9 +1602,10 @@ final class PlaygroundScene {
                 let height = raw(gx, gy)
                 guard let routeForHeights else { return height }
                 let position = pixelOrigin + pixelEast * Double(gx - id.x * 256) + pixelSouth * Double(gy - id.y * 256)
-                let distance = routeForHeights.distanceToRoute(east: position.x, north: position.y)
-                if zoom == 14 { return height - Float(SceneryRules.roadTrench(distance: distance)) }
-                let weight = CoarseTerrain.weight(zoom: zoom, distanceToRoute: distance)
+                if zoom == 14 {
+                    return height - Float(SceneryRules.roadTrench(distance: routeForHeights.distanceToRoute(east: position.x, north: position.y)))
+                }
+                let weight = CoarseTerrain.weight(zoom: zoom, distanceToRoute: routeForHeights.farDistance(east: position.x, north: position.y))
                 guard weight > 0 else { return height }
                 let lowest = CoarseTerrain.lowest(gx: gx, gy: gy, radius: step, stride: max(1, step / 4), sample: raw)
                 return height - (height - min(lowest, height)) * Float(weight)
