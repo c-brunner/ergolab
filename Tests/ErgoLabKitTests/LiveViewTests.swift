@@ -2786,6 +2786,26 @@ struct LiveBuildingColourTests {
     }
 }
 
+@Suite struct SunShadowTests {
+    private func share(_ time: TimeOfDayChoice, _ weather: WeatherChoice, hour: Double = 12) -> Float {
+        SunLight.shadowShare(environment: LiveEnvironment(setting: .summer, time: time, customHour: hour, latitude: 47, weather: weather))
+    }
+
+    @Test func shadowsAreStrongAtNoonWeakerInTheEveningAndGoneWithoutSun() {
+        let noon = share(.noon, .clear), evening = share(.goldenHour, .clear)
+        #expect(noon > 0.5 && noon <= 0.6)
+        #expect(evening > 0.2 && evening < noon)
+        #expect(share(.custom, .clear, hour: 0) == 0)
+        for weather in [WeatherChoice.overcast, .foggy, .rain, .thunderstorm] { #expect(share(.noon, weather) == 0) }
+    }
+
+    @Test func aGreyTintBecomesTheSameAmountOfLight() {
+        #expect(SunLight.linear(0) == 0)
+        #expect(abs(SunLight.linear(1) - 1) < 0.0001)
+        #expect(abs(SunLight.linear(0.5) - 0.214) < 0.001)
+    }
+}
+
 @Suite struct CoarseTerrainTests {
     private let tile = TileID(zoom: 12, x: 2000, y: 1350)
     private var frame: LocalFrame {

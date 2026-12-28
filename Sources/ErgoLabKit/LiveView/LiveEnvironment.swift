@@ -182,6 +182,18 @@ public enum SunLight {
     /// Brightness of the shade (the sky light), never fully dark so that dusk and night stay visible.
     public static func ambient(elevation: Double) -> Float { 0.22 + 0.26 * Float(min(max((elevation + 8) / 30, 0), 1)) }
 
+    /// The part of the brightness of sunny, level ground that comes from the sun: what the shadow of an object takes away. 0 = no shadows
+    /// (night, a sun on the horizon, a closed cloud cover, fog). A low sun counts for more than its angle gives, or its long shadows would hardly show.
+    public static func shadowShare(environment: LiveEnvironment) -> Float {
+        let elevation = environment.sunElevation, sky = environment.sky
+        guard elevation > 2, sky.sunVisibility > 0.3, !sky.hasObjectHaze else { return 0 }
+        let direct = strength(elevation: elevation) * sky.sunVisibility * max(Float(sin(elevation * .pi / 180)), 0.35)
+        return min(direct / (direct + ambient(elevation: elevation)), 0.6)
+    }
+
+    /// The amount of light of a grey tint (sRGB, 0 ... 1), for materials that take a brightness instead of a tint.
+    public static func linear(_ tint: Float) -> Float { tint <= 0.04045 ? tint / 12.92 : pow((tint + 0.055) / 1.055, 2.4) }
+
     /// A grey factor for materials that do not use scene lights (the road).
     public static func unlitFactor(elevation: Double) -> Float { 0.35 + 0.65 * Float(min(max((elevation + 6) / 30, 0), 1)) }
 }

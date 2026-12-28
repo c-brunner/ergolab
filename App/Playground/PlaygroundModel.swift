@@ -21,6 +21,8 @@ final class PlaygroundModel {
         var nearStep = 1
         /// Plants per area, 0.1 ... 1.
         var plantDensity = 1.0
+        /// Test: trees, houses and the rider cast shadows on the ground and the road (`PlaygroundScene.groundMaterial`).
+        var sunShadows = false
         /// Texture orientation switch for testing (RealityKit's texture origin is to be confirmed on the device).
         var flipV = true
     }

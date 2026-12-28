@@ -277,7 +277,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Technique | Verdict | Reason |
 |---|---|---|
 | Level of detail, occlusion culling | First | Aimed at the triangle count. Terrain detail by distance to the route is built (28 Dec); so are simpler plants beyond 200 m; `OcclusionCullingComponent` (iOS 27) is still to be tried |
-| Shadow map | Test | Probably the biggest gain: objects cast no shadows today. Needs lit ground; only the nearest 60 to 100 m |
+| Shadow map | Test built (28 Dec) | Playground switch "Sun shadows (test)", off: ground and road receive, 120 m, colours unchanged in the simulator; to be judged on the device (frame rate, heat, flicker) |
 | PBR | Test with the shadow map | Matte, on road, near ground, figure and houses only; `ToneMappingComponent` (iOS 27) against the washed-out look of 19 Dec |
 | Instancing | Yes | `MeshInstancesComponent` for trees, posts, lamps, furniture: less memory and shorter uploads, not fewer triangles; one batch per material (fog band, season) |
 | Bloom | Yes, subtle | `BloomComponent` (iOS 27) for sun, lamps, lightning; snow must not glow |
@@ -288,7 +288,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Screen space reflections | No | Not in the SDK; lakes and wet roads can reflect the sky texture |
 | Volumetric clouds | No | Too much heat for a sky seen from the road; improve the cloud dome |
 
-**Order:** (1) terrain triangles and level of detail for the plants: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat; (5) bloom, then normal maps if the lit look wins. If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
+**Order:** (1) terrain triangles and level of detail for the plants: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat: the shadow part is built (28 Dec, before (2) and (3), because it does not depend on them), PBR surfaces are not; (5) bloom, then normal maps if the lit look wins. If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
 
 ## 8. Fit with the app
 

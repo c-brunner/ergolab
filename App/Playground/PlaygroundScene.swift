@@ -124,11 +124,22 @@ final class PlaygroundScene {
     private var chunkRetryAfter: [Int: Date] = [:]
 
     // Materials
-    private var roadMaterials: [RoadSurface: UnlitMaterial] = [:]
-    private var objectMaterial: UnlitMaterial?
+    private var roadMaterials: [RoadSurface: any Material] = [:]
+    /// The part of the brightness of sunny ground that comes from the sun (what a shadow takes away); 0 = shadows are off and nothing is lit.
+    private var shadowShare: Float = 0
+    /// The light that shows an untextured white surface facing it just as an unlit material does (measured, see `Plans/live-view-architecture.md`).
+    private static let shadowSunLux: Float = 3140
+    private static let shadowReach: Float = 120
+    /// No light from an environment for the surfaces that the shadow sun lights (their shade is in the material).
+    private let noEnvironment: Entity = {
+        let entity = Entity()
+        entity.components.set(ImageBasedLightComponent(source: .none))
+        return entity
+    }()
+    private var objectMaterial: (any Material)?
     /// The cyclist and the runner: bright, saturated colours carried by a glow of their own (the sun light is dimmed so that the sum does not wash out), never fogged or toned by the season.
     /// Unlit: the colours of the figure are shown as they are (lit, they were washed out by sun and tone mapping).
-    private var figureMaterial: UnlitMaterial?
+    private var figureMaterial: (any Material)?
     private var figureMaterials: [any Material]? {
         if let figureMaterial { return [figureMaterial] }
         if let objectMaterial { return [objectMaterial] }
@@ -141,7 +152,7 @@ final class PlaygroundScene {
     private var hazeObjectMaterials: [UnlitMaterial] = []
     private var hazeRoadMaterials: [Int: UnlitMaterial] = [:]          // key: band * 10 + surface index
     /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
-    private var wallMaterials: [Int: UnlitMaterial] = [:]
+    private var wallMaterials: [Int: any Material] = [:]
     private var wallPixelCache: [Int: [UInt8]] = [:]
     private var hazeAmounts: [Float] = []
     private var hazeColour = SIMD3<Float>(repeating: 1)
@@ -243,6 +254,7 @@ final class PlaygroundScene {
         root.addChild(bolt)
         bolt.isEnabled = false
         root.addChild(sun)
+        root.addChild(noEnvironment)
         root.addChild(sky)
         root.addChild(cloudSky)
         cloudSky.isEnabled = false
@@ -479,6 +491,7 @@ final class PlaygroundScene {
         let environment = LiveEnvironment(setting: settings.season, time: settings.time, customHour: settings.customHour,
                                           latitude: frame.origin.latitude, weather: settings.weather)
         self.environment = environment
+        shadowShare = settings.sunShadows ? SunLight.shadowShare(environment: environment) : 0
 
         for entity in terrainEntities.values { entity.removeFromParent() }
         for entity in waterEntities.values { entity.removeFromParent() }
@@ -576,9 +589,7 @@ final class PlaygroundScene {
         wallMaterials = [:]
         for surface in RoadSurface.allCases {
             if let texture = try? makeTexture(rgba: roadPixels(surface), width: 128, height: 256, mipmaps: true) {
-                var material = UnlitMaterial()
-                material.color = .init(tint: UIColor(white: CGFloat(factor), alpha: 1), texture: .init(texture))
-                roadMaterials[surface] = material
+                roadMaterials[surface] = groundMaterial(tint: factor, texture: .init(texture))
             }
         }
         // Plants, rocks and houses: one colour table with a row per brightness. They are not lit by the scene: lit (sun plus a glow, tone mapped)
@@ -587,19 +598,63 @@ final class PlaygroundScene {
         let objectFactor = SunLight.unlitFactor(elevation: environment.sunElevation)
         if let texture = try? makeTexture(rgba: ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor),
                                           width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
-            var material = UnlitMaterial()
-            material.color = .init(tint: .white, texture: .init(texture))
-            objectMaterial = material
+            objectMaterial = objectSurface(texture: texture)
             if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
                 // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
                 // they are, in sun, fog, rain and snow.
-                var figure = UnlitMaterial()
-                figure.color = .init(tint: .white, texture: .init(figureTexture))
-                figureMaterial = figure
+                figureMaterial = objectSurface(texture: figureTexture)
             }
             updateRiderModel()
-            buildHazeMaterials(environment, base: material)
+            var plain = UnlitMaterial()
+            plain.color = .init(tint: .white, texture: .init(texture))
+            buildHazeMaterials(environment, base: plain)
         }
+    }
+
+    /// The material of the finest terrain and the road. With shadows on, `shadowShare` of its brightness comes from the sun and the rest is a glow
+    /// of its own; the mesh has normals that point at the sun everywhere (`receiveShadows`), because the textures hold the relief shading
+    /// already. So ground in the sun looks as it does unlit, and only shadows change it.
+    private func groundMaterial(tint: Float, texture: MaterialParameters.Texture) -> any Material {
+        let colour = UIColor(white: CGFloat(tint), alpha: 1)
+        guard shadowShare > 0 else {
+            var material = UnlitMaterial()
+            material.color = .init(tint: colour, texture: texture)
+            return material
+        }
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = .init(tint: colour, texture: texture)
+        material.emissiveColor = .init(color: .black, texture: texture)          // (a colour would be used in place of the texture)
+        material.emissiveIntensity = (1 - shadowShare) * SunLight.linear(tint)
+        material.roughness = .init(floatLiteral: 1)
+        material.metallic = .init(floatLiteral: 0)
+        material.specular = .init(floatLiteral: 0)
+        return material
+    }
+
+    /// The material of plants, houses, walls and the figure. RealityKit lets only lit materials cast shadows, so with shadows on it is a lit one
+    /// that is black for every light and glows with its texture: it looks the same as the unlit one.
+    private func objectSurface(tint: Float = 1, texture: TextureResource) -> any Material {
+        guard shadowShare > 0 else {
+            var material = UnlitMaterial()
+            material.color = .init(tint: UIColor(white: CGFloat(tint), alpha: 1), texture: .init(texture))
+            return material
+        }
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = .init(tint: .black)
+        material.emissiveColor = .init(color: .black, texture: .init(texture))
+        material.emissiveIntensity = SunLight.linear(tint)
+        material.roughness = .init(floatLiteral: 1)
+        material.metallic = .init(floatLiteral: 0)
+        material.specular = .init(floatLiteral: 0)
+        return material
+    }
+
+    /// Prepares the entity of a ground surface for the sun with shadows: it takes light from the sun only and casts no shadow itself
+    /// (the shadows of the mountains are in the ground texture).
+    private func receiveShadows(_ entity: ModelEntity) {
+        guard shadowShare > 0 else { return }
+        entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: noEnvironment))
+        entity.components.set(DynamicLightShadowComponent(castsShadow: false))
     }
 
     /// Colour tables for the distance bands of fog. Without fog every band uses the normal material.
@@ -624,7 +679,7 @@ final class PlaygroundScene {
     }
 
     /// The road material of a surface for a band (made on demand, because the road texture is baked on the CPU).
-    private func hazeRoadMaterial(_ surface: RoadSurface, band: Int) -> UnlitMaterial? {
+    private func hazeRoadMaterial(_ surface: RoadSurface, band: Int) -> (any Material)? {
         guard !hazeAmounts.isEmpty, hazeAmounts[min(band, hazeAmounts.count - 1)] > 0, let environment else { return roadMaterials[surface] }
         let key = band * 10 + (RoadSurface.allCases.firstIndex(of: surface) ?? 0)
         if let cached = hazeRoadMaterials[key] { return cached }
@@ -638,7 +693,7 @@ final class PlaygroundScene {
     }
 
     /// The material of a textured wall colour for a fog band (made on demand: the texture is baked on the CPU, tinted by the fog like the road).
-    private func wallMaterial(_ index: Int, band: Int) -> UnlitMaterial? {
+    private func wallMaterial(_ index: Int, band: Int) -> (any Material)? {
         guard let environment else { return nil }
         let fogged = environment.sky.hasObjectHaze && !hazeAmounts.isEmpty
         let band = fogged ? min(band, hazeAmounts.count - 1) : 0
@@ -648,8 +703,7 @@ final class PlaygroundScene {
         wallPixelCache[index] = pixels
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
         guard let texture = try? makeTexture(rgba: pixels, width: WallTexture.size, height: WallTexture.size, mipmaps: true) else { return nil }
-        var material = UnlitMaterial()
-        material.color = .init(tint: UIColor(white: CGFloat(SunLight.unlitFactor(elevation: environment.sunElevation)), alpha: 1), texture: .init(texture))
+        let material = objectSurface(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: texture)
         wallMaterials[key] = material
         return material
     }
@@ -854,7 +908,8 @@ final class PlaygroundScene {
 
     /// The light of the sun: dimmed to a tenth inside a tunnel, plus the flash of lightning.
     private func currentSunIntensity(flash: Float) -> Float {
-        sunBaseIntensity * Float(1 - 0.9 * tunnelDark) + 30_000 * flash
+        guard shadowShare == 0 else { return Self.shadowSunLux * shadowShare }
+        return sunBaseIntensity * Float(1 - 0.9 * tunnelDark) + 30_000 * flash
     }
 
     /// The road levels around the rider: bridges and tunnels the route follows, found again when the map or the terrain changed or the rider
@@ -881,6 +936,14 @@ final class PlaygroundScene {
 
     private func updateSun(_ environment: LiveEnvironment) {
         let direction = environment.sunDirection
+        guard shadowShare == 0 else {
+            sun.light.color = .white
+            sun.light.intensity = Self.shadowSunLux * shadowShare
+            sun.shadow = DirectionalLightComponent.Shadow(shadowProjection: .automatic(maximumDistance: Self.shadowReach), depthBias: 2)
+            sun.look(at: .zero, from: direction * 100, relativeTo: nil)
+            return
+        }
+        sun.shadow = nil
         let colour = SunLight.color(elevation: environment.sunElevation)
         sun.light.color = UIColor(red: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1)
         sunBaseIntensity = Float(3500 * SunLight.strength(elevation: environment.sunElevation) * environment.sky.sunVisibility + 150)
@@ -1254,6 +1317,7 @@ final class PlaygroundScene {
             guard !result.mesh.isEmpty, let objectMaterial,
                   let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true)]) else { return }
             let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+            entity.components.set(DynamicLightShadowComponent(castsShadow: false))          // (it would darken its own bed)
             sceneryRoot.addChild(entity)
             waterEntities[k] = entity
             registerHaze(entity, kind: .palette)
@@ -1704,12 +1768,22 @@ final class PlaygroundScene {
                     coarseTiles[id] = (coarse, cover)
                 }
                 let texture = try makeTexture(rgba: pixels, width: size, height: size, mipmaps: true)
-                var material = UnlitMaterial()
-                material.color = .init(tint: .white, texture: .init(texture, sampler: Self.edgeSampler))
+                let surface = MaterialParameters.Texture(texture, sampler: Self.edgeSampler)
+                let material: any Material
+                if id.zoom == 14 {
+                    material = groundMaterial(tint: 1, texture: surface)
+                } else {
+                    var coarse = UnlitMaterial()
+                    coarse.color = .init(tint: .white, texture: surface)
+                    coarseMaterials[id] = coarse
+                    material = coarse
+                }
                 let entity = ModelEntity()
-                if !mesh.isEmpty { entity.model = ModelComponent(mesh: try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")]), materials: []) }
-                entity.model?.materials = [material]
-                coarseMaterials[id] = id.zoom < 14 ? material : nil
+                if !mesh.isEmpty {
+                    let resource = try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)", facesSun: id.zoom == 14)])
+                    entity.model = ModelComponent(mesh: resource, materials: [material])
+                }
+                if id.zoom == 14 { receiveShadows(entity) }
                 terrainEntities[id]?.removeFromParent()                 // the tile with the old land cover
                 terrainRoot.addChild(entity)
                 terrainEntities[id] = entity
@@ -1845,8 +1919,10 @@ final class PlaygroundScene {
         func add(_ mesh: MeshData, _ material: any Material, _ name: String, haze: HazeKind) {
             var isPalette = false
             if case .palette = haze { isPalette = true }
-            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette)]) else { return }
+            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette)])
+            else { return }
             let entity = ModelEntity(mesh: resource, materials: [material])
+            if !isPalette { receiveShadows(entity) }
             sceneryRoot.addChild(entity)
             entities.append(entity)
             registerHaze(entity, kind: haze)
@@ -1910,10 +1986,13 @@ final class PlaygroundScene {
     // MARK: Helpers
 
     /// `shaded`: a mesh of the plant colour table, whose texture coordinates pick the row (the brightness) by the direction of the face.
-    private func descriptor(_ data: MeshData, name: String, shaded: Bool = false) -> MeshDescriptor {
+    /// `facesSun`: ground whose normals point at the sun while shadows are on (`groundMaterial`).
+    private func descriptor(_ data: MeshData, name: String, shaded: Bool = false, facesSun: Bool = false) -> MeshDescriptor {
         var d = MeshDescriptor(name: name)
         d.positions = MeshBuffers.Positions(data.positions)
-        if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
+        if facesSun, shadowShare > 0, let environment {
+            d.normals = MeshBuffers.Normals([SIMD3<Float>](repeating: environment.sunDirection, count: data.positions.count))
+        } else if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
         if shaded, data.normals.count == data.uvs.count {
             // Row 0 is the full colour: every face of a plant, rock or house uses it (no shading).
             let rows = Float(ObjectPalette.shadeRows)
@@ -2047,7 +2126,7 @@ final class PlaygroundScene {
         Device: \(PlaygroundDevice.machine), iOS \(UIDevice.current.systemVersion), \(PlaygroundDevice.buildKind)
         Course: \(model.courseTitle), \(f(model.courseMeters / 1000, 1)) km, at \(f(distance / 1000, 2)) km
         Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
-        Surface: \(settings.surface.title)" (from the map where mapped)", near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %
+        Surface: \(settings.surface.title)" (from the map where mapped)", near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB

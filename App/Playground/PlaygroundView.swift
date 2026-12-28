@@ -224,6 +224,7 @@ struct PlaygroundView: View {
 
                 Toggle("Fine terrain grid near the road (about 6 m)", isOn: Binding(
                     get: { model.settings.nearStep == 1 }, set: { model.settings.nearStep = $0 ? 1 : 2 }))
+                Toggle("Sun shadows (test)", isOn: $model.settings.sunShadows)
                 Toggle("Map beside the view", isOn: $showsMap)
                 HStack {
                     Text("Plants").font(.caption)
