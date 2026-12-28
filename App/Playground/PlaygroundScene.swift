@@ -124,7 +124,11 @@ final class PlaygroundScene {
     private var chunkRetryAfter: [Int: Date] = [:]
 
     // Materials
-    private var roadMaterials: [RoadSurface: any Material] = [:]
+    /// How a stretch of the ride's way is drawn.
+    private struct RoadLook: Hashable { var surface: RoadSurface; var snowy: Bool }
+    /// The materials of the ride's way for each fog band (0 = none), made when they are needed: the textures are baked on the CPU.
+    private struct RoadKey: Hashable { var look: RoadLook; var band: Int }
+    private var roadMaterials: [RoadKey: any Material] = [:]
     /// The part of the brightness of sunny ground that comes from the sun (what a shadow takes away); 0 = shadows are off and nothing is lit.
     private var shadowShare: Float = 0
     /// The light that shows an untextured white surface facing it just as an unlit material does (measured, see `Plans/live-view-architecture.md`).
@@ -149,11 +153,10 @@ final class PlaygroundScene {
         return nil
     }
     // Fog on scenery: one colour table (and road texture) per distance band, see SkyConditions.hazeBandEdges.
-    private enum HazeKind { case road(RoadSurface), palette, wall(Int) }
+    private enum HazeKind { case road(RoadLook), palette, wall(Int) }
     private struct HazeTarget { let entity: ModelEntity; let kind: HazeKind; var band: Int = -1 }
     private var hazeTargets: [ObjectIdentifier: HazeTarget] = [:]
     private var hazeObjectMaterials: [UnlitMaterial] = []
-    private var hazeRoadMaterials: [Int: UnlitMaterial] = [:]          // key: band * 10 + surface index
     /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
     private var wallMaterials: [Int: any Material] = [:]
     private var wallPixelCache: [Int: [UInt8]] = [:]
@@ -193,7 +196,12 @@ final class PlaygroundScene {
     /// Changes with every course and every cleared cache, so that an answer of an older task is ignored.
     private var prefetchSerial = 0
     private var osmWater: [Int: OSMData] = [:]
-    private var osmRoads: [Int: [OSMRoad]] = [:]
+    /// The ways the route can follow, from the land windows (only those with a surface) and from the detail pieces (all), and what the route
+    /// follows in each 1 km piece (`RideWayMatcher`). Together they give `surfaces`.
+    private var windowWays: [Int: [RideWay]] = [:]
+    private var detailWays: [Int: [RideWay]] = [:]
+    private var waySamples: [Int: [RouteSurfaces.Sample?]] = [:]
+    private var surfaces = RouteSurfaces(fallback: .asphalt)
     private var waterEntities: [Int: ModelEntity] = [:]
     private var waterComplete: [Int: Bool] = [:]
     private var waterBuilding: Set<Int> = []
@@ -315,7 +323,7 @@ final class PlaygroundScene {
         osmStatus = [:]
         osmWaitStart = nil
         osmWater = [:]
-        osmRoads = [:]
+        resetSurfaces()
         osmDetailStatus = [:]
         osmDetailData = [:]
         osmFarStatus = [:]
@@ -330,6 +338,13 @@ final class PlaygroundScene {
         tileStatus = [:]
         rebuildAll()
         startPrefetch()
+    }
+
+    private func resetSurfaces() {
+        windowWays = [:]
+        detailWays = [:]
+        waySamples = [:]
+        surfaces = RouteSurfaces(fallback: model.settings.surface)
     }
 
     private func resetLandCover() {
@@ -475,7 +490,7 @@ final class PlaygroundScene {
         osmStatus = [:]
         osmWaitStart = nil
         osmWater = [:]
-        osmRoads = [:]
+        resetSurfaces()
         osmDetailStatus = [:]
         osmDetailData = [:]
         osmFarStatus = [:]
@@ -492,6 +507,8 @@ final class PlaygroundScene {
         pendingApply.removeAll()
         let settings = model.settings
         appliedSettings = settings
+        surfaces.fallback = settings.surface
+        assembleSurfaces(rebuild: false)
         let environment = LiveEnvironment(setting: settings.season, time: settings.time, customHour: settings.customHour,
                                           latitude: frame.origin.latitude, weather: settings.weather)
         self.environment = environment
@@ -588,14 +605,8 @@ final class PlaygroundScene {
             cloudSky.model = ModelComponent(mesh: mesh, materials: cloudNormalMaterial.map { [$0] } ?? [UnlitMaterial()])
         }
         // Road
-        let factor = SunLight.unlitFactor(elevation: environment.sunElevation)
         roadMaterials = [:]
         wallMaterials = [:]
-        for surface in RoadSurface.allCases {
-            if let texture = try? makeTexture(rgba: roadPixels(surface), width: 128, height: 256, mipmaps: true) {
-                roadMaterials[surface] = groundMaterial(tint: factor, texture: .init(texture))
-            }
-        }
         // Plants, rocks and houses: one colour table with a row per brightness. They are not lit by the scene: lit (sun plus a glow, tone mapped)
         // the green of the trees turned white in clear weather. The shading comes from the table (the row follows the direction a face looks at,
         // see `descriptor(_:name:shaded:)`), the time of day from the same factor as the ground and the road.
@@ -682,7 +693,7 @@ final class PlaygroundScene {
     private func buildHazeMaterials(_ environment: LiveEnvironment, base: UnlitMaterial) {
         hazeAmounts = environment.sky.objectHazeAmounts()
         hazeColour = SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: environment.sky)
-        hazeRoadMaterials = [:]
+        roadMaterials = [:]
         wallMaterials = [:]
         hazeObjectMaterials = []
         guard environment.sky.hasObjectHaze else { return }
@@ -699,17 +710,32 @@ final class PlaygroundScene {
         }
     }
 
-    /// The road material of a surface for a band (made on demand, because the road texture is baked on the CPU).
-    private func hazeRoadMaterial(_ surface: RoadSurface, band: Int) -> (any Material)? {
-        guard !hazeAmounts.isEmpty, hazeAmounts[min(band, hazeAmounts.count - 1)] > 0, let environment else { return roadMaterials[surface] }
-        let key = band * 10 + (RoadSurface.allCases.firstIndex(of: surface) ?? 0)
-        if let cached = hazeRoadMaterials[key] { return cached }
-        let pixels = HazeTint.apply(rgba: roadPixels(surface), colour: hazeColour, amount: hazeAmounts[band])
-        guard let texture = try? makeTexture(rgba: pixels, width: 128, height: 256, mipmaps: true) else { return roadMaterials[surface] }
-        var material = UnlitMaterial()
-        let factor = SunLight.unlitFactor(elevation: environment.sunElevation)
-        material.color = .init(tint: UIColor(white: CGFloat(factor), alpha: 1), texture: .init(texture))
-        hazeRoadMaterials[key] = material
+    /// The material of the ride's way for a fog band. Paths have ragged edges: the transparent part of the texture is cut out (no blending, so
+    /// that nothing has to be sorted).
+    private func roadMaterial(_ look: RoadLook, band: Int) -> (any Material)? {
+        guard let environment else { return nil }
+        let fogged = environment.sky.hasObjectHaze && !hazeAmounts.isEmpty
+        let key = RoadKey(look: look, band: fogged ? min(band, hazeAmounts.count - 1) : 0)
+        if let cached = roadMaterials[key] { return cached }
+        // Wet in rain, whitened in snowfall.
+        let wet = model.settings.weather.precipitation.roadTint
+        let height = look.surface.isPath ? 512 : 256
+        var pixels = RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, autumn: environment.season == .autumn)
+        pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
+        if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
+        let ragged = look.surface.isNatural
+        guard let texture = try? makeTexture(rgba: pixels, width: 128, height: height, mipmaps: true, alpha: ragged) else { return nil }
+        var material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture))
+        if ragged, var plain = material as? UnlitMaterial {
+            plain.blending = .transparent(opacity: .init(floatLiteral: 1))          // (the alpha comes with the colour)
+            plain.opacityThreshold = 0.5
+            material = plain
+        } else if ragged, var lit = material as? PhysicallyBasedMaterial {
+            lit.blending = .transparent(opacity: .init(floatLiteral: 1))          // (the alpha comes with the colour)
+            lit.opacityThreshold = 0.5
+            material = lit
+        }
+        roadMaterials[key] = material
         return material
     }
 
@@ -753,8 +779,8 @@ final class PlaygroundScene {
         switch target.kind {
         case .palette:
             if band < hazeObjectMaterials.count { target.entity.model?.materials = [hazeObjectMaterials[band]] }
-        case .road(let surface):
-            if let material = hazeRoadMaterial(surface, band: band) { target.entity.model?.materials = [material] }
+        case .road(let look):
+            if let material = roadMaterial(look, band: band) { target.entity.model?.materials = [material] }
         case .wall(let index):
             if let material = wallMaterial(index, band: band) { target.entity.model?.materials = [material] }
         }
@@ -772,12 +798,6 @@ final class PlaygroundScene {
             applyHaze(&target)
             hazeTargets[key] = target
         }
-    }
-
-    /// The road texture of a surface; wet in rain, whitened in snowfall.
-    private func roadPixels(_ surface: RoadSurface) -> [UInt8] {
-        let tint = model.settings.weather.precipitation.roadTint
-        return HazeTint.apply(rgba: RoadTextureBaker.bake(surface: surface), colour: tint.colour, amount: tint.amount)
     }
 
     private func configurePrecipitation(_ kind: PrecipitationKind) {
@@ -1109,18 +1129,19 @@ final class PlaygroundScene {
 
     private func updateCamera(route: LocalRoute, dt: Double) {
         let mode = model.cameraMode
-        let lift = Double(SceneryChunk.roadLift)
         let sport = model.sport
+        let lift = surfaces.lift(at: distance), cameraLift = surfaces.lift(at: distance - model.cameraMode.behindDistance(for: sport))
         let pose = ChaseCamera.pose(route: route, distance: distance, behind: mode.behindDistance(for: sport), lookAhead: mode.lookAhead)
         let blend = FollowSmoothing.factor(dt: dt, tau: 0.35)
-        let target = smoothedTarget.map { $0 + (pose.target - $0) * blend } ?? pose.target
-        smoothedTarget = target
+        let ahead = smoothedTarget.map { $0 + (pose.target - $0) * blend } ?? pose.target
+        smoothedTarget = ahead
+        let target = mode.showsRider ? ChaseCamera.keepingInView(rider: pose.rider, from: pose.position, target: ahead) : ahead
 
         updateRoadLevels(route: route)
         // The road does not follow the ground over a bridge or through a tunnel: the camera and the rider stand on the road.
         let cameraGround = roadHeight(east: pose.position.x, north: pose.position.y, at: distance - mode.behindDistance(for: sport))
         let targetGround = roadHeight(east: target.x, north: target.y, at: distance + mode.lookAhead)
-        let position = SIMD3<Float>(Float(pose.position.x), Float(cameraGround + lift + mode.cameraHeight(for: sport)), Float(-pose.position.y))
+        let position = SIMD3<Float>(Float(pose.position.x), Float(cameraGround + cameraLift + mode.cameraHeight(for: sport)), Float(-pose.position.y))
         let looking = SIMD3<Float>(Float(target.x), Float(targetGround + lift + mode.lookAtHeight(for: sport)), Float(-target.y))
         camera.look(at: looking, from: position, relativeTo: nil)
         sky.position = position
@@ -1142,7 +1163,7 @@ final class PlaygroundScene {
         smoothedLean += (RiderMotion.lean(speed: moving ? model.speedKmh / 3.6 : 0, turnRate: turnRate) - smoothedLean) * smoothing
 
         rider.isEnabled = mode.showsRider
-        rider.position = SIMD3<Float>(Float(pose.rider.x), Float(riderGround) + SceneryChunk.roadLift, Float(-pose.rider.y))
+        rider.position = SIMD3<Float>(Float(pose.rider.x), Float(riderGround + lift), Float(-pose.rider.y))
         rider.orientation = simd_quatf(angle: Float(-heading), axis: [0, 1, 0])
             * simd_quatf(angle: Float(smoothedPitch), axis: [1, 0, 0])
             * simd_quatf(angle: Float(-smoothedLean), axis: [0, 0, 1])
@@ -1388,7 +1409,7 @@ final class PlaygroundScene {
                     var water = OSMData()
                     water.polygons = parsed.polygons.filter { $0.landClass == .water }
                     water.waterways = parsed.waterways
-                    water.roads = parsed.roads
+                    water.rideWays = parsed.rideWays
                     return (map, water)
                 }.value
             }
@@ -1404,9 +1425,10 @@ final class PlaygroundScene {
         }
         landCover = map
         osmWater[k] = water
-        osmRoads[k] = water?.roads ?? []
+        windowWays[k] = water?.rideWays ?? []
         osmStatus[k] = .loaded
         invalidate(window: k)
+        if let route { matchWays(pieces: (0..<OSMDetails.count(route: route)).filter { OSMWindows.index(atDistance: (Double($0) + 0.5) * OSMDetails.length, route: route) == k }) }
     }
 
     private func startDetail(_ j: Int) {
@@ -1432,6 +1454,7 @@ final class PlaygroundScene {
                     var keep = OSMData()
                     keep.buildings = parsed.buildings
                     keep.streets = parsed.streets
+                    keep.rideWays = parsed.rideWays
                     keep.railways = parsed.railways
                     keep.bridges = parsed.bridges
                     keep.barriers = parsed.barriers
@@ -1465,6 +1488,8 @@ final class PlaygroundScene {
         landCover = map
         osmDetailData[j] = data
         osmDetailStatus[j] = .loaded
+        detailWays[j] = data?.rideWays ?? []
+        matchWays(pieces: [j - 1, j, j + 1])
         // Road chunks of this piece built before its trees and land use were known are built again.
         let start = Double(j) * OSMDetails.length - 100, end = Double(j + 1) * OSMDetails.length + 100
         for (index, entities) in Array(chunks) {
@@ -1473,6 +1498,71 @@ final class PlaygroundScene {
             for entity in entities { entity.removeFromParent() }
             chunks[index] = nil
             chunkTriangles[index] = nil
+        }
+    }
+
+    // MARK: The surface of the ride's way
+
+    /// Finds out in the background which ways of the map the route follows in some 1 km pieces (again when more of the map has arrived: a piece uses the
+    /// ways of its neighbours too, and the forest of the land cover makes forest floor of an earth path).
+    private func matchWays(pieces: [Int]) {
+        guard let route else { return }
+        let count = OSMDetails.count(route: route), perPiece = Int(OSMDetails.length / RouteSurfaces.sampleSpacing)
+        let total = Int((route.totalMeters / RouteSurfaces.sampleSpacing).rounded(.up))
+        let penalty = model.sport == .cycling ? 4.0 : 1.5
+        let land = landCover, serial = courseSerial
+        var jobs: [(piece: Int, range: Range<Int>, ways: [RideWay])] = []
+        for j in pieces where j >= 0 && j < count && j * perPiece < total {
+            // The detail answer knows every way, the land window only those with a surface.
+            let window = windowWays[OSMWindows.index(atDistance: (Double(j) + 0.5) * OSMDetails.length, route: route)] ?? []
+            let near = [j - 1, j, j + 1].compactMap { detailWays[$0] }.flatMap { $0 }
+            let ways = detailWays[j] != nil ? near : window + near
+            guard !ways.isEmpty else { continue }
+            jobs.append((j, (j * perPiece)..<min((j + 1) * perPiece, total), ways))
+        }
+        guard !jobs.isEmpty else { return }
+        let work = jobs
+        Task {
+            let found = await Task.detached(priority: .userInitiated) { () -> [(Int, [RouteSurfaces.Sample?])] in
+                work.map { job in
+                    (job.piece, RideWayMatcher.samples(route: route, indices: job.range, ways: job.ways, pathPenalty: penalty) {
+                        land?.landClass(east: $0.x, north: $0.y) ?? .unknown
+                    })
+                }
+            }.value
+            guard serial == self.courseSerial else { return }
+            for (piece, samples) in found { self.waySamples[piece] = samples }
+            self.assembleSurfaces(rebuild: true)
+        }
+    }
+
+    /// Puts the matched pieces together. With `rebuild`, the road chunks whose way looks different now and the fine terrain whose cut under the
+    /// way has changed are built again, and the map objects beside them (a street that crosses a path runs on, one that meets a road gets a patch).
+    private func assembleSurfaces(rebuild: Bool) {
+        guard let route, let frame else { return }
+        let total = Int((route.totalMeters / RouteSurfaces.sampleSpacing).rounded(.up)), perPiece = Int(OSMDetails.length / RouteSurfaces.sampleSpacing)
+        var samples = [RouteSurfaces.Sample?](repeating: nil, count: total)
+        for (piece, list) in waySamples {
+            for (offset, sample) in list.enumerated() where piece * perPiece + offset < total { samples[piece * perPiece + offset] = sample }
+        }
+        let old = surfaces
+        surfaces = RouteSurfaces(samples: samples, fallback: model.settings.surface)
+        guard rebuild, surfaces != old else { return }
+        for (index, entities) in Array(chunks) {
+            let start = Double(index) * Self.chunkLength
+            guard surfaces.differs(from: old, from: start, to: start + Self.chunkLength) else { continue }
+            for entity in entities { entity.removeFromParent() }
+            chunks[index] = nil
+            chunkTriangles[index] = nil
+        }
+        // A chunk that is being built right now has the old profile: it is dropped when it is finished (`finishChunk`).
+        for range in surfaces.changes(from: old, length: route.totalMeters) {
+            for id in route.tiles(from: range.lowerBound - 30, to: range.upperBound + 30, frame: frame, zoom: 14)
+                where terrainEntities[id] != nil || meshing.contains(id) { staleTerrain.insert(id) }
+            for j in OSMDetails.indices(route: route, from: range.lowerBound, to: range.upperBound) {
+                detailComplete[j] = nil
+                detailTileCount[j] = nil
+            }
         }
     }
 
@@ -1582,14 +1672,16 @@ final class PlaygroundScene {
             let snapshot = sampler
             let started = generation
             let serial = courseSerial
-            let roadWidth = Double(model.settings.surface.width)
+            // (The roads of the ride. Paths are narrower, but the streets that meet them are treated separately.)
+            let roadWidth = Double((model.settings.surface.isPath ? .asphalt : model.settings.surface).width)
+            let way = surfaces
             Task.detached(priority: .utility) {
                 let heightAt: (Double, Double) -> Double? = { east, north in snapshot.height(east: east, north: north) }
                 var mesh = MeshData()
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
                 let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
-                                               bridges: data.bridges)
+                                               bridges: data.bridges, surfaces: way)
                 mesh.append(streets.mesh)
                 let barriers = BarrierMesh.build(barriers: data.barriers, heightAt: heightAt, avoiding: route, roadClearance: roadWidth / 2 + 0.6)
                 mesh.append(barriers.mesh)
@@ -1749,6 +1841,7 @@ final class PlaygroundScene {
         let land = landCover
         // The finest terrain is lowered a little along the route so that its triangles do not cover the road.
         let routeForHeights = route
+        let way = surfaces
         let zoom = id.zoom
         Task.detached(priority: .userInitiated) {
             func raw(_ gx: Int, _ gy: Int) -> Float {
@@ -1760,7 +1853,7 @@ final class PlaygroundScene {
                 let height = raw(gx, gy)
                 guard zoom == 14, let routeForHeights else { return height }
                 let position = pixelOrigin + pixelEast * Double(gx - id.x * 256) + pixelSouth * Double(gy - id.y * 256)
-                return height - Float(SceneryRules.roadTrench(distance: routeForHeights.distanceToRoute(east: position.x, north: position.y)))
+                return height - Float(way.trench(route: routeForHeights, east: position.x, north: position.y))
             }
             let mesh: TerrainTileMesh
             if zoom < 14 {
@@ -1931,25 +2024,22 @@ final class PlaygroundScene {
         chunkBuilding.insert(k)
         chunkBuildStarted = Date()
         let params = SceneryParams(season: environment.season, latitude: environment.latitude, baseHeight: 0, surface: model.settings.surface,
-                                   seed: 7, density: model.settings.plantDensity)
+                                   seed: 7, density: model.settings.plantDensity, surfaces: surfaces)
         let start = Double(k) * Self.chunkLength
         let end = min(start + Self.chunkLength, route.totalMeters)
         let flip = model.settings.flipV
         let snapshot = sampler
         let started = generation
         let land = landCover
-        let roads = osmRoads[OSMWindows.index(atDistance: (start + end) / 2, route: route)] ?? []
         Task.detached(priority: .userInitiated) {
-            var chunkParams = params
-            if let mapped = RoadSurfaceMatcher.surface(route: route, from: start, to: end, roads: roads) { chunkParams.surface = mapped }
-            let data = SceneryChunk.build(route: route, from: start, to: end, params: chunkParams, flipV: flip, landCover: land) { east, north in
+            let data = SceneryChunk.build(route: route, from: start, to: end, params: params, flipV: flip, landCover: land) { east, north in
                 snapshot.nearHeight(east: east, north: north)
             }
-            await self.finishChunk(k, data, started)
+            await self.finishChunk(k, data, params.surfaces, started)
         }
     }
 
-    private func finishChunk(_ k: Int, _ data: SceneryChunkData?, _ started: Int) {
+    private func finishChunk(_ k: Int, _ data: SceneryChunkData?, _ way: RouteSurfaces, _ started: Int) {
         guard let data else {
             chunkBuilding.remove(k)
             chunkFailures += 1
@@ -1959,6 +2049,9 @@ final class PlaygroundScene {
         enqueue("road chunk \(k)") { [self] in
             chunkBuilding.remove(k)
             guard started == generation else { return }
+            // Built with a way that is out of date: it is built again.
+            let start = Double(k) * Self.chunkLength
+            guard !surfaces.differs(from: way, from: start, to: start + Self.chunkLength) else { return }
             applyChunk(k, data)
         }
     }
@@ -1976,7 +2069,10 @@ final class PlaygroundScene {
             entities.append(entity)
             registerHaze(entity, kind: haze)
         }
-        if let roadMaterial = roadMaterials[data.surface] { add(data.road, roadMaterial, "road \(k)", haze: .road(data.surface)) }
+        for (n, piece) in data.roads.enumerated() {
+            let look = RoadLook(surface: piece.surface, snowy: piece.snowy)
+            if let material = roadMaterial(look, band: 0) { add(piece.mesh, material, "road \(k) \(n)", haze: .road(look)) }
+        }
         if let objectMaterial {
             add(data.rails, objectMaterial, "rails \(k)", haze: .palette)
         }
@@ -2190,7 +2286,7 @@ final class PlaygroundScene {
         Device: \(PlaygroundDevice.machine), iOS \(UIDevice.current.systemVersion), \(PlaygroundDevice.buildKind)
         Course: \(model.courseTitle), \(f(model.courseMeters / 1000, 1)) km, at \(f(distance / 1000, 2)) km
         Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
-        Surface: \(settings.surface.title)" (from the map where mapped)", near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
+        Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB

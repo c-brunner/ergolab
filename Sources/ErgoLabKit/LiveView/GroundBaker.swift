@@ -444,27 +444,92 @@ public enum SkyBaker {
 /// Which part of the sky a bake draws: everything, the sky and sun without clouds, or only the clouds (alpha = how much cloud).
 public enum SkyLayer: Sendable { case all, base, clouds }
 
+/// What the ride's own way is made of. The other streets of the map know only the first two.
 public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
     case asphalt, gravel
+    /// Paths and tracks: an asphalt or paved path without lines, a firm path of fine gravel, a forest or field track with a grass strip between
+    /// the wheel ruts, an earth path, a path on needles, leaves and roots, a stony mountain path, and planks.
+    case pavedPath, gravelPath, track, trail, forestTrail, rocky, boardwalk
     public var id: String { rawValue }
-    public var title: String { self == .asphalt ? "Asphalt road" : "Gravel road" }
-    /// Width of the ribbon in metres.
-    public var width: Float { self == .asphalt ? 6 : 4.5 }
+    public var title: String {
+        switch self {
+        case .asphalt: return "Asphalt road"
+        case .gravel: return "Gravel road"
+        case .pavedPath: return "Paved path"
+        case .gravelPath: return "Gravel path"
+        case .track: return "Farm or forest track"
+        case .trail: return "Earth trail"
+        case .forestTrail: return "Forest trail"
+        case .rocky: return "Rocky trail"
+        case .boardwalk: return "Boardwalk"
+        }
+    }
+    public var isPath: Bool { self != .asphalt && self != .gravel }
+    /// Its edge is ragged: the texture is transparent there, and the ribbon's sides run down to the ground (`RoadMesh`).
+    public var isNatural: Bool { isPath && self != .pavedPath && self != .boardwalk }
+    /// Usual width in metres (a mapped width of a path goes first).
+    public var width: Float {
+        switch self {
+        case .asphalt: return 6
+        case .gravel: return 4.5
+        case .track: return 3
+        case .pavedPath: return 2.5
+        case .gravelPath: return 2
+        case .trail, .forestTrail, .rocky: return 1.4
+        case .boardwalk: return 1.6
+        }
+    }
     /// Length of the texture along the road in metres.
     public static let textureLength: Float = 12
 }
 
 public enum RoadTextureBaker {
     /// A road texture: x across the road (left to right), rows along it (one texture length). Asphalt has edge lines and a
-    /// dashed centre line; gravel has wheel ruts and edges that fade into the verge.
-    public static func bake(surface: RoadSurface, width: Int = 128, height: Int = 256) -> [UInt8] {
+    /// dashed centre line; gravel has wheel ruts and edges that fade into the verge. Natural paths have ragged, transparent edges (alpha).
+    /// `snowy`: trodden snow lies on a natural path; `autumn`: orange leaves on the forest floor.
+    public static func bake(surface: RoadSurface, width: Int = 128, height: Int = 256, snowy: Bool = false, autumn: Bool = false) -> [UInt8] {
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        // Noise that repeats after one texture length (`cells` along it), so that no seam shows every 12 m.
+        func periodic(_ x: Double, _ v: Float, cells: Int, seed: UInt64) -> Float {
+            let y = Double(v) * Double(cells)
+            let share = smoothstep(0.85, 1, Double(v))
+            return Float(ValueNoise.noise(x, y, seed: seed) * (1 - share) + ValueNoise.noise(x, y - Double(cells), seed: seed) * share)
+        }
+        /// The flat stone at a place: a grid of 4 x 32 jittered cells; the distance to its edge (in cells) and a value of its own (0 ... 1).
+        func slab(_ u: Float, _ v: Float) -> (edge: Float, tone: Float) {
+            let p = SIMD2<Float>(u * 4, v * 32)
+            let cell = SIMD2(p.x.rounded(.down), p.y.rounded(.down))
+            var nearest = Float.infinity, second = Float.infinity, tone: Float = 0
+            for dx in -1...1 {
+                for dy in -1...1 {
+                    let x = Int(cell.x) + dx, y = Int(cell.y) + dy
+                    var random = DeterministicRandom(seed: DeterministicRandom.seed(x, (y + 32) % 32, 49))
+                    let corner = SIMD2(Float(x) + 0.15 + 0.7 * Float(random.unit()), Float(y) + 0.15 + 0.7 * Float(random.unit()))
+                    let distance = simd_length(p - corner)
+                    if distance < nearest { second = nearest; nearest = distance; tone = Float(random.unit()) } else { second = min(second, distance) }
+                }
+            }
+            return (second - nearest, tone)
+        }
         for row in 0..<height {
             let v = Float(row) / Float(height)
+            // How far the ragged edge reaches in on each side (0 ... 1 across).
+            var edges: (left: Float, right: Float) = (0, 0)
+            if surface.isNatural {
+                edges.left = 0.03 + 0.12 * periodic(3.5, v, cells: 14, seed: 31) + 0.05 * periodic(8.5, v, cells: 50, seed: 32)
+                edges.right = 0.03 + 0.12 * periodic(13.5, v, cells: 14, seed: 33) + 0.05 * periodic(18.5, v, cells: 50, seed: 34)
+            }
             for column in 0..<width {
                 let u = Float(column) / Float(width - 1)
-                let grain = Float(ValueNoise.noise(Double(column) * 0.9, Double(row) * 0.9, seed: 5))
+                // On paths the grain has the same size (6 cm) in both directions, whatever their width.
+                let grain = surface.isPath
+                    ? Float(ValueNoise.fbm(Double(u * surface.width) / 0.06, Double(v * RoadSurface.textureLength) / 0.06, octaves: 2, seed: 5))
+                    : Float(ValueNoise.noise(Double(column) * 0.9, Double(row) * 0.9, seed: 5))
                 let fine = Float(ValueNoise.noise(Double(column) * 0.15, Double(row) * 0.15, seed: 9))
+                /// Blotches of about `size` texture widths.
+                func patch(_ across: Double, _ along: Int, _ seed: UInt64) -> Float { periodic(Double(u) * across, v, cells: along, seed: seed) }
+                /// Where a wheel or a foot has pressed the ground: 0 ... 1 around `centre`.
+                func worn(_ centre: Float, _ half: Float) -> Float { smoothstep(half, half * 0.35, abs(u - centre)) }
                 var colour: SIMD3<Float>
                 switch surface {
                 case .asphalt:
@@ -480,10 +545,53 @@ public enum RoadTextureBaker {
                     colour *= 1 - 0.18 * rut
                     let verge = smoothstep(0.12, 0.0, min(u, 1 - u))
                     colour = mix(colour, rgb(104, 128, 70), verge * 0.85)
+                case .pavedPath:
+                    colour = rgb(92, 93, 95) * (0.9 + 0.2 * grain) * (0.9 + 0.2 * patch(3, 7, 41))
+                    colour = mix(colour, rgb(120, 112, 92), smoothstep(0.08, 0.0, min(u, 1 - u)) * 0.6)      // grit at the edge
+                case .gravelPath:
+                    colour = mix(rgb(166, 146, 116), rgb(196, 178, 148), grain) * (0.88 + 0.2 * patch(4, 12, 42))
+                    colour *= 1 + 0.08 * worn(0.5, 0.32)
+                case .track:
+                    // Two bare ruts, grass between them and at the sides.
+                    let bare = mix(rgb(134, 112, 84), rgb(172, 150, 118), grain) * (0.86 + 0.24 * patch(4, 12, 43))
+                    let grass = mix(rgb(74, 108, 44), rgb(112, 146, 66), grain)
+                    let rut = max(worn(0.27, 0.2 + 0.05 * patch(1, 20, 44)), worn(0.73, 0.2 + 0.05 * patch(1.7, 20, 45)))
+                    colour = mix(grass, bare, smoothstep(0.25, 0.7, rut + 0.35 * (grain - 0.5)))
+                case .trail:
+                    colour = mix(rgb(112, 84, 58), rgb(152, 120, 86), grain) * (0.84 + 0.3 * patch(3, 16, 46))
+                    colour *= 1 - 0.1 * worn(0.5, 0.25)                                                   // the hollow in the middle
+                case .forestTrail:
+                    // Needles and leaves on dark earth.
+                    colour = mix(rgb(78, 58, 42), rgb(116, 84, 56), grain) * (0.82 + 0.34 * patch(4, 18, 47))
+                    let litter = Float(ValueNoise.noise(Double(u * surface.width) / 0.09, Double(v * RoadSurface.textureLength) / 0.09, seed: 48))
+                    colour = mix(colour, autumn ? rgb(206, 126, 44) : rgb(146, 100, 58), smoothstep(0.62, 0.78, litter) * (autumn ? 0.9 : 0.6))
+                case .rocky:
+                    // Flat stones with dark joints in trodden earth.
+                    colour = mix(rgb(120, 106, 90), rgb(148, 134, 116), grain)
+                    let stone = slab(u, v)
+                    if stone.tone > 0.3 {                                                                   // (the others are bare earth)
+                        colour = mix(colour * 0.62, rgb(158, 154, 148) * (0.72 + 0.4 * stone.tone) * (0.92 + 0.16 * grain), smoothstep(0.06, 0.16, stone.edge))
+                    }
+                case .boardwalk:
+                    // Planks across, 20 cm each, with dark gaps.
+                    let plank = v * 60
+                    let tone = Float(ValueNoise.noise(Double(plank.rounded(.down)) * 7.3, 0.5, seed: 51))
+                    colour = mix(rgb(134, 106, 76), rgb(170, 142, 108), tone) * (0.92 + 0.12 * Float(ValueNoise.noise(Double(u) * 6, Double(plank.rounded(.down)) * 3.1, seed: 52)))
+                    if plank - plank.rounded(.down) < 0.16 { colour *= 0.45 }
+                }
+                if snowy, surface.isPath {
+                    // Trodden snow; the ground shows through where feet and wheels go.
+                    let tracks = surface == .track ? max(worn(0.27, 0.16), worn(0.73, 0.16)) : worn(0.5, 0.3)
+                    let snow = rgb(226, 232, 240) * (0.93 + 0.07 * grain)
+                    colour = mix(snow, colour, min(tracks * (0.15 + 0.5 * smoothstep(0.45, 0.7, patch(5, 44, 53))), 0.6))
                 }
                 let index = (row * width + column) * 4
                 let rgba = bytes(colour)
                 pixels[index] = rgba[0]; pixels[index + 1] = rgba[1]; pixels[index + 2] = rgba[2]
+                if surface.isNatural {
+                    let inside = min(u - edges.left, 1 - edges.right - u)
+                    pixels[index + 3] = UInt8(255 * smoothstep(-0.02, 0.02, inside))
+                }
             }
         }
         return pixels

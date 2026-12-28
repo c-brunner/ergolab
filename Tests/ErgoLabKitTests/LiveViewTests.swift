@@ -328,7 +328,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
     }
 
     @Test func roadRibbonFacesUpAndHasTheRightWidth() {
-        let mesh = RoadMesh.build(stations: straightRoad(), width: 6, startDistance: 0, spacing: 3, textureLength: 12, flipV: false)
+        let mesh = RoadMesh.build(stations: straightRoad(), startDistance: 0, spacing: 3, textureLength: 12, flipV: false)
         #expect(!mesh.isEmpty)
         for triangle in 0..<mesh.triangleCount { #expect(faceNormal(mesh, triangle).y > 0) }
         let xs = mesh.positions.map(\.x)
@@ -339,7 +339,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
 
     @Test func roadTextureRestartsEveryTextureLength() {
         // 30 m of road with a 12 m texture: the texture coordinate must jump back at 12 m and 24 m without a quad across the jump.
-        let mesh = RoadMesh.build(stations: straightRoad(), width: 6, startDistance: 0, spacing: 3, textureLength: 12, flipV: false)
+        let mesh = RoadMesh.build(stations: straightRoad(), startDistance: 0, spacing: 3, textureLength: 12, flipV: false)
         let rows = mesh.positions.count / 2
         #expect(rows == 11 + 2)                             // 11 stations plus one doubled row at each of 12 m and 24 m
         #expect(mesh.triangleCount == 2 * (rows - 1 - 2))   // no quads across the two jumps
@@ -520,6 +520,18 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         let start = ChaseCamera.pose(route: route, distance: 0, behind: 4, lookAhead: 20)
         #expect(start.position.x < -3.5)
         #expect(FollowSmoothing.factor(dt: 0.1, tau: 0.25) > 0 && FollowSmoothing.factor(dt: 100, tau: 0.25) > 0.99)
+    }
+
+    @Test func theRiderStaysInThePictureInAHairpin() {
+        let camera = SIMD2(0.0, 0.0), rider = SIMD2(0.0, 4.0)
+        // A gentle bend changes nothing.
+        #expect(ChaseCamera.keepingInView(rider: rider, from: camera, target: SIMD2(2, 25)) == SIMD2(2, 25))
+        for target in [SIMD2(20.0, 3.0), SIMD2(-20, 3), SIMD2(5, -15), SIMD2(-3, -10)] {
+            let turned = ChaseCamera.keepingInView(rider: rider, from: camera, target: target)
+            #expect(abs(abs(atan2(turned.x, turned.y)) - ChaseCamera.widestAngle) < 1e-9)
+            #expect((turned.x > 0) == (target.x > 0))
+            #expect(abs(hypot(turned.x, turned.y) - hypot(target.x, target.y)) < 1e-9)
+        }
     }
 
     @Test func routeTilesAreFoundInOrder() {
@@ -1370,20 +1382,178 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         """
         let data = OverpassParser.parse(Data(json.utf8), frame: frame)
         #expect(data?.roads.count == 1)
+        // As a way for the route all three count.
+        #expect(data?.rideWays.map(\.surface) == [.track, .track, nil])
         #expect(data?.roads.first?.surface == .gravel)
         #expect(OverpassQuery.query(south: 1, west: 2, north: 3, east: 4).contains("\"highway\"][\"surface\""))
     }
 
+    private func follow(_ ways: [RideWay], penalty: Double = 1.5, forest: Bool = false) -> RouteSurfaces {
+        let samples = RideWayMatcher.samples(route: eastRoute(), indices: 0..<80, ways: ways, pathPenalty: penalty) { _ in forest ? .forest : .unknown }
+        return RouteSurfaces(samples: samples, fallback: .asphalt)
+    }
+
     @Test func theRouteTakesTheSurfaceOfTheRoadItFollows() {
-        let route = eastRoute()
-        let gravel = OSMRoad(surface: .gravel, points: [SIMD2(-10, 3), SIMD2(410, 3)])
-        let far = OSMRoad(surface: .asphalt, points: [SIMD2(-10, 300), SIMD2(410, 300)])
-        #expect(RoadSurfaceMatcher.surface(route: route, from: 0, to: 250, roads: [far, gravel]) == .gravel)
-        #expect(RoadSurfaceMatcher.surface(route: route, from: 0, to: 250, roads: [far]) == nil)
-        #expect(RoadSurfaceMatcher.surface(route: route, from: 0, to: 250, roads: []) == nil)
+        let gravel = RideWay(surface: .gravel, isPath: false, points: [SIMD2(-10, 3), SIMD2(410, 3)])
+        let far = RideWay(surface: .rocky, isPath: true, points: [SIMD2(-10, 300), SIMD2(410, 300)])
+        let across = RideWay(surface: .rocky, isPath: true, points: [SIMD2(200, -100), SIMD2(200, 100)])
+        #expect(follow([far, gravel, across]).runs == [.init(start: 0, end: 400, surface: .gravel, width: 4.5)])
+        #expect(follow([far, across]).runs.isEmpty)
+        #expect(follow([]).surface(at: 100) == .asphalt)
         // The nearer road wins where two lie close together.
-        let paved = OSMRoad(surface: .asphalt, points: [SIMD2(-10, 1), SIMD2(410, 1)])
-        #expect(RoadSurfaceMatcher.surface(route: route, from: 0, to: 250, roads: [gravel, paved]) == .asphalt)
+        let paved = RideWay(surface: .asphalt, isPath: false, points: [SIMD2(-10, 1), SIMD2(410, 1)])
+        #expect(follow([gravel, paved]).surface(at: 100) == .asphalt)
+        // A road without a mapped surface takes the fallback and still wins against the cycleway beside it, for cyclists also when the
+        // route lies between them; on the cycleway itself the cycleway counts.
+        let bare = RideWay(surface: nil, isPath: false, points: [SIMD2(-10, 2), SIMD2(410, 2)])
+        let beside = RideWay(surface: .pavedPath, isPath: true, points: [SIMD2(-10, -1), SIMD2(410, -1)])
+        #expect(follow([bare, beside], penalty: 4).surface(at: 100) == .asphalt)
+        let distant = RideWay(surface: nil, isPath: false, points: [SIMD2(-10, 6), SIMD2(410, 6)])
+        #expect(follow([distant, beside], penalty: 4).surface(at: 100) == .pavedPath)
+    }
+
+    @Test func pathsAreReadFromMoreThanTheSurfaceTag() {
+        func look(_ tags: [String: String]) -> RoadSurface? { RideWay.make(tags: tags, points: [SIMD2(0, 0), SIMD2(10, 0)])?.surface }
+        #expect(look(["highway": "track", "tracktype": "grade4"]) == .track)
+        #expect(look(["highway": "track", "tracktype": "grade1"]) == .pavedPath)
+        #expect(look(["highway": "track", "surface": "asphalt"]) == .pavedPath)
+        #expect(look(["highway": "path"]) == .trail)
+        #expect(look(["highway": "path", "sac_scale": "hiking"]) == .trail)
+        #expect(look(["highway": "path", "sac_scale": "mountain_hiking"]) == .rocky)
+        #expect(look(["highway": "path", "sac_scale": "mountain_hiking", "surface": "dirt"]) == .trail)
+        #expect(look(["highway": "path", "surface": "rock"]) == .rocky)
+        #expect(look(["highway": "path", "surface": "fine_gravel"]) == .gravelPath)
+        #expect(look(["highway": "footway", "surface": "wood"]) == .boardwalk)
+        #expect(look(["highway": "cycleway"]) == .pavedPath)
+        // Roads stay roads.
+        #expect(look(["highway": "tertiary", "surface": "asphalt"]) == .asphalt)
+        #expect(look(["highway": "unclassified", "surface": "dirt"]) == .gravel)
+        #expect(look(["highway": "tertiary"]) == nil)
+        #expect(RideWay.make(tags: ["highway": "tertiary"], points: [SIMD2(0, 0), SIMD2(10, 0)])?.isPath == false)
+        #expect(RideWay.make(tags: ["highway": "steps"], points: [SIMD2(0, 0), SIMD2(10, 0)]) == nil)
+        #expect(RideWay.make(tags: ["highway": "path", "width": "0.5 m"], points: [SIMD2(0, 0), SIMD2(10, 0)])?.width == 0.8)
+    }
+
+    @Test func anEarthPathInAForestIsForestFloor() {
+        let path = RideWay(surface: .trail, isPath: true, points: [SIMD2(-10, 0), SIMD2(410, 0)])
+        #expect(follow([path], forest: true).surface(at: 100) == .forestTrail)
+        #expect(follow([path]).surface(at: 100) == .trail)
+        let rocky = RideWay(surface: .rocky, isPath: true, points: [SIMD2(-10, 0), SIMD2(410, 0)])
+        #expect(follow([rocky], forest: true).surface(at: 100) == .rocky)
+    }
+
+    @Test func shortRunsAndGapsAreSwallowed() {
+        typealias Sample = RouteSurfaces.Sample
+        let road = Sample(surface: .asphalt, isPath: false), trail = Sample(surface: .trail, isPath: true, width: 1)
+        func runs(_ parts: [(Sample?, Int)]) -> [RouteSurfaces.Run] {
+            RouteSurfaces(samples: parts.flatMap { Array(repeating: $0.0, count: $0.1) }, fallback: .asphalt).runs
+        }
+        // 20 m of a crossing road, 50 m that match nothing.
+        let one = runs([(trail, 30), (road, 4), (trail, 30), (nil, 10), (trail, 30)])
+        #expect(one == [.init(start: 0, end: 520, surface: .trail, width: 1)])
+        #expect(runs([(road, 40), (trail, 40)]).map(\.surface) == [.asphalt, .trail])
+        // A long gap stays open (the fallback counts there).
+        let open = runs([(trail, 40), (nil, 60), (trail, 40)])
+        #expect(open.count == 2 && open[0].end == 200 && open[1].start == 500)
+        #expect(runs([(nil, 50)]).isEmpty)
+    }
+
+    private var mixed: RouteSurfaces {
+        RouteSurfaces(fallback: .asphalt, runs: [.init(start: 0, end: 200, surface: .asphalt, width: 6), .init(start: 200, end: 400, surface: .rocky, width: 1.4)])
+    }
+
+    @Test func aPathLiesCloseToTheGround() {
+        let way = mixed
+        #expect(way.cut(at: 100) == 0.8 && way.cut(at: 199) == 0.8)
+        #expect(abs(way.lift(at: 100) - Double(SceneryChunk.roadLift)) < 1e-6)
+        #expect(way.cut(at: 300) < 0.2 && way.lift(at: 300) < 0.25)
+        #expect(way.width(at: 100) == 6 && way.width(at: 300) == 1.4)
+        // Everything goes over smoothly.
+        var d = 180.0
+        while d < 260 {
+            #expect(abs(way.lift(at: d + 1) - way.lift(at: d)) < 0.025)
+            // Not in steps: they would shake the camera.
+            #expect(abs(way.lift(at: d + 0.05) - way.lift(at: d)) < 0.002)
+            #expect(abs(way.width(at: d + 1) - way.width(at: d)) < 0.8)
+            d += 1
+        }
+        // Up to the ends of the course, across a change from one path to another, and where the fallback is the path.
+        #expect(way.pathShare(at: 400) == 1 && way.pathShare(at: 1000) == 1)
+        let two = RouteSurfaces(fallback: .trail, runs: [.init(start: 0, end: 100, surface: .rocky, width: 1), .init(start: 100, end: 200, surface: .track, width: 3),
+                                                         .init(start: 300, end: 400, surface: .asphalt, width: 6)])
+        #expect(two.pathShare(at: 0) == 1 && two.pathShare(at: 100) == 1 && two.pathShare(at: 205) == 1)
+        #expect(two.pathShare(at: 295) < 0.2 && two.pathShare(at: 350) == 0)
+        let route = eastRoute()
+        #expect(abs(way.trench(route: route, east: 100, north: 2) - 0.8) < 1e-9)
+        #expect(way.trench(route: route, east: 300, north: 2) < 0.2)
+        #expect(way.trench(route: route, east: 300, north: 30) == 0)
+        // Without paths nothing changes.
+        #expect(RouteSurfaces(fallback: .asphalt).trench(route: route, east: 100, north: 15) == SceneryRules.roadTrench(distance: route.distanceToRoute(east: 100, north: 15)))
+        let changes = way.changes(from: RouteSurfaces(fallback: .asphalt), length: 400)
+        #expect(changes.count == 1 && changes[0].lowerBound >= 200)
+        #expect(!way.differs(from: RouteSurfaces(fallback: .asphalt), from: 0, to: 150))
+        #expect(way.differs(from: RouteSurfaces(fallback: .asphalt), from: 100, to: 300))
+    }
+
+    @Test func aChunkHasOneMeshPerSurfaceAndFitsItsNeighbour() throws {
+        let route = eastRoute()
+        let params = SceneryParams(season: .summer, latitude: 47, baseHeight: 0, surface: .asphalt, surfaces: mixed)
+        let a = try #require(SceneryChunk.build(route: route, from: 0, to: 250, params: params) { _, _ in 500 })
+        let b = try #require(SceneryChunk.build(route: route, from: 250, to: 500, params: params) { _, _ in 500 })
+        #expect(a.roads.map(\.surface) == [.asphalt, .rocky])
+        #expect(b.roads.map(\.surface) == [.rocky])
+        // The path ends 0.04 m under the raw ground at its sides (the terrain there is 0.12 m lower), its middle 0.12 m above.
+        let heights = b.road.positions.map(\.y)
+        #expect(abs((heights.max() ?? 0) - 500.12) < 0.01 && abs((heights.min() ?? 0) - 499.96) < 0.01)
+        // Where the chunks meet both have the same cross-section.
+        func section(_ mesh: MeshData, _ x: Float) -> [SIMD3<Float>] { mesh.positions.filter { abs($0.x - x) < 0.2 }.sorted { $0.z < $1.z } }
+        let x = b.road.positions.map(\.x).min() ?? 0
+        let left = section(a.road, x), right = section(b.road, x)
+        #expect(!left.isEmpty && left.first == right.first && left.last == right.last)
+    }
+
+    @Test func aPathHasNoRailsPostsOrPavements() throws {
+        let route = eastRoute()
+        func build(_ surface: RoadSurface, _ height: @escaping (Double, Double) -> Double) throws -> SceneryChunkData {
+            try #require(SceneryChunk.build(route: route, from: 0, to: 250, params: SceneryParams(season: .summer, latitude: 47, baseHeight: 0, surface: surface), heightAt: height))
+        }
+        let slope: (Double, Double) -> Double = { _, north in 500 - max(0, -north - 3) * 1.2 }
+        #expect(try !build(.asphalt, slope).rails.isEmpty)
+        #expect(try build(.rocky, slope).rails.isEmpty)
+        // Of the roadside posts (white, 0.75 m) none is left; the marks of the path are smaller.
+        func whitePosts(_ mesh: MeshData) -> Int {
+            let white = ObjectPalette.uv(ObjectPalette.Index.postWhite)
+            return mesh.positions.indices.filter { simd_length(mesh.uvs[$0] - white) < 1e-5 && abs(mesh.positions[$0].z) < 5 }.count
+        }
+        #expect(whitePosts(try build(.asphalt) { _, _ in 500 }.objects) > 5 * max(whitePosts(try build(.rocky) { _, _ in 500 }.objects), 1))
+    }
+
+    @Test func naturalPathsHaveRaggedEdgesAndRepeat() {
+        for surface in RoadSurface.allCases {
+            let pixels = RoadTextureBaker.bake(surface: surface, width: 64, height: 128)
+            let alphas = stride(from: 3, to: pixels.count, by: 4).map { pixels[$0] }
+            #expect(alphas.contains(0) == surface.isNatural)
+            // The middle is always solid.
+            #expect((0..<128).allSatisfy { alphas[$0 * 64 + 32] == 255 })
+        }
+        // The edge at the end of the texture meets the one at its start.
+        let trail = RoadTextureBaker.bake(surface: .trail)
+        func edge(_ row: Int) -> Int { (0..<128).first { trail[(row * 128 + $0) * 4 + 3] > 127 } ?? 0 }
+        #expect(abs(edge(0) - edge(255)) <= 3)
+        #expect(RoadTextureBaker.bake(surface: .trail, snowy: true) != trail)
+        #expect(RoadTextureBaker.bake(surface: .asphalt, snowy: true) == RoadTextureBaker.bake(surface: .asphalt))
+    }
+
+    @Test func aStreetRunsOnAcrossAPath() {
+        let route = eastRoute()
+        let street = OSMStreet(kind: .minor, surface: .asphalt, points: [SIMD2(200, -60), SIMD2(200, 60)])
+        func gap(_ surface: RoadSurface) -> Bool {
+            let mesh = StreetMesh.build(streets: [street], railways: [], heightAt: { _, _ in 500 }, avoiding: route, surfaces: RouteSurfaces(fallback: surface)).mesh
+            // Without a patch or a gap the street is a plain ribbon: 5.5 m wide everywhere.
+            return mesh.positions.contains { abs($0.x - 200) > 2.9 }
+        }
+        #expect(gap(.asphalt))
+        #expect(!gap(.trail))
     }
 
     @Test func aChunkRemembersItsSurface() {

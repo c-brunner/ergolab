@@ -305,6 +305,28 @@ public struct LocalRoute: Sendable {
         return (best, bestAlong)
     }
 
+    /// The largest `value(distance, along)` over the parts of the route around a spot (exact up to 24 m, like `distanceToRoute`); 0 when there are none.
+    public func largest(east e: Double, north n: Double, value: (_ distance: Double, _ along: Double) -> Double) -> Double {
+        guard east.count >= 2 else { return 0 }
+        let cx = Int(floor(e / Self.cellSize)), cy = Int(floor(n / Self.cellSize))
+        var best = 0.0
+        for gx in (cx - 1)...(cx + 1) {
+            for gy in (cy - 1)...(cy + 1) {
+                for item in grid[GridKey(x: Int32(gx), y: Int32(gy))] ?? [] {
+                    // Each point stands for the segments on both sides of it.
+                    for i in max(Int(item) - 1, 0)...min(Int(item), east.count - 2) {
+                        let dx = east[i + 1] - east[i], dy = north[i + 1] - north[i]
+                        let lengthSquared = dx * dx + dy * dy
+                        let t = lengthSquared > 0 ? min(max(((e - east[i]) * dx + (n - north[i]) * dy) / lengthSquared, 0), 1) : 0
+                        let distance = hypot(e - (east[i] + dx * t), n - (north[i] + dy * t))
+                        if distance < 24 { best = max(best, value(distance, cumulative[i] + (cumulative[i + 1] - cumulative[i]) * t)) }
+                    }
+                }
+            }
+        }
+        return best
+    }
+
     public var totalMeters: Double { cumulative.last ?? 0 }
     public var isEmpty: Bool { east.count < 2 }
 
@@ -359,6 +381,22 @@ public struct CameraPose: Sendable, Equatable {
 }
 
 public enum ChaseCamera {
+    /// The rider is at most so far (radians) beside the middle of the picture: half of the narrow side of an upright phone shows about 0.25.
+    public static let widestAngle = 0.17
+
+    /// The point to look at, turned about the camera (east, north) until the rider is in the picture. In the tight hairpins of a trail the place
+    /// ahead on the route lies beside or behind the rider.
+    public static func keepingInView(rider: SIMD2<Double>, from position: SIMD2<Double>, target: SIMD2<Double>, widest: Double = widestAngle) -> SIMD2<Double> {
+        let toRider = rider - position, toTarget = target - position
+        let reach = hypot(toTarget.x, toTarget.y)
+        guard hypot(toRider.x, toRider.y) > 0.5, reach > 0.5 else { return target }
+        let angle = atan2(toRider.x * toTarget.y - toRider.y * toTarget.x, toRider.x * toTarget.x + toRider.y * toTarget.y)
+        guard abs(angle) > widest else { return target }
+        let heading = atan2(toRider.y, toRider.x) + (angle > 0 ? widest : -widest)
+        // Looked at along the way there: not farther than the target, so that the view does not tip up or down.
+        return position + SIMD2(cos(heading), sin(heading)) * reach
+    }
+
     /// A camera behind the rider on the route (so it follows the bends) and a target ahead.
     public static func pose(route: LocalRoute, distance: Double, behind: Double = 4, lookAhead: Double = 20) -> CameraPose {
         let rider = route.point(at: distance)

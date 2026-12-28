@@ -25,7 +25,8 @@ public enum StreetMesh {
     /// distance (`minimumDistance`) stay simple ribbons.
     public static func build(streets: [OSMStreet], railways: [OSMRailway], heightAt: (_ east: Double, _ north: Double) -> Double?,
                              avoiding route: LocalRoute? = nil, reach: Double = 280, limit: Int = 1500, minimumDistance: Double? = nil,
-                             spacing: Double = 6, drawsWhatIsKnown: Bool = false, roadWidth: Double = 6, bridges: [OSMBridge] = []) -> Result {
+                             spacing: Double = 6, drawsWhatIsKnown: Bool = false, roadWidth: Double = 6, bridges: [OSMBridge] = [],
+                             surfaces: RouteSurfaces? = nil) -> Result {
         var result = Result()
         var drawn = 0
         let detailed = minimumDistance == nil
@@ -52,7 +53,7 @@ public enum StreetMesh {
             let cut: [[SIMD2<Double>]]
             if detailed {
                 cut = streetRuns(street.points, route: route, clearance: clearance, halfRoad: roadWidth / 2, spacing: lineSpacing,
-                                 isPath: street.kind == .path, width: width, contacts: &contacts)
+                                 isPath: street.kind == .path, width: width, surfaces: surfaces, contacts: &contacts)
             } else {
                 cut = runs(street.points, avoiding: route, clearance: clearance, spacing: spacing)
             }
@@ -313,7 +314,7 @@ public enum StreetMesh {
     /// (the same road in the map), it is left out; where it comes in from the side, it is drawn up to the middle of the road (the road
     /// is drawn above it) and the place is noted in `contacts`, so that the junction gets a patch.
     static func streetRuns(_ points: [SIMD2<Double>], route: LocalRoute?, clearance: Double, halfRoad: Double, spacing: Double, isPath: Bool, width: Double,
-                           contacts: inout [RouteContact]) -> [[SIMD2<Double>]] {
+                           surfaces: RouteSurfaces? = nil, contacts: inout [RouteContact]) -> [[SIMD2<Double>]] {
         let samples = resample(points, spacing: spacing)
         guard let route else { return samples.count >= 2 ? [samples] : [] }
         var close: [(distance: Double, along: Double)?] = []
@@ -325,8 +326,15 @@ public enum StreetMesh {
                 blocked.append(false)
                 continue
             }
+            // The ride is on a path: only the path itself is left out. A street beside it stays, and one that crosses it runs on.
+            let ridesPath = surfaces?.isPath(at: near.along) == true
+            if ridesPath, near.distance > 3.5 {
+                close.append(nil)
+                blocked.append(false)
+                continue
+            }
             close.append(near)
-            if near.distance < halfRoad - 0.3 {
+            if !ridesPath, near.distance < halfRoad - 0.3 {
                 blocked.append(true)
                 continue
             }
@@ -337,7 +345,7 @@ public enum StreetMesh {
             blocked.append(abs(along.x * tangent.x + along.y * tangent.y) > 0.8)
         }
         func touch(_ blockedIndex: Int, kept: SIMD2<Double>) {
-            guard !isPath, let near = close[blockedIndex], near.distance < halfRoad + 3 else { return }
+            guard !isPath, let near = close[blockedIndex], near.distance < halfRoad + 3, surfaces?.isPath(at: near.along) != true else { return }
             let point = route.point(at: near.along)
             let away = kept - point
             let length = hypot(away.x, away.y)

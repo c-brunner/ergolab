@@ -192,8 +192,11 @@ public struct RoadStation: Sendable {
     public var leftY: Float
     public var rightY: Float
     public var tangent: SIMD2<Float>
+    /// Half the width of the way here.
+    public var halfWidth: Float
 
-    public init(center: SIMD3<Float>, leftY: Float, rightY: Float, tangent: SIMD2<Float>) {
+    public init(center: SIMD3<Float>, leftY: Float, rightY: Float, tangent: SIMD2<Float>, halfWidth: Float = 3) {
+        self.halfWidth = halfWidth
         self.center = center
         self.leftY = leftY
         self.rightY = rightY
@@ -207,14 +210,17 @@ public enum RoadMesh {
         var leftY: Float
         var rightY: Float
         var right: SIMD2<Float>      // x, z
+        var half: Float
         var v: Float
         var breakAfter: Bool
     }
 
     /// A ribbon along the stations (`spacing` metres apart, the first at distance `startDistance`). The texture repeats
     /// every `textureLength` metres; the vertices are doubled at each repeat so that no wrapping is needed.
-    public static func build(stations: [RoadStation], width: Float, startDistance: Float, spacing: Float, textureLength: Float,
-                             flipV: Bool) -> MeshData {
+    /// The width is that of the stations. `shoulder` > 0 (natural paths): the outer fifth on each side runs down by so many metres, so that the
+    /// path sits on the ground instead of floating over it.
+    public static func build(stations: [RoadStation], startDistance: Float, spacing: Float, textureLength: Float,
+                             shoulder: Float = 0, flipV: Bool) -> MeshData {
         guard stations.count >= 2, textureLength > 0 else { return MeshData() }
         func right(_ t: SIMD2<Float>) -> SIMD2<Float> {
             let length = max(simd_length(t), 1e-6)
@@ -226,39 +232,44 @@ public enum RoadMesh {
             let a = stations[k], b = stations[k + 1]
             let s0 = startDistance + Float(k) * spacing, s1 = s0 + spacing
             let ra = right(a.tangent), rb = right(b.tangent)
-            if k == 0 { rows.append(Row(center: a.center, leftY: a.leftY, rightY: a.rightY, right: ra, v: v(s0), breakAfter: false)) }
+            if k == 0 { rows.append(Row(center: a.center, leftY: a.leftY, rightY: a.rightY, right: ra, half: a.halfWidth, v: v(s0), breakAfter: false)) }
             let c0 = Int((s0 / textureLength).rounded(.down)), c1 = Int((s1 / textureLength).rounded(.down))
             if c1 > c0 {
                 for cell in (c0 + 1)...c1 {
                     let f = (Float(cell) * textureLength - s0) / (s1 - s0)
                     let center = a.center + (b.center - a.center) * f
                     let leftY = a.leftY + (b.leftY - a.leftY) * f, rightY = a.rightY + (b.rightY - a.rightY) * f
-                    let r = ra + (rb - ra) * f
-                    rows.append(Row(center: center, leftY: leftY, rightY: rightY, right: r, v: 1, breakAfter: true))
-                    rows.append(Row(center: center, leftY: leftY, rightY: rightY, right: r, v: 0, breakAfter: false))
+                    let r = ra + (rb - ra) * f, half = a.halfWidth + (b.halfWidth - a.halfWidth) * f
+                    rows.append(Row(center: center, leftY: leftY, rightY: rightY, right: r, half: half, v: 1, breakAfter: true))
+                    rows.append(Row(center: center, leftY: leftY, rightY: rightY, right: r, half: half, v: 0, breakAfter: false))
                 }
             }
             // When the end of the segment is exactly on a texture repeat, the row that starts the new repeat is already there.
             let endsOnRepeat = c1 > c0 && abs(Float(c1) * textureLength - s1) < 1e-4
             if !endsOnRepeat {
-                rows.append(Row(center: b.center, leftY: b.leftY, rightY: b.rightY, right: rb, v: v(s1), breakAfter: false))
+                rows.append(Row(center: b.center, leftY: b.leftY, rightY: b.rightY, right: rb, half: b.halfWidth, v: v(s1), breakAfter: false))
             }
         }
         var mesh = MeshData()
-        let half = width / 2
+        // Across: the two edges, or with shoulders edge, foot, foot, edge.
+        let across: [Float] = shoulder > 0 ? [0, 0.2, 0.8, 1] : [0, 1]
         for row in rows {
             let r3 = SIMD3<Float>(row.right.x, 0, row.right.y)
-            var left = row.center - r3 * half, rightPoint = row.center + r3 * half
-            left.y = row.leftY
-            rightPoint.y = row.rightY
             let tv = flipV ? 1 - row.v : row.v
-            mesh.positions += [left, rightPoint]
-            mesh.uvs += [SIMD2(0, tv), SIMD2(1, tv)]
-            mesh.normals += [SIMD3(0, 1, 0), SIMD3(0, 1, 0)]
+            for u in across {
+                var p = row.center + r3 * (row.half * (2 * u - 1))
+                let edge = u < 0.5 ? row.leftY : row.rightY
+                p.y = row.center.y + (edge - row.center.y) * abs(2 * u - 1) - (shoulder > 0 && (u == 0 || u == 1) ? shoulder : 0)
+                mesh.positions.append(p)
+                mesh.uvs.append(SIMD2(u, tv))
+                mesh.normals.append(SIMD3(0, 1, 0))
+            }
         }
         for i in 0..<(rows.count - 1) where !rows[i].breakAfter {
-            let l0 = UInt32(2 * i), r0 = l0 + 1, l1 = l0 + 2, r1 = l0 + 3
-            mesh.indices += [l0, r0, r1, l0, r1, l1]
+            for column in 0..<(across.count - 1) {
+                let l0 = UInt32(across.count * i + column), r0 = l0 + 1, l1 = l0 + UInt32(across.count), r1 = l1 + 1
+                mesh.indices += [l0, r0, r1, l0, r1, l1]
+            }
         }
         return mesh
     }

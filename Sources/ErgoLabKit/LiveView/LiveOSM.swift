@@ -298,6 +298,8 @@ public struct OSMData: Sendable, Equatable {
     public var polygons: [OSMPolygon] = []
     public var waterways: [OSMWaterway] = []
     public var roads: [OSMRoad] = []
+    /// Every street, track and path as a way the route can follow (`RouteSurfaces`), also those without a mapped surface.
+    public var rideWays: [RideWay] = []
     public var buildings: [OSMBuilding] = []
     public var trees: [OSMTree] = []
     public var streets: [OSMStreet] = []
@@ -439,6 +441,7 @@ public enum OverpassParser {
                     if points.count >= 2 { result.cliffs.append(OSMCliff(points: points)) }
                 } else if let highway = tags["highway"] {
                     let surface = tags["surface"].flatMap { roadSurface(for: $0) }
+                    if let way = RideWay.make(tags: tags, points: points) { result.rideWays.append(way) }
                     if let surface, points.count >= 2 { result.roads.append(OSMRoad(surface: surface, points: points)) }
                     if let kind = StreetKind.kind(highway: highway), points.count >= 2, let bridge = tags["bridge"], bridge != "no",
                        (tags["tunnel"] ?? "no") == "no" {
@@ -1041,39 +1044,5 @@ public enum OSMDetails {
             d = min(d + spacing, end)
         }
         return points
-    }
-}
-
-public enum RoadSurfaceMatcher {
-    /// The surface of the mapped road that a stretch of the route follows: the most common one among the route points that lie
-    /// within `maxDistance` of a mapped road. `nil` when fewer than 40 % of the points have one (then the setting decides).
-    public static func surface(route: LocalRoute, from start: Double, to end: Double, roads: [OSMRoad], maxDistance: Double = 12) -> RoadSurface? {
-        guard !roads.isEmpty, end > start else { return nil }
-        var votes: [RoadSurface: Int] = [:]
-        var samples = 0, matched = 0
-        var d = start
-        while d <= end {
-            samples += 1
-            let p = route.point(at: d)
-            var best = maxDistance
-            var bestSurface: RoadSurface?
-            for road in roads where road.points.count >= 2 {
-                for i in 0..<(road.points.count - 1) {
-                    let a = road.points[i], b = road.points[i + 1]
-                    if min(a.x, b.x) - maxDistance > p.x || max(a.x, b.x) + maxDistance < p.x
-                        || min(a.y, b.y) - maxDistance > p.y || max(a.y, b.y) + maxDistance < p.y { continue }
-                    let dx = b.x - a.x, dy = b.y - a.y
-                    let lengthSquared = dx * dx + dy * dy
-                    var t = lengthSquared > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared : 0
-                    t = min(max(t, 0), 1)
-                    let distance = hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t))
-                    if distance < best { best = distance; bestSurface = road.surface }
-                }
-            }
-            if let bestSurface { votes[bestSurface, default: 0] += 1; matched += 1 }
-            d += 15
-        }
-        guard matched * 10 >= samples * 4, let top = votes.max(by: { $0.value < $1.value }) else { return nil }
-        return top.key
     }
 }

@@ -66,8 +66,12 @@ public struct SceneryParams: Sendable {
     public var seed: UInt64
     /// 0 ... 1: how many plants are placed (a quality setting).
     public var density: Double
+    /// What the way looks like along the route; `surface` everywhere if nothing else is known.
+    public var surfaces: RouteSurfaces
 
-    public init(season: LiveSeason, latitude: Double, baseHeight: Double, surface: RoadSurface, seed: UInt64 = 7, density: Double = 1) {
+    public init(season: LiveSeason, latitude: Double, baseHeight: Double, surface: RoadSurface, seed: UInt64 = 7, density: Double = 1,
+                surfaces: RouteSurfaces? = nil) {
+        self.surfaces = surfaces ?? RouteSurfaces(fallback: surface)
         self.season = season
         self.latitude = latitude
         self.baseHeight = baseHeight
@@ -78,9 +82,16 @@ public struct SceneryParams: Sendable {
 }
 
 public struct SceneryChunkData: Sendable {
-    /// The surface the road mesh was built for (it picks the texture).
-    public var surface = RoadSurface.asphalt
-    public var road = MeshData()
+    /// A stretch of the ride's way with one surface (it picks the texture; `snowy` paths have trodden snow).
+    public struct RoadPiece: Sendable {
+        public var surface: RoadSurface
+        public var snowy = false
+        public var mesh: MeshData
+    }
+    public var roads: [RoadPiece] = []
+    /// The whole way of the chunk as one mesh, and the surface at its start.
+    public var road: MeshData { roads.reduce(into: MeshData()) { $0.append($1.mesh) } }
+    public var surface: RoadSurface { roads.first?.surface ?? .asphalt }
     public var rails = MeshData()
     public var objects = MeshData()
     /// The same things as `objects` with simpler plants, for a chunk further away (`SceneryDetail`).
@@ -99,15 +110,15 @@ public enum SceneryChunk {
                              heightAt: (_ east: Double, _ north: Double) -> Double?) -> SceneryChunkData? {
         guard !route.isEmpty, end > start else { return nil }
         let base = Float(params.baseHeight)
-        let half = params.surface.width / 2
+        let surfaces = params.surfaces
         let treeline = SeasonRules.treeline(latitude: params.latitude)
         let snowLine = SeasonRules.snowLine(season: params.season, latitude: params.latitude)
         var data = SceneryChunkData()
-        data.surface = params.surface
 
         // MARK: Road and rails
         var stations: [RoadStation] = []
         var dropLeft: [Bool] = [], dropRight: [Bool] = []
+        var pathAt: [Bool] = []
         // Where the route runs over a mapped bridge the road is levelled between the ground heights at the two ends of the bridge (the
         // elevation data follows the valley or the river under it), and gets a slab, parapets (the rails) and piers; through a mapped tunnel
         // it is levelled between the portals (`RoadLevels`).
@@ -132,6 +143,7 @@ public enum SceneryChunk {
             let rightEN = SIMD2<Double>(t.y, -t.x)                        // to the right, east and north
             guard let groundHeight = heightAt(p.x, p.y) else { return nil }
             let resolved = levels.resolve(at: d, ground: groundHeight)
+            let half = Float(surfaces.width(at: d) / 2), roadLift = Float(surfaces.lift(at: d)), isPath = surfaces.isPath(at: d)
             let centre = resolved.height
             let bridged = resolved.mode == .bridge
             let tunnelled = resolved.mode == .tunnel
@@ -142,12 +154,14 @@ public enum SceneryChunk {
             let outRight = bridged ? centre - 10 : (tunnelled ? centre : (heightAt(p.x + rightEN.x * Double(half + 4), p.y + rightEN.y * Double(half + 4)) ?? centre))
             func edge(_ h: Double) -> Float { Float(min(max(h, centre - 0.6), centre + 0.6)) - base + roadLift }
             stations.append(RoadStation(center: SIMD3(Float(p.x), Float(centre) - base + roadLift, Float(-p.y)),
-                                        leftY: edge(leftHeight), rightY: edge(rightHeight), tangent: sceneTangent))
-            dropLeft.append(centre - outLeft > 3.5)
-            dropRight.append(centre - outRight > 3.5)
+                                        leftY: edge(leftHeight), rightY: edge(rightHeight), tangent: sceneTangent, halfWidth: half))
+            pathAt.append(isPath)
+            // A path has no guard rail beside a drop, only a handrail on a bridge.
+            dropLeft.append(centre - outLeft > 3.5 && (!isPath || bridged))
+            dropRight.append(centre - outRight > 3.5 && (!isPath || bridged))
             onBridge.append(bridged)
             inTunnel.append(tunnelled)
-            let walk = (flat || walkways.isEmpty) ? SidewalkSides.none : SidewalkMesh.sides(at: p, direction: t, streets: walkways)
+            let walk = (flat || isPath || walkways.isEmpty) ? SidewalkSides.none : SidewalkMesh.sides(at: p, direction: t, streets: walkways)
             walkLeft.append(walk.left && centre - outLeft <= 3.5)
             walkRight.append(walk.right && centre - outRight <= 3.5)
             ground.append(groundHeight)
@@ -155,34 +169,54 @@ public enum SceneryChunk {
             k += 1
         }
         guard stations.count >= 2 else { return nil }
-        data.road = RoadMesh.build(stations: stations, width: params.surface.width, startDistance: Float(Double(first) * stationSpacing),
-                                   spacing: Float(stationSpacing), textureLength: RoadSurface.textureLength, flipV: flipV)
+        // One mesh per stretch of one surface (looked up in the middle of each 3 m piece).
+        func distance(_ index: Int) -> Double { min(Double(first + index) * stationSpacing, route.totalMeters) }
+        func look(_ index: Int) -> (surface: RoadSurface, snowy: Bool) {
+            let surface = surfaces.surface(at: (distance(index) + distance(index + 1)) / 2)
+            return (surface, surface.isPath && !inTunnel[index] && Double(stations[index].center.y) + params.baseHeight > snowLine)
+        }
+        var pieceStart = 0
+        for index in 0..<(stations.count - 1) {
+            let here = look(index)
+            if index + 2 < stations.count, look(index + 1) == here { continue }
+            let mesh = RoadMesh.build(stations: Array(stations[pieceStart...(index + 1)]), startDistance: Float(Double(first + pieceStart) * stationSpacing),
+                                      spacing: Float(stationSpacing), textureLength: RoadSurface.textureLength,
+                                      shoulder: here.surface.isNatural ? Float(RouteSurfaces.pathLift) + 0.04 : 0, flipV: flipV)
+            data.roads.append(.init(surface: here.surface, snowy: here.snowy, mesh: mesh))
+            pieceStart = index + 1
+        }
 
         // Slab under the levelled road and piers where the ground is far below.
         for index in 0..<(stations.count - 1) where onBridge[index] && onBridge[index + 1] {
             let a = stations[index], b = stations[index + 1]
             let mid = SIMD3<Float>(0, -0.05 - BridgeMesh.slab / 2, 0)
-            data.objects.addBeam(from: a.center + mid, to: b.center + mid, width: params.surface.width + 0.5, height: BridgeMesh.slab,
+            if pathAt[index] {
+                // A footbridge: planks on two beams.
+                data.objects.addBeam(from: a.center - SIMD3(0, 0.2, 0), to: b.center - SIMD3(0, 0.2, 0), width: 2 * a.halfWidth, height: 0.3,
+                                     paletteIndex: ObjectPalette.Index.balconyWood)
+                continue
+            }
+            data.objects.addBeam(from: a.center + mid, to: b.center + mid, width: 2 * a.halfWidth + 0.5, height: BridgeMesh.slab,
                                  paletteIndex: ObjectPalette.Index.wallConcrete)
         }
         // Pavements beside the road where the street it follows has them.
         for index in 0..<(stations.count - 1) {
             if walkLeft[index] && walkLeft[index + 1] {
-                SidewalkMesh.addStrip(from: stations[index], to: stations[index + 1], side: -1, roadHalfWidth: half, into: &data.objects)
+                SidewalkMesh.addStrip(from: stations[index], to: stations[index + 1], side: -1, roadHalfWidth: stations[index].halfWidth, into: &data.objects)
             }
             if walkRight[index] && walkRight[index + 1] {
-                SidewalkMesh.addStrip(from: stations[index], to: stations[index + 1], side: 1, roadHalfWidth: half, into: &data.objects)
+                SidewalkMesh.addStrip(from: stations[index], to: stations[index + 1], side: 1, roadHalfWidth: stations[index].halfWidth, into: &data.objects)
             }
         }
         // The tube of a tunnel, its lamps, and a frame at each portal (not where a chunk merely starts or ends inside the tunnel).
         for index in 0..<(stations.count - 1) where inTunnel[index] && inTunnel[index + 1] {
-            TunnelMesh.addTube(from: stations[index], to: stations[index + 1], roadHalfWidth: half, lamp: (first + index) % TunnelMesh.lampEvery == 0,
+            TunnelMesh.addTube(from: stations[index], to: stations[index + 1], roadHalfWidth: stations[index].halfWidth, lamp: (first + index) % TunnelMesh.lampEvery == 0,
                                into: &data.objects)
         }
         for index in 0..<stations.count where inTunnel[index] {
             let entering = index > 0 && !inTunnel[index - 1]
             let leaving = index + 1 < stations.count && !inTunnel[index + 1]
-            if entering || leaving { TunnelMesh.addPortal(at: stations[index], roadHalfWidth: half, into: &data.objects) }
+            if entering || leaving { TunnelMesh.addPortal(at: stations[index], roadHalfWidth: stations[index].halfWidth, into: &data.objects) }
         }
         let pierEvery = max(Int((BridgeMesh.pierSpacing / stationSpacing).rounded()), 1)
         for index in 0..<stations.count where onBridge[index] && index % pierEvery == 0 {
@@ -191,10 +225,10 @@ public enum SceneryChunk {
             let s = stations[index]
             let bottom = s.center.y - 0.05 - BridgeMesh.slab
             let groundY = Float(ground[index]) - base
-            guard bottom - groundY > 2 else { continue }
+            guard bottom - groundY > 2, !pathAt[index] else { continue }
             let forward = SIMD3<Float>(s.tangent.x, 0, s.tangent.y) / max(simd_length(s.tangent), 1e-6)
             let right = SIMD3<Float>(-forward.z, 0, forward.x)
-            data.objects.addOrientedBox(base: SIMD3(s.center.x, groundY - 0.3, s.center.z), right: right, forward: forward, halfRight: half * 0.8,
+            data.objects.addOrientedBox(base: SIMD3(s.center.x, groundY - 0.3, s.center.z), right: right, forward: forward, halfRight: s.halfWidth * 0.8,
                                         halfForward: 0.55, height: bottom - groundY + 0.3, paletteIndex: ObjectPalette.Index.wallConcrete)
         }
 
@@ -203,11 +237,21 @@ public enum SceneryChunk {
             func railPoint(_ index: Int, lift: Float) -> SIMD3<Float> {
                 let s = stations[index]
                 let r = SIMD3<Float>(-s.tangent.y, 0, s.tangent.x) / max(simd_length(s.tangent), 1e-6)
-                var point = s.center + r * Float(side) * (half + 0.5)
+                var point = s.center + r * Float(side) * (s.halfWidth + (pathAt[index] ? 0.05 : 0.5))
                 point.y = (side < 0 ? s.leftY : s.rightY) + lift
                 return point
             }
             for index in 0..<(stations.count - 1) where flags[index] && flags[index + 1] {
+                if pathAt[index] {
+                    // The handrail of a footbridge.
+                    let bottom = railPoint(index, lift: -0.1)
+                    data.rails.addBeam(from: bottom, to: bottom + SIMD3<Float>(0, 1.2, 0), width: 0.09, height: 0.09, paletteIndex: ObjectPalette.Index.balconyWood)
+                    for height: Float in [0.6, 1.1] {
+                        data.rails.addBeam(from: railPoint(index, lift: height), to: railPoint(index + 1, lift: height), width: 0.07, height: 0.09,
+                                           paletteIndex: ObjectPalette.Index.balconyWood)
+                    }
+                    continue
+                }
                 data.rails.addBeam(from: railPoint(index, lift: 0.7), to: railPoint(index + 1, lift: 0.7), width: 0.12, height: 0.3,
                                    paletteIndex: ObjectPalette.Index.rail)
                 if index % 2 == 0 {
@@ -240,11 +284,12 @@ public enum SceneryChunk {
         /// A foot point on the drawn terrain: the terrain mesh lies `roadTrench` lower near the route, and on a slope an object of some width
         /// (`reach`, m) touches the ground only on its uphill side, so it is sunk by the rise across that width (at most 1.5 m per metre).
         func scenePoint(_ position: SIMD2<Double>, _ height: Double, sink: Float = 0.1, slopeDegrees: Double? = nil, reach: Float = 0) -> SIMD3<Float> {
-            let trench = Float(SceneryRules.roadTrench(distance: route.distanceToRoute(east: position.x, north: position.y)))
+            let trench = Float(surfaces.trench(route: route, east: position.x, north: position.y))
             let rise = slopeDegrees.map { Float(min(tan($0 * .pi / 180), 1.5)) * reach } ?? 0
             return SIMD3(Float(position.x), Float(height) - base - sink - trench - rise, Float(-position.y))
         }
-        let halfD = Double(half)
+        /// Half the width of the way at a distance along the route, and at the part of it nearest to a place (the widest within reach).
+        func halfWidth(_ d: Double) -> Double { surfaces.width(at: d) / 2 }
         let density = min(max(params.density, 0.05), 1)
         let winter = params.season == .winter
 
@@ -279,7 +324,7 @@ public enum SceneryChunk {
                         let roll = random.unit()
                         let sizeRandom = random.unit(), colourRandom = random.unit(), rotation = random.unit()
                         lateralIndex += 1
-                        guard abs(lateral) > halfD + 3.5, roll < density else { continue }
+                        guard abs(lateral) > halfWidth(along) + (surfaces.isPath(at: along) ? 1.8 : 3.5), roll < density else { continue }
                         let position = lateralPoint(along, lateral)
                         guard let h = heightAt(position.x, position.y), let steepness = slope(position.x, position.y) else { continue }
                         let land = landCover?.landClass(east: position.x, north: position.y) ?? LandClass.unknown
@@ -291,8 +336,9 @@ public enum SceneryChunk {
                         let kindRandom = random.unit()
                         let height = Float(SceneryRules.treeHeight(altitude: h, treeline: treeline, random: sizeRandom))
                         let radius = height * Float(SceneryRules.crownRadiusFactor(altitude: h, treeline: treeline))
-                        // Never on or over the road, also where another leg of a hairpin passes close by.
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfD + Double(radius) + 1.5 else { continue }
+                        // Never on or over the road, also where another leg of a hairpin passes close by. Branches may come close to a path.
+                        guard route.distanceToRoute(east: position.x, north: position.y)
+                                > halfWidth(along) + Double(radius) + (surfaces.isPath(at: along) ? 0.6 : 1.5) else { continue }
                         let foot = scenePoint(position, h, sink: 0.2, slopeDegrees: steepness, reach: radius * 0.15)
                         // Undergrowth: a bush beside some near trees (not far away, where it would not be seen).
                         if near, h < treeline + 100, random.unit() < 0.3 {
@@ -338,7 +384,7 @@ public enum SceneryChunk {
                 let height = Float(tree.height.map { min(max($0, 3), 40) } ?? (7 + sizeRandom * 8))
                 guard let h = heightAt(x, y) else { continue }
                 let radius = height * Float(SceneryRules.crownRadiusFactor(altitude: h, treeline: treeline))
-                guard near.distance > halfD + Double(radius) + 1.5 else { continue }
+                guard near.distance > halfWidth(near.along) + Double(radius) * (surfaces.isPath(at: near.along) ? 0.6 : 1) + 1.5 else { continue }
                 let foot = scenePoint(tree.position, h, sink: 0.2, slopeDegrees: slope(x, y), reach: radius * 0.15)
                 let broadleaf = tree.needleLeaved.map { !$0 } ?? (kindRandom < SceneryRules.broadleafShare(altitude: h, treeline: treeline, mixNoise: 0.5))
                 let full = near.distance < 70
@@ -362,10 +408,10 @@ public enum SceneryChunk {
             let d = Double(postIndex) * 24
             let stationIndex = Int(((d - firstStationDistance) / stationSpacing).rounded())
             postIndex += 1
-            guard stationIndex >= 0, stationIndex < stations.count else { continue }
+            guard stationIndex >= 0, stationIndex < stations.count, !pathAt[stationIndex] else { continue }
             for side in [-1.0, 1.0] {
                 if side < 0 ? dropLeft[stationIndex] : dropRight[stationIndex] { continue }
-                let position = lateralPoint(d, side * (halfD + 0.7))
+                let position = lateralPoint(d, side * (halfWidth(d) + 0.7))
                 guard let h = heightAt(position.x, position.y) else { continue }
                 let foot = scenePoint(position, h, sink: 0.05)
                 data.objects.addBeam(from: foot, to: foot + SIMD3<Float>(0, 0.75, 0), width: 0.09, height: 0.09, paletteIndex: ObjectPalette.Index.postWhite)
@@ -381,7 +427,7 @@ public enum SceneryChunk {
             kilometre += 1
             let stationIndex = Int(((d - firstStationDistance) / stationSpacing).rounded())
             guard stationIndex >= 0, stationIndex < stations.count, !dropRight[stationIndex] else { continue }
-            let position = lateralPoint(d, halfD + 4.0)
+            let position = lateralPoint(d, halfWidth(d) + (pathAt[stationIndex] ? 2.6 : 4.0))
             guard let h = heightAt(position.x, position.y), landCover?.landClass(east: position.x, north: position.y) != .water else { continue }
             let t = route.tangent(at: d)
             // East/north: towards the road is (-t.y, t.x), back towards the rider is -t.
@@ -394,6 +440,7 @@ public enum SceneryChunk {
         // The finish: where the route ends, a chequered line across the road and a big banner on two posts over it.
         let finishDistance = route.totalMeters
         if finishDistance > start, finishDistance <= end, let last = stations.last, inTunnel.last != true {
+            let half = last.halfWidth
             let offset = Double(FinishGate.postOffset(halfRoad: half))
             let leftPost = lateralPoint(finishDistance, -offset), rightPost = lateralPoint(finishDistance, offset)
             if let leftGround = heightAt(leftPost.x, leftPost.y), let rightGround = heightAt(rightPost.x, rightPost.y) {
@@ -409,9 +456,23 @@ public enum SceneryChunk {
             }
         }
 
-        // Street lamps are not guessed: the ones the map has are drawn from the detail data (`FurnitureMesh`).
-
         share()
+
+        // Stones, roots, logs, ferns, marks: only in the near form, they are not seen from 200 m.
+        for index in 0..<(stations.count - 1) where pathAt[index] && !onBridge[index] && !inTunnel[index] {
+            // (A chunk may start with the piece that the one before ended with.)
+            guard distance(index) >= start - 0.01, distance(index) < end - 0.01 else { continue }
+            let here = look(index)
+            TrailMesh.add(surface: here.surface, from: stations[index], to: stations[index + 1], index: first + index, seed: params.seed, density: density,
+                          snowy: here.snowy, into: &data.objects) { across, share in
+                let position = lateralPoint(distance(index) + (distance(index + 1) - distance(index)) * Double(share), Double(across))
+                guard route.distanceToRoute(east: position.x, north: position.y) > Double(stations[index].halfWidth) else { return nil }
+                return heightAt(position.x, position.y).map { scenePoint(position, $0, sink: 0) }
+            }
+        }
+        pass()
+
+        // Street lamps are not guessed: the ones the map has are drawn from the detail data (`FurnitureMesh`).
 
         // Grass tufts and flowers close to the road.
         var sIndex = Int((start / 4).rounded(.up))
@@ -420,7 +481,7 @@ public enum SceneryChunk {
             for side in [-1.0, 1.0] {
                 for cellIndex in 0..<13 {
                     var random = DeterministicRandom(seed: DeterministicRandom.seed(sIndex, cellIndex * 2 + (side > 0 ? 1 : 0), params.seed &+ 3))
-                    let lateral: Double = side * (halfD + 0.8 + (Double(cellIndex) + random.unit()) * 3)
+                    let lateral: Double = side * (halfWidth(s) + (surfaces.isPath(at: s) ? 0.3 : 0.8) + (Double(cellIndex) + random.unit()) * 3)
                     let along = s + random.unit() * 4
                     let roll = random.unit(), kind = random.unit(), sizeRandom = random.unit(), rotation = random.unit()
                     guard roll < density else { continue }
@@ -433,11 +494,11 @@ public enum SceneryChunk {
                     let meadow = flowerSeason ? ValueNoise.fbm(position.x / 14, position.y / 14, octaves: 2, seed: params.seed &+ 55) : 0
                     let inMeadow = meadow > 0.56
                     guard random.unit() < cover * (inMeadow ? 0.95 : 0.6) else { continue }
-                    guard route.distanceToRoute(east: position.x, north: position.y) > halfD + 0.4 else { continue }
+                    guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + (surfaces.isPath(at: along) ? 0.15 : 0.4) else { continue }
                     let foot = scenePoint(position, h, sink: 0.05)
                     if kind > 0.93, h < treeline + 150, !inMeadow {
                         let size = Float(0.45 + sizeRandom * 0.7)
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfD + Double(size) + 0.8 else { continue }
+                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 0.8 else { continue }
                         let colours = h > treeline - 200 ? (ObjectPalette.Index.coniferDark, ObjectPalette.Index.coniferMid)
                                                          : (ObjectPalette.Index.bush, ObjectPalette.Index.leaf)
                         let centre = foot + SIMD3<Float>(0, size * 0.45, 0), scale = SIMD3(size, size * 0.7, size)
@@ -495,7 +556,7 @@ public enum SceneryChunk {
                 for cellIndex in 0..<10 {
                     var random = DeterministicRandom(seed: DeterministicRandom.seed(rockIndex, cellIndex * 2 + (side > 0 ? 1 : 0), params.seed &+ 4))
                     let near = cellIndex < 5
-                    let nearOffset: Double = halfD + 1.5 + (Double(cellIndex) + random.unit()) * 6
+                    let nearOffset: Double = halfWidth(s) + 1.5 + (Double(cellIndex) + random.unit()) * 6
                     let farOffset: Double = 36 + (Double(cellIndex - 5) + random.unit()) * 40
                     let lateral: Double = side * (near ? nearOffset : farOffset)
                     let along = s + random.unit() * 12
@@ -507,13 +568,13 @@ public enum SceneryChunk {
                     if near {
                         guard random.unit() < 0.2 else { continue }
                         let size = Float(0.4 + sizeRandom * 1.2)
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfD + Double(size) + 0.5 else { continue }
+                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 0.5 else { continue }
                         data.objects.addRock(center: scenePoint(position, h, sink: 0, slopeDegrees: steepness, reach: size * 0.5) + SIMD3<Float>(0, size * 0.3, 0),
                                              scale: SIMD3(size, size * Float(0.5 + flat * 0.4), size * 0.9), seed: random.next(),
                                              paletteA: ObjectPalette.Index.rock, paletteB: ObjectPalette.Index.rockDark)
                     } else if steepness > 34, random.unit() < 0.45 {
                         let size = Float(2 + sizeRandom * 5)
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfD + Double(size) + 1 else { continue }
+                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 1 else { continue }
                         data.objects.addRock(center: scenePoint(position, h, sink: 0, slopeDegrees: steepness, reach: size * 0.5) + SIMD3<Float>(0, size * 0.2, 0),
                                              scale: SIMD3(size, size * Float(0.6 + flat * 0.5), size), seed: random.next(),
                                              paletteA: ObjectPalette.Index.rockDark, paletteB: ObjectPalette.Index.rock)
