@@ -4721,3 +4721,83 @@ struct RideGroundTests {
         #expect(pixels[(size / 2 * size + size / 2) * 4 + 3] > 200)
     }
 }
+
+@Suite("Live view: balconies and dormers")
+struct HouseDetailTests {
+    /// A house whose long sides look south and north; `isOpen` says what stands around it.
+    private func house(width: Double = 14, depth: Double = 10, wall: Double = 6.3, flat: Bool = false, seed: Int = 0, slope: Double = 0,
+                       isOpen: @escaping (SIMD2<Double>) -> Bool = { _ in true }) -> HouseDetail {
+        let ring = [SIMD2(0, 0), SIMD2(width, 0), SIMD2(width, depth), SIMD2(0, depth)]
+        return HouseDetail(ring: ring, ground: ring.map { 100 + $0.x * slope }, centre: SIMD2(width / 2, depth / 2), axis: SIMD2(1, 0), halfWidth: depth / 2,
+                           level: 100, wall: wall, rise: flat ? 0 : depth / 2 * 0.55, seed: seed, wallIndex: ObjectPalette.Index.wallWhite,
+                           roofIndex: ObjectPalette.Index.roofRed, isOpen: isOpen)
+    }
+    private func box(_ mesh: MeshData) -> (low: SIMD3<Float>, high: SIMD3<Float>) {
+        (mesh.positions.reduce(SIMD3(repeating: .infinity)) { simd_min($0, $1) }, mesh.positions.reduce(SIMD3(repeating: -.infinity)) { simd_max($0, $1) })
+    }
+
+    @Test func aHouseHasALongWoodenBalconyOnItsSunnySide() {
+        let mesh = house().balconies(), bounds = box(mesh)
+        #expect(!mesh.isEmpty && mesh.triangleCount < 120)
+        // In front of the south wall (z = 0 there, south is +z), over the ground floor and under the eaves.
+        #expect(bounds.low.z >= -0.01 && abs(bounds.high.z - 1.14) < 0.01)
+        #expect(bounds.low.y > 102.6 && bounds.high.y < 106.3)
+        #expect(bounds.low.x > 0.3 && bounds.high.x < 13.7)
+        // Someone on the street below sees its underside.
+        #expect(mesh.normals.contains { $0.y < -0.99 })
+        #expect(house(seed: 3).balconies().isEmpty)                         // not on every house
+        #expect(house(wall: 3.4).balconies().isEmpty)                       // nor on one with a ground floor only
+        #expect([1, 3].contains(house(slope: 0.2).balconyEdge()))           // and never along a wall on a slope
+    }
+
+    @Test func aBalconyNeedsAirInFrontOfIt() {
+        // The neighbour stands 2 m south: the balcony goes to one of the short sides, and there is none when those are blocked too.
+        let edge = house(isOpen: { $0.y > -2 }).balconyEdge()
+        #expect(edge == 1 || edge == 3)
+        #expect(house(isOpen: { $0.y > -2 && $0.x > -1 && $0.x < 15 }).balconyEdge() == nil)
+        // Through the whole builder: two houses wall to wall.
+        func ring(_ y: Double) -> [SIMD2<Double>] { [SIMD2(0, y), SIMD2(14, y), SIMD2(14, y + 10), SIMD2(0, y + 10), SIMD2(0, y)] }
+        let near = OSMBuilding(ring: ring(0), wallHeight: 6.3, roof: .gabled, wallPalette: ObjectPalette.Index.wallWhite, isHome: true)
+        let neighbour = OSMBuilding(ring: ring(-11), wallHeight: 6.3, roof: .gabled)
+        func balconyInTheGap(_ buildings: [OSMBuilding]) -> Bool {
+            let mesh = BuildingMesh.build(buildings) { _, _ in 100 }.mesh, wood = ObjectPalette.uv(ObjectPalette.Index.balconyWood)
+            return zip(mesh.positions, mesh.uvs).contains { $1 == wood && $0.z > 0.9 && $0.z < 1.2 && $0.x > 0 && $0.x < 14 }
+        }
+        #expect(balconyInTheGap([near]) && !balconyInTheGap([near, neighbour]))
+    }
+
+    @Test func aBlockHasSmallBalconiesOnEveryUpperFloor() {
+        let mesh = house(width: 26, depth: 12, wall: 12.1, flat: true, seed: 1).balconies()
+        let slabs = Set(mesh.positions.filter { $0.z > 1 }.map { Int((($0.y - 100) / 2.9).rounded(.down)) })
+        #expect(slabs.isSuperset(of: [1, 2, 3]) && !slabs.contains(0) || slabs == [0, 1, 2, 3])
+        let bounds = box(mesh)
+        #expect(bounds.low.y > 102.6 && bounds.high.y < 112.1)
+        #expect(bounds.low.x > 0 && bounds.high.x < 26)
+    }
+
+    @Test func dormersStandOnBothSlopesInsideTheRoof() {
+        let house = house(), places = house.dormerPlaces(), mesh = house.dormers(), bounds = box(mesh)
+        #expect(places.count >= 2 && Set(places.map(\.side)) == [-1, 1])
+        // Between the eaves (106.3) and the ridge (2.75 m higher), inside the walls.
+        #expect(bounds.low.y > 106.3 && bounds.high.y < 109.05)
+        #expect(bounds.low.x > 0 && bounds.high.x < 14 && bounds.low.z > -10 && bounds.high.z < 0)
+        // Nothing of a dormer hangs over the roof with air below it: the lowest points lie on the slope.
+        let foot = 109.05 - 0.55 * 5 * 0.74
+        #expect(abs(Double(mesh.positions.filter { abs(abs($0.z + 5) - 3.7) < 0.001 }.map(\.y).min() ?? 0) - foot) < 0.01)
+        #expect(mesh.triangleCount == places.count * 21)
+    }
+
+    @Test func smallRoofsFlatRoofsAndStrangeOutlinesHaveNone() {
+        #expect(house(depth: 6).dormers().isEmpty)
+        #expect(house(flat: true).dormers().isEmpty)
+        #expect(house(seed: 22).dormers().isEmpty)
+    }
+
+    @Test func onlyHomesHaveThem() {
+        let ring = [SIMD2(0.0, 0.0), SIMD2(14, 0), SIMD2(14, 10), SIMD2(0, 10), SIMD2(0, 0)]
+        #expect(OverpassParser.building(tags: ["building": "house"], ring: ring)?.isHome == true)
+        #expect(OverpassParser.building(tags: ["building": "barn"], ring: ring)?.isHome == false)
+        #expect(OverpassParser.building(tags: ["building": "church"], ring: ring)?.isHome == false)
+        #expect(OverpassParser.building(tags: ["building": "yes"], ring: ring.map { $0 / 2 })?.isHome == false)       // a shed
+    }
+}

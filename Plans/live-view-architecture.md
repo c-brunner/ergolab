@@ -208,8 +208,9 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 
 | Object | OSM source | Reach | Builder | Main restrictions |
 |---|---|---|---|---|
-| Houses | `building`; `height`, `building:levels`, `roof:*`, `building:colour/material` | 250 m | `BuildingMesh`, `WallTexture` | Max 1,500 per window, outlines reduced to 40 points; none within 4 m of the route; storeys guessed from the position when untagged (under 60 m² one, else 20/50/30 % for 1/2/3); gable roofs with overhangs for at most 16 corners; no balconies, dormers, roof textures |
+| Houses | `building`; `height`, `building:levels`, `roof:*`, `building:colour/material` | 250 m | `BuildingMesh`, `WallTexture` | Max 1,500 per window, outlines reduced to 40 points; none within 4 m of the route; storeys guessed from the position when untagged (under 60 m² one, else 20/50/30 % for 1/2/3); gable roofs with overhangs for at most 16 corners; no roof textures |
 | Windows, doors, trim | generated | | `BuildingMesh` | At most 40 windows per house; 10 triangles per window; doors from 2.4 m walls; shutters on every other house under 9 m |
+| Balconies, dormers | generated, homes only (28 Dec) | | `HouseDetail` | Balcony on the longest wall that does not look north, with 2.5 m of air in front; dormers only on gabled roofs at least 3.4 m wide per side |
 | Churches | area from 60 m² | | `BuildingMesh` | Square tower with spire at one end |
 | Streets, paths | `highway` (width by class: motorway 10 m ... paths 1.6 m) | 300 m (+280 m for far classes) | `StreetMesh` | Flat ribbons 0.35 m above terrain, 6 m pieces; left out where they run along the route (angle under 37 degrees, closer than 9 m); ends snap onto the route within 12 m; steps not drawn |
 | Junctions, roundabouts | shared nodes (three or more arms), `junction=roundabout/circular` | | `JunctionMesh`, `StreetMesh` | Patch 0.38 m above ground; rounded corners only for gaps of 50 to 160 degrees; stop line and zebra from 5 m width; roundabout 4 to 60 m radius, island with grass; patches are straight, they do not follow a curved road; no mini roundabouts |
@@ -279,7 +280,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 
 **Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
 **Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
-**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps, no reflections); no balconies, dormers, roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
+**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps, no reflections); no roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
 **Weather:** mono thunder, no rain splashes, no snow settling, no wind, no stars or moon.
 **Platform:** RealityKit's texture origin and the cloud alpha channel are unverified (device); settings are not stored between launches.
 **Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
@@ -289,4 +290,4 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
-4. Then, in the order of the plan: frame cap, instancing, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces that are left (stairs, sand, mud), scenery lab screen, the HUD.
+4. Then, in the order of the plan: frame cap, instancing, direction boards and the Austrian priority-road sign, running surfaces that are left (stairs, sand, mud), scenery lab screen, the HUD.

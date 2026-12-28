@@ -17,13 +17,16 @@ public struct OSMBuilding: Sendable, Equatable {
     public var roof: Roof
     /// Churches get a tower with a spire.
     public var hasTower: Bool
+    /// People live here: it can have balconies and dormers (`HouseDetail`).
+    public var isHome = false
 
     /// Palette entries for the walls and the roof when the map says what they look like (`nil`: chosen from the position).
     public var wallPalette: Int?
     public var roofPalette: Int?
 
     public init(ring: [SIMD2<Double>], wallHeight: Double, totalHeight: Double? = nil, roof: Roof, hasTower: Bool = false,
-                wallPalette: Int? = nil, roofPalette: Int? = nil) {
+                wallPalette: Int? = nil, roofPalette: Int? = nil, isHome: Bool = false) {
+        self.isHome = isHome
         self.wallPalette = wallPalette
         self.roofPalette = roofPalette
         self.ring = ring
@@ -66,8 +69,13 @@ extension OverpassParser {
         let total = number(tags["height"]).map { min(max($0, 2.5), 300) }
         return OSMBuilding(ring: ring, wallHeight: wall, totalHeight: total, roof: roof == .flat ? .flat : .gabled,
                             hasTower: (kind == "church" || kind == "cathedral") && area >= 60,
-                            wallPalette: BuildingColours.wall(tags), roofPalette: BuildingColours.roof(tags))
+                            wallPalette: BuildingColours.wall(tags), roofPalette: BuildingColours.roof(tags),
+                            isHome: homes.contains(kind) && area >= 60)
     }
+
+    /// (Most houses are only tagged `building=yes`.)
+    private static let homes: Set<String> = ["yes", "house", "detached", "semidetached_house", "terrace", "residential", "villa", "farm", "apartments", "hotel",
+                                             "dormitory"]
 
     private enum BuildingRoofChoice { case flat, gabled }
 
@@ -115,9 +123,19 @@ public enum BuildingMesh {
     public static func build(_ buildings: [OSMBuilding], heightAt: (_ east: Double, _ north: Double) -> Double?, avoiding route: LocalRoute? = nil,
                              clearance: Double = 4, limit: Int = 1500, chimneys: Bool = true, texturedWalls: Bool = false) -> Result {
         var result = Result()
-        for building in buildings.prefix(limit) {
+        // What stands where, to keep balconies off the neighbour's wall.
+        let boxes = buildings.prefix(limit).map { building in
+            building.ring.reduce((low: SIMD2(Double.infinity, .infinity), high: SIMD2(-Double.infinity, -.infinity))) { (simd_min($0.low, $1), simd_max($0.high, $1)) }
+        }
+        for (own, building) in buildings.prefix(limit).enumerated() {
+            func isOpen(_ p: SIMD2<Double>) -> Bool {
+                !boxes.indices.contains { i in
+                    i != own && p.x >= boxes[i].low.x && p.x <= boxes[i].high.x && p.y >= boxes[i].low.y && p.y <= boxes[i].high.y
+                        && PolygonTriangulator.contains(buildings[i].ring, p)
+                }
+            }
             if let route, touchesRoute(building, route: route, clearance: clearance) { continue }
-            guard let part = parts(building, heightAt: heightAt, chimneys: chimneys, textured: texturedWalls) else { result.skipped += 1; continue }
+            guard let part = parts(building, heightAt: heightAt, chimneys: chimneys, textured: texturedWalls, isOpen: isOpen) else { result.skipped += 1; continue }
             result.mesh.append(part.mesh)
             if !part.walls.isEmpty { result.walls[part.wallIndex, default: MeshData()].append(part.walls) }
         }
@@ -147,7 +165,8 @@ public enum BuildingMesh {
     }
 
     /// The building in its parts; `textured` puts the walls into their own mesh with coordinates for the tiled wall texture.
-    static func parts(_ building: OSMBuilding, heightAt: (Double, Double) -> Double?, chimneys: Bool = true, textured: Bool) -> Parts? {
+    static func parts(_ building: OSMBuilding, heightAt: (Double, Double) -> Double?, chimneys: Bool = true, textured: Bool,
+                      isOpen: @escaping (SIMD2<Double>) -> Bool = { _ in true }) -> Parts? {
         var ring = PolygonTriangulator.simplify(building.ring, maxPoints: 40)
         guard ring.count >= 3 else { return Parts() }
         if PolygonTriangulator.signedArea(ring) < 0 { ring.reverse() }          // counter-clockwise: outside is to the right
@@ -315,6 +334,13 @@ public enum BuildingMesh {
                     windowCount += 1
                 }
             }
+        }
+
+        if building.isHome {
+            let detail = HouseDetail(ring: ring, ground: ground, centre: SIMD2(cx, cy), axis: SIMD2(ux, uy), halfWidth: halfWidth, level: level, wall: wall,
+                                     rise: rise, seed: seed, wallIndex: wallIndex, roofIndex: roofIndex, isOpen: isOpen)
+            mesh.append(detail.balconies())
+            mesh.append(detail.dormers())
         }
 
         if building.hasTower, let spire = tower(ring: ring, centre: SIMD2(cx, cy), axis: SIMD2(ux, uy), level: level, top: level + wall + rise,
