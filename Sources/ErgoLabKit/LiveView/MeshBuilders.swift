@@ -151,9 +151,8 @@ public struct MeshData: Sendable, Equatable {
 
 public enum TerrainMesh {
     /// The mesh of one terrain tile on a grid of `step` pixels, with skirts around it against cracks. Vertex heights come
-    /// from `heightAt(worldPixelX, worldPixelY)`, which may reach one pixel into the neighbouring tile. `drop` lowers the
-    /// whole mesh (coarse levels sit under finer ones). The texture covers the tile, row 0 = north.
-    public static func build(tile: TileID, step: Int, frame: LocalFrame, baseHeight: Double, drop: Float, skirt: Float, flipV: Bool,
+    /// from `heightAt(worldPixelX, worldPixelY)`, which may reach one pixel into the neighbouring tile. The texture covers the tile, row 0 = north.
+    public static func build(tile: TileID, step: Int, frame: LocalFrame, baseHeight: Double, skirt: Float, flipV: Bool,
                              heightAt: (_ worldPixelX: Int, _ worldPixelY: Int) -> Float) -> MeshData {
         let n = HeightTile.size / max(step, 1)
         var mesh = MeshData()
@@ -163,7 +162,7 @@ public enum TerrainMesh {
                 let gx = tile.x * 256 + i * step, gy = tile.y * 256 + j * step
                 let geo = TileMath.coordinate(pixelX: Double(gx), pixelY: Double(gy), zoom: tile.zoom)
                 let local = frame.local(latitude: geo.latitude, longitude: geo.longitude)
-                let y = heightAt(gx, gy) - Float(baseHeight) - drop
+                let y = heightAt(gx, gy) - Float(baseHeight)
                 mesh.positions.append(SIMD3(Float(local.x), y, Float(-local.y)))
                 let u = Float(i * step) / 256, row = Float(j * step) / 256
                 mesh.uvs.append(SIMD2(u, flipV ? 1 - row : row))

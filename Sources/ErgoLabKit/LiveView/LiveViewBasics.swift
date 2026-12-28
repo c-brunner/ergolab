@@ -123,7 +123,7 @@ public struct TerrainSampler: Sendable {
     public var tiles: [TileID: HeightTile] = [:]
     public let frame: LocalFrame
     /// Pixels between two mesh vertices at each zoom level.
-    public var steps: [Int: Int] = [14: 2, 12: 4, 10: 8]
+    public var steps: [Int: Int] = [14: 2, 12: 4, 10: 4]
     /// The grid of zoom 14 where it gets coarser away from the route; `nil` = `steps[14]` everywhere.
     public var detail: TerrainDetail?
 

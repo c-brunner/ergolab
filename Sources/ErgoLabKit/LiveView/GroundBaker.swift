@@ -104,6 +104,8 @@ public struct GroundBakeSettings: Sendable {
     public var noiseStep: Double
     /// 0 = clear, 1 = fully the haze colour (far rings are hazier: atmospheric perspective).
     public var haze: Float
+    /// The haze at a place (metres east, north) where it is not the same all over the tile; replaces `haze`. Asked for on a grid of 16 pixels.
+    public var hazeAt: (@Sendable (SIMD2<Double>) -> Float)?
     /// Height pixels per output pixel (2 gives a texture with half the width).
     public var stride: Int
     /// Mapped land cover, with the local position (metres east, north) of height pixel (0, 0) and the change per pixel to the
@@ -147,7 +149,20 @@ public enum GroundBaker {
         let ambient = SunLight.ambient(elevation: env.sunElevation) * (1 + 0.25 * (1 - env.sky.sunVisibility))
         let ambientTint = SIMD3<Float>(0.84, 0.92, 1.0)
         let hazeColour = SkyBaker.horizonColor(sunElevation: env.sunElevation, sky: env.sky)
-        let hazeAmount = env.sky.haze(base: s.haze)
+        let evenHaze = env.sky.haze(base: s.haze)
+        let hazeCells = 16, hazeStep = max(size / hazeCells, 1)
+        let hazeGrid: [Float] = s.hazeAt.map { hazeAt in
+            (0...hazeCells).flatMap { row in (0...hazeCells).map { column in
+                env.sky.haze(base: hazeAt(s.pixelOrigin + s.pixelEast * Double(column * hazeStep) + s.pixelSouth * Double(row * hazeStep)))
+            } }
+        } ?? []
+        func hazeAmount(_ i: Int, _ j: Int) -> Float {
+            guard !hazeGrid.isEmpty else { return evenHaze }
+            let x = min(i / hazeStep, hazeCells - 1), y = min(j / hazeStep, hazeCells - 1)
+            let tx = Float(i - x * hazeStep) / Float(hazeStep), ty = Float(j - y * hazeStep) / Float(hazeStep)
+            let a = y * (hazeCells + 1) + x, b = a + hazeCells + 1
+            return (hazeGrid[a] * (1 - tx) + hazeGrid[a + 1] * tx) * (1 - ty) + (hazeGrid[b] * (1 - tx) + hazeGrid[b + 1] * tx) * ty
+        }
         let dEast = sin(az), dSouth = -cos(az)         // the way to the sun in pixel steps (x east, y south)
 
         func h(_ i: Int, _ j: Int) -> Float { heights[min(max(j, 0), size - 1) * size + min(max(i, 0), size - 1)] }
@@ -158,8 +173,11 @@ public enum GroundBaker {
                 let i = ox * s.stride
                 let here = h(i, j)
                 let step = s.stride
-                let gradientEast = (h(i + step, j) - h(i - step, j)) / (2 * Float(step) * mpp)
-                let gradientSouth = (h(i, j + step) - h(i, j - step)) / (2 * Float(step) * mpp)
+                // At the border of the tile the neighbour is missing on one side: the slope over the pixels that are there (dividing by the
+                // full span halved it, and every tile had an edge in another brightness).
+                let i0 = max(i - step, 0), i1 = min(i + step, size - 1), j0 = max(j - step, 0), j1 = min(j + step, size - 1)
+                let gradientEast = (h(i1, j) - h(i0, j)) / (Float(max(i1 - i0, 1)) * mpp)
+                let gradientSouth = (h(i, j1) - h(i, j0)) / (Float(max(j1 - j0, 1)) * mpp)
                 let slope = atan(hypot(gradientEast, gradientSouth)) * 180 / .pi
                 let normal = simd_normalize(SIMD3<Float>(-gradientEast, gradientSouth, 1))       // east, north, up
 
@@ -193,7 +211,7 @@ public enum GroundBaker {
                 var light = ambientTint * ambient + sunColour * (direct * 0.85)
                 light = simd_min(light, SIMD3<Float>(repeating: 1.25))
                 var colour = ground.albedo * light
-                colour = mix(colour, hazeColour, hazeAmount)
+                colour = mix(colour, hazeColour, hazeAmount(i, j))
                 let base = (oy * out + ox) * 4
                 let rgba = bytes(colour)
                 pixels[base] = rgba[0]; pixels[base + 1] = rgba[1]; pixels[base + 2] = rgba[2]

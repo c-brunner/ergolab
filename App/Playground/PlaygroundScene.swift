@@ -3,6 +3,7 @@
 
 import Foundation
 import RealityKit
+import Metal
 import simd
 import UIKit
 import ErgoLabKit
@@ -17,21 +18,22 @@ final class PlaygroundScene {
         /// Terrain tiles around the rider's tile (a 3 x 3 block).
         let radius: Int
         let textureStride: Int
-        /// Coarse levels sit under finer ones.
-        let drop: Float
+        /// Deep enough to close the step to the next level (up to 65 m between zoom 14 and 12 and 150 m between 12 and 10 were measured).
         let skirt: Float
         let haze: Float
     }
 
     private static let rings: [Int: Ring] = [
-        14: Ring(zoom: 14, radius: 1, textureStride: 1, drop: 0, skirt: 25, haze: 0.0),
-        12: Ring(zoom: 12, radius: 1, textureStride: 2, drop: 12, skirt: 60, haze: 0.3),
-        10: Ring(zoom: 10, radius: 1, textureStride: 2, drop: 40, skirt: 200, haze: 0.62)
+        14: Ring(zoom: 14, radius: 1, textureStride: 1, skirt: 100, haze: 0.0),
+        12: Ring(zoom: 12, radius: 1, textureStride: 1, skirt: 250, haze: 0.3),
+        10: Ring(zoom: 10, radius: 1, textureStride: 2, skirt: 250, haze: 0.62)
     ]
     private static let maxNearTiles = 14
     private static let chunkLength = 250.0
     private static let lookBehind = 300.0
     private static let lookAhead = 1500.0
+
+    private enum TerrainTileMesh: Sendable { case fine(MeshData), coarse(CoarseMesh) }
 
     private enum TileStatus { case loading, loaded, failed(Date) }
 
@@ -94,6 +96,11 @@ final class PlaygroundScene {
     private var meshing: Set<TileID> = []
     private var terrainEntities: [TileID: ModelEntity] = [:]
     private var terrainTriangles: [TileID: Int] = [:]
+    /// The surfaces of the drawn coarse tiles and the finer tiles they were cut for (`CoarseTerrain`).
+    private var coarseTiles: [TileID: (mesh: CoarseMesh, cover: CoarseTerrain.Cover)] = [:]
+    private var coarseMaterials: [TileID: UnlitMaterial] = [:]
+    /// Fine tiles whose land cover has changed: they stay drawn until the new one is ready (the coarse ground could cover the road).
+    private var staleTerrain: Set<TileID> = []
     private var chunks: [Int: [ModelEntity]] = [:]
     private var chunkTriangles: [Int: Int] = [:]
     /// The two plant meshes of a route chunk; one of them is shown (`SceneryDetail`). The second one is uploaded a moment after the first.
@@ -498,6 +505,9 @@ final class PlaygroundScene {
         hazeTargets = [:]
         terrainEntities = [:]
         terrainTriangles = [:]
+        coarseTiles = [:]
+        coarseMaterials = [:]
+        staleTerrain = []
         chunks = [:]
         chunkTriangles = [:]
         chunkBuilding = []
@@ -1085,11 +1095,9 @@ final class PlaygroundScene {
         }
 
         // Forget what is no longer needed.
-        for (id, entity) in terrainEntities where !wantedMeshed.contains(id) {
-            entity.removeFromParent()
-            terrainEntities[id] = nil
-            terrainTriangles[id] = nil
-        }
+        let left = terrainEntities.keys.filter { !wantedMeshed.contains($0) }
+        for id in left { removeTerrain(id) }
+        if !left.isEmpty { cutCoarseTiles() }
         for id in Array(tileStatus.keys) where !fetch.contains(id) {
             tileStatus[id] = nil
             sampler?.tiles[id] = nil
@@ -1099,7 +1107,9 @@ final class PlaygroundScene {
         // (Not before the land cover of the rider's own window is in, so that nothing has to be rebuilt right after.)
         let blocked = osmBlocksMeshing
         if !blocked {
-            for id in (near + mid + far) where terrainEntities[id] == nil && !meshing.contains(id) && meshing.count < 2 {
+            let wanted = near + mid + far
+            for id in wanted.filter({ terrainEntities[$0] == nil }) + wanted.filter({ terrainEntities[$0] != nil && staleTerrain.contains($0) })
+            where !meshing.contains(id) && meshing.count < 2 {
                 if isReadyToMesh(id) { startMeshing(id) }
             }
             updateChunks()
@@ -1557,19 +1567,16 @@ final class PlaygroundScene {
         }
     }
 
-    /// Removes the finest terrain tiles and the road chunks inside a window, so that they are built again with the new land cover.
+    /// Marks the finest terrain tiles inside a window as out of date and removes the road chunks there, so that they are built again with
+    /// the new land cover.
     private func invalidate(window k: Int) {
         guard let route, let frame else { return }
         let b = OSMWindows.bounds(route: route, index: k)
         func inside(_ east: Double, _ north: Double) -> Bool { east >= b.minEast && east <= b.maxEast && north >= b.minNorth && north <= b.maxNorth }
-        for (id, entity) in Array(terrainEntities) where id.zoom == 14 {
+        for id in Set(terrainEntities.keys).union(meshing) where id.zoom == 14 {
             let g = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
             let c = frame.local(latitude: g.latitude, longitude: g.longitude)
-            if inside(c.x, c.y) {
-                entity.removeFromParent()
-                terrainEntities[id] = nil
-                terrainTriangles[id] = nil
-            }
+            if inside(c.x, c.y) { staleTerrain.insert(id) }
         }
         for (index, entities) in Array(chunks) {
             let p = route.point(at: (Double(index) + 0.5) * Self.chunkLength)
@@ -1619,6 +1626,7 @@ final class PlaygroundScene {
     private func startMeshing(_ id: TileID) {
         guard let sampler, let frame, let environment, let ring = Self.rings[id.zoom], let tile = sampler.tiles[id] else { return }
         meshing.insert(id)
+        staleTerrain.remove(id)
         let snapshot = sampler
         let flip = model.settings.flipV
         let step = sampler.steps[id.zoom] ?? 2
@@ -1632,8 +1640,7 @@ final class PlaygroundScene {
         let pixelEast = (local(id.x * 256 + 256, id.y * 256) - pixelOrigin) / 256
         let pixelSouth = (local(id.x * 256, id.y * 256 + 256) - pixelOrigin) / 256
         let land = landCover
-        // The finest terrain is lowered a little along the route so that its triangles do not cover the road; the coarse levels take the
-        // lowest height around each vertex near the route, so that they do not rise above the fine terrain (pale facets over the hills).
+        // The finest terrain is lowered a little along the route so that its triangles do not cover the road.
         let routeForHeights = route
         let zoom = id.zoom
         Task.detached(priority: .userInitiated) {
@@ -1644,50 +1651,103 @@ final class PlaygroundScene {
             }
             func drawn(_ gx: Int, _ gy: Int) -> Float {
                 let height = raw(gx, gy)
-                guard let routeForHeights else { return height }
+                guard zoom == 14, let routeForHeights else { return height }
                 let position = pixelOrigin + pixelEast * Double(gx - id.x * 256) + pixelSouth * Double(gy - id.y * 256)
-                if zoom == 14 {
-                    return height - Float(SceneryRules.roadTrench(distance: routeForHeights.distanceToRoute(east: position.x, north: position.y)))
-                }
-                let weight = CoarseTerrain.weight(zoom: zoom, distanceToRoute: routeForHeights.farDistance(east: position.x, north: position.y))
-                guard weight > 0 else { return height }
-                let lowest = CoarseTerrain.lowest(gx: gx, gy: gy, radius: step, stride: max(1, step / 4), sample: raw)
-                return height - (height - min(lowest, height)) * Float(weight)
+                return height - Float(SceneryRules.roadTrench(distance: routeForHeights.distanceToRoute(east: position.x, north: position.y)))
             }
-            let mesh: MeshData
-            if zoom == 14, let detail = snapshot.detail {
-                mesh = TerrainMesh.build(tile: id, detail: detail, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn)
+            let mesh: TerrainTileMesh
+            if zoom < 14 {
+                mesh = .coarse(CoarseMesh(tile: id, step: step, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn))
+            } else if let detail = snapshot.detail {
+                mesh = .fine(TerrainMesh.build(tile: id, detail: detail, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn))
             } else {
-                mesh = TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, drop: ring.drop, skirt: ring.skirt, flipV: flip, heightAt: drawn)
+                mesh = .fine(TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, skirt: ring.skirt, flipV: flip, heightAt: drawn))
             }
             let centre = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
             let merc = TileMath.mercatorMetersPerPixel(zoom: id.zoom)
-            let bake = GroundBakeSettings(environment: environment, metersPerPixel: TileMath.metersPerPixel(latitude: centre.latitude, zoom: id.zoom),
+            var bake = GroundBakeSettings(environment: environment, metersPerPixel: TileMath.metersPerPixel(latitude: centre.latitude, zoom: id.zoom),
                                           noiseOriginX: Double(id.x * 256) * merc, noiseOriginY: Double(id.y * 256) * merc, noiseStep: merc,
                                           haze: ring.haze, stride: ring.textureStride, landCover: land, pixelOrigin: pixelOrigin,
                                           pixelEast: pixelEast, pixelSouth: pixelSouth)
+            if zoom == 12, let routeForHeights {
+                bake.hazeAt = { CoarseTerrain.middleHaze(full: ring.haze, distanceToRoute: routeForHeights.farDistance(east: $0.x, north: $0.y)) }
+            }
             let pixels = GroundBaker.bake(heights: tile.heights, size: 256, settings: bake)
             await self.finishMeshing(id, mesh, pixels, size: 256 / ring.textureStride, started)
         }
     }
 
-    private func finishMeshing(_ id: TileID, _ mesh: MeshData, _ pixels: [UInt8], size: Int, _ started: Int) {
+    /// Without this the last pixels of a tile mix with those of its opposite side (a bright or dark line along the border).
+    private static let edgeSampler: MaterialParameters.Texture.Sampler = {
+        let descriptor = MTLSamplerDescriptor()
+        descriptor.minFilter = .linear
+        descriptor.magFilter = .linear
+        descriptor.mipFilter = .linear
+        descriptor.maxAnisotropy = 8
+        descriptor.sAddressMode = .clampToEdge
+        descriptor.tAddressMode = .clampToEdge
+        return MaterialParameters.Texture.Sampler(descriptor)
+    }()
+
+    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], size: Int, _ started: Int) {
         enqueue("terrain \(id.path)") { [self] in
             meshing.remove(id)
-            guard started == generation, wantedMeshed.contains(id), terrainEntities[id] == nil else { return }
+            guard started == generation, wantedMeshed.contains(id) else { return }
             do {
-                let resource = try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")])
+                let mesh: MeshData
+                switch built {
+                case .fine(let fine):
+                    mesh = fine
+                case .coarse(let coarse):
+                    let cover = CoarseTerrain.Cover(of: id) { terrainEntities[$0] != nil }
+                    mesh = cut(coarse, id, cover)
+                    coarseTiles[id] = (coarse, cover)
+                }
                 let texture = try makeTexture(rgba: pixels, width: size, height: size, mipmaps: true)
                 var material = UnlitMaterial()
-                material.color = .init(tint: .white, texture: .init(texture))
-                let entity = ModelEntity(mesh: resource, materials: [material])
+                material.color = .init(tint: .white, texture: .init(texture, sampler: Self.edgeSampler))
+                let entity = ModelEntity()
+                if !mesh.isEmpty { entity.model = ModelComponent(mesh: try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")]), materials: []) }
+                entity.model?.materials = [material]
+                coarseMaterials[id] = id.zoom < 14 ? material : nil
+                terrainEntities[id]?.removeFromParent()                 // the tile with the old land cover
                 terrainRoot.addChild(entity)
                 terrainEntities[id] = entity
                 terrainTriangles[id] = mesh.triangleCount
+                cutCoarseTiles()
             } catch {
                 model.errorText = "Terrain tile \(id.path): \(error.localizedDescription)"
             }
         }
+    }
+
+    private func cut(_ coarse: CoarseMesh, _ id: TileID, _ cover: CoarseTerrain.Cover) -> MeshData {
+        coarse.cut(cover: cover) { [sampler] in sampler?.pixelHeight(zoom: id.zoom + 2, gx: $0, gy: $1) }
+    }
+
+    /// Cuts the coarse tiles whose finer tiles have changed, in the same frame in which those came or went.
+    private func cutCoarseTiles() {
+        for (id, tile) in Array(coarseTiles) {
+            let cover = CoarseTerrain.Cover(of: id) { terrainEntities[$0] != nil }
+            guard cover != tile.cover, let entity = terrainEntities[id] else { continue }
+            let mesh = cut(tile.mesh, id, cover)
+            if mesh.isEmpty {
+                entity.model = nil
+            } else if let material = coarseMaterials[id], let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")]) {
+                entity.model = ModelComponent(mesh: resource, materials: [material])
+            } else { continue }
+            coarseTiles[id] = (tile.mesh, cover)
+            terrainTriangles[id] = mesh.triangleCount
+        }
+    }
+
+    private func removeTerrain(_ id: TileID) {
+        terrainEntities[id]?.removeFromParent()
+        terrainEntities[id] = nil
+        terrainTriangles[id] = nil
+        coarseTiles[id] = nil
+        coarseMaterials[id] = nil
+        staleTerrain.remove(id)
     }
 
     // MARK: Work queue

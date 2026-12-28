@@ -310,7 +310,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         let tile = TileID(zoom: 14, x: 8000, y: 5400)
         let geo = TileMath.coordinate(pixelX: Double(tile.x * 256), pixelY: Double(tile.y * 256), zoom: 14)
         let frame = LocalFrame(origin: GeoPoint(latitude: geo.latitude, longitude: geo.longitude))
-        let mesh = TerrainMesh.build(tile: tile, step: 64, frame: frame, baseHeight: 1000, drop: 0, skirt: 20, flipV: true) { _, _ in 1100 }
+        let mesh = TerrainMesh.build(tile: tile, step: 64, frame: frame, baseHeight: 1000, skirt: 20, flipV: true) { _, _ in 1100 }
         // 5 x 5 grid vertices plus 16 skirt vertices; 32 surface triangles plus 16 skirt quads in both directions.
         #expect(mesh.positions.count == 25 + 16)
         #expect(mesh.indices.count == 4 * 4 * 6 + 16 * 12)
@@ -321,15 +321,6 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         #expect(mesh.positions[0].z < mesh.positions[20].z)     // south has larger z
         // The north-west corner has the texture's top-left corner (v = 1 when flipped).
         #expect(mesh.uvs[0] == SIMD2<Float>(0, 1))
-    }
-
-    @Test func coarseMeshCanBeLowered() {
-        let tile = TileID(zoom: 12, x: 2000, y: 1350)
-        let geo = TileMath.coordinate(pixelX: Double(tile.x * 256), pixelY: Double(tile.y * 256), zoom: 12)
-        let frame = LocalFrame(origin: GeoPoint(latitude: geo.latitude, longitude: geo.longitude))
-        let mesh = TerrainMesh.build(tile: tile, step: 128, frame: frame, baseHeight: 0, drop: 12, skirt: 0, flipV: false) { _, _ in 500 }
-        #expect(abs(mesh.positions[0].y - 488) < 0.001)
-        #expect(mesh.uvs[0] == SIMD2<Float>(0, 0))
     }
 
     private func straightRoad(length: Int = 10) -> [RoadStation] {
@@ -2741,7 +2732,7 @@ struct LiveBuildingColourTests {
             if edges[SIMD2(edge.y, edge.x)] == nil && !onOutline(edge.x, edge.y) { open += 1 }
         }
         #expect(open == 0)
-        let full = TerrainMesh.build(tile: tile, step: 256, frame: frame, baseHeight: 0, drop: 0, skirt: 0, flipV: true, heightAt: rough)
+        let full = TerrainMesh.build(tile: tile, step: 256, frame: frame, baseHeight: 0, skirt: 0, flipV: true, heightAt: rough)
         let xs = full.positions.map(\.x), zs = full.positions.map(\.z)
         let expected = ((xs.max() ?? 0) - (xs.min() ?? 0)) * ((zs.max() ?? 0) - (zs.min() ?? 0))
         #expect(abs(area / expected - 1) < 0.001)
@@ -2782,7 +2773,7 @@ struct LiveBuildingColourTests {
     }
 
     @Test func theTrianglesAreAFractionOfTheFullGrid() {
-        let full = TerrainMesh.build(tile: tile, step: 1, frame: frame, baseHeight: 0, drop: 0, skirt: 25, flipV: true, heightAt: rough).triangleCount
+        let full = TerrainMesh.build(tile: tile, step: 1, frame: frame, baseHeight: 0, skirt: 25, flipV: true, heightAt: rough).triangleCount
         func count(_ route: LocalRoute) -> Int {
             TerrainMesh.build(tile: tile, detail: TerrainDetail(route: route, frame: frame, nearStep: 1), frame: frame, skirt: 25, flipV: true,
                               heightAt: rough).triangleCount
@@ -2796,41 +2787,117 @@ struct LiveBuildingColourTests {
 }
 
 @Suite struct CoarseTerrainTests {
-    @Test func theLowestHeightAroundAVertexIsTaken() {
-        // A ramp that rises one metre per pixel to the east: the lowest height in a square of 4 pixels around x = 10 is the one at x = 6.
-        #expect(CoarseTerrain.lowest(gx: 10, gy: 10, radius: 4, stride: 1) { x, _ in Float(x) } == 6)
-        // Every second pixel is looked at: the corner pixels still count.
-        #expect(CoarseTerrain.lowest(gx: 10, gy: 10, radius: 8, stride: 2) { x, y in Float(x + y) } == 4)
-        // A valley floor between two vertices on the slopes: the vertex above the slope sinks to the floor.
-        let valley: (Int, Int) -> Float = { x, _ in abs(x - 12) <= 1 ? 700 : 1500 }
-        #expect(CoarseTerrain.lowest(gx: 8, gy: 0, radius: 8, stride: 1, sample: valley) == 700)
-        #expect(CoarseTerrain.lowest(gx: 100, gy: 0, radius: 8, stride: 1, sample: valley) == 1500)
+    private let tile = TileID(zoom: 12, x: 2000, y: 1350)
+    private var frame: LocalFrame {
+        let geo = TileMath.coordinate(pixelX: Double(tile.x * 256), pixelY: Double(tile.y * 256), zoom: 12)
+        return LocalFrame(origin: GeoPoint(latitude: geo.latitude, longitude: geo.longitude))
+    }
+    private func hills(_ gx: Int, _ gy: Int) -> Float { 1500 + 300 * sin(Float(gx) * 0.07) * cos(Float(gy) * 0.05) }
+
+    /// The surface triangles over each of the 4 x 4 blocks (skirts are upright and have no area seen from above).
+    private func trianglesPerBlock(_ mesh: MeshData) -> [Int] {
+        var count = [Int](repeating: 0, count: 16)
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let c = (0..<3).map { mesh.uvs[Int(mesh.indices[t + $0])] }
+            let area = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[2].x - c[0].x) * (c[1].y - c[0].y)
+            guard abs(area) > 1e-9 else { continue }
+            let middle = (c[0] + c[1] + c[2]) / 3
+            count[Int(middle.y * 4) * 4 + Int(middle.x * 4)] += 1
+        }
+        return count
     }
 
-    @Test func theCoarseLevelsFollowTheFineOnesOnlyNearTheRoute() {
-        #expect(CoarseTerrain.weight(zoom: 14, distanceToRoute: 0) == 0)
-        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 0) == 1)
-        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 3500) == 1)
-        #expect(CoarseTerrain.weight(zoom: 12, distanceToRoute: 5500) == 0)
-        let between = CoarseTerrain.weight(zoom: 12, distanceToRoute: 4500)
-        #expect(between > 0.4 && between < 0.6)
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 12_000) == 1)
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 18_000) == 0)
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 20_000) == 0)
-        // Weaker the farther away.
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: 13_000) > CoarseTerrain.weight(zoom: 10, distanceToRoute: 16_000))
+    /// The cover of the coarse tile when finer tiles are drawn at these blocks (counted from its north-west corner).
+    private func cover(_ blocks: [(Int, Int)]) -> CoarseTerrain.Cover {
+        let fine = Set(blocks.map { TileID(zoom: 14, x: tile.x * 4 + $0.0, y: tile.y * 4 + $0.1) })
+        return CoarseTerrain.Cover(of: tile) { fine.contains($0) }
+    }
+    /// The area of each block that is drawn, seen from above (1 = once and completely; skirts are upright and count nothing).
+    private func drawnArea(_ mesh: MeshData) -> [Float] {
+        var area = [Float](repeating: 0, count: 16)
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let c = (0..<3).map { mesh.uvs[Int(mesh.indices[t + $0])] }
+            let size = abs((c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[2].x - c[0].x) * (c[1].y - c[0].y)) / 2
+            guard size > 1e-9 else { continue }
+            let middle = (c[0] + c[1] + c[2]) / 3
+            area[Int(middle.y * 4) * 4 + Int(middle.x * 4)] += size * 16
+        }
+        return area
     }
 
-    @Test func theFarDistanceReachesKilometresSoThatDistantPeaksKeepTheirHeight() {
+    @Test func everyBlockIsDrawnByOneLevelOnly() {
+        // Not a rectangle (the road ahead adds single tiles), and one fine tile in the coarse tile to the east.
+        let hidden = [(1, 1), (2, 1), (2, 2), (3, 0)]
+        let some = cover(hidden + [(4, 0)])
+        #expect(some.isDrawn(4, 0) && !some.isDrawn(4, 1) && !some.isDrawn(-1, 0))
+        #expect(some != cover(hidden))
+        #expect(CoarseTerrain.parent(of: TileID(zoom: 14, x: tile.x * 4 + 3, y: tile.y * 4)) == tile)
+        let coarse = CoarseMesh(tile: tile, step: 4, frame: frame, skirt: 100, flipV: false, heightAt: hills)
+        let area = drawnArea(coarse.cut(cover: some) { _, _ in 0 })
+        for block in 0..<16 {
+            let isHidden = hidden.contains { $0.1 * 4 + $0.0 == block }
+            #expect(abs(area[block] - (isHidden ? 0 : 1)) < 0.001, "block \(block)")
+        }
+        #expect(drawnArea(coarse.cut(cover: cover([])) { _, _ in 0 }).allSatisfy { abs($0 - 1) < 0.001 })
+        #expect(coarse.cut(cover: CoarseTerrain.Cover(of: tile) { _ in true }) { _, _ in 0 }.isEmpty)
+    }
+
+    @Test func theEdgeOfAHoleHasTheHeightsOfTheFineTerrain() {
+        func fine(_ gx: Int, _ gy: Int) -> Float { 2000 + 80 * sin(Float(gx) * 0.11) + 60 * cos(Float(gy) * 0.13) }
+        let coarse = CoarseMesh(tile: tile, step: 4, frame: frame, skirt: 0, flipV: false, heightAt: hills)
+        // A hole in the middle, and a fine tile beyond the west edge.
+        let mesh = coarse.cut(cover: cover([(1, 1), (-1, 3)])) { fine($0, $1) }
+        var used = Set<Int>(), sewn = 0
+        for index in mesh.indices { used.insert(Int(index)) }
+        for index in used {
+            // Texture coordinates give the place in height pixels of the tile.
+            let x = mesh.uvs[index].x * 256, y = mesh.uvs[index].y * 256
+            let onHole = (x == 64 || x == 128) && y >= 64 && y <= 128 || (y == 64 || y == 128) && x >= 64 && x <= 128
+            let onWest = x == 0 && y >= 192
+            guard x == x.rounded(), y == y.rounded() else { continue }
+            let gx = tile.x * 256 + Int(x), gy = tile.y * 256 + Int(y)
+            if onHole || onWest {
+                sewn += 1
+                #expect(mesh.positions[index].y == fine(gx * 4, gy * 4))
+            } else if Int(x) % 4 == 0, Int(y) % 4 == 0 {
+                #expect(mesh.positions[index].y == hills(gx, gy))           // not lowered
+            }
+        }
+        #expect(sewn == 4 * 64 + 65)                                        // one vertex per height pixel
+        for t in 0..<mesh.triangleCount { #expect(faceNormal(mesh, t).y > 0) }
+    }
+
+    @Test func anEvenSlopeHasTheSameColourUpToTheEdgeOfTheTile() {
+        // A slope down to the east: the shading of the first and last pixel columns is that of the middle.
+        let env = LiveEnvironment(setting: .summer, time: .noon, customHour: 12, latitude: 47)
+        let heights = (0..<65_536).map { 1500 - Float($0 % 256) * 5 }
+        var settings = GroundBakeSettings(environment: env, metersPerPixel: 10, noiseOriginX: 0, noiseOriginY: 0, noiseStep: 0, haze: 0)
+        func shade(_ pixels: [UInt8], _ x: Int) -> Int { Int(pixels[(100 * 256 + x) * 4 + 1]) }
+        let slope = GroundBaker.bake(heights: heights, size: 256, settings: settings)
+        #expect(abs(shade(slope, 0) - shade(slope, 1)) <= 3)
+        #expect(abs(shade(slope, 255) - shade(slope, 254)) <= 3)
+        // Haze that depends on the place: full in the west, none in the east.
+        settings.hazeAt = { $0.x < 128 ? 1 : 0 }
+        let hazy = GroundBaker.bake(heights: heights, size: 256, settings: settings)
+        #expect(shade(hazy, 250) == shade(slope, 250))
+        #expect(shade(hazy, 5) != shade(slope, 5))
+    }
+
+    @Test func theMiddleRingHasLittleHazeBesideTheRoute() {
+        #expect(CoarseTerrain.middleHaze(full: 0.3, distanceToRoute: 0) < 0.05)
+        #expect(CoarseTerrain.middleHaze(full: 0.3, distanceToRoute: 9000) == 0.3)
+        #expect(CoarseTerrain.middleHaze(full: 0.3, distanceToRoute: 4000) < CoarseTerrain.middleHaze(full: 0.3, distanceToRoute: 5500))
+    }
+
+    @Test func theFarDistanceReachesKilometres() {
         let frame = LocalFrame(origin: GeoPoint(latitude: 47, longitude: 12))
         let ends = [0.0, 5000].map { frame.geo(east: $0, north: 0) }
         let route = LocalRoute(points: ends.map { GeoPoint(latitude: $0.latitude, longitude: $0.longitude) }, frame: frame)
         for north in [500.0, 3000, 8000, 20_000] { #expect(abs(route.farDistance(east: 2530, north: north) - north) < 5) }
         #expect(abs(route.farDistance(east: 9000, north: 0) - 4000) < 10)           // beyond the end of the route
         #expect(route.farDistance(east: 1050, north: 0) <= 55)                      // at most half the spacing too long
-        // The exact distance stops at its limit: with it every peak counted as near and was lowered.
+        // The exact distance stops at its limit.
         #expect(route.distanceToRoute(east: 2530, north: 20_000) == 24)
-        #expect(CoarseTerrain.weight(zoom: 10, distanceToRoute: route.farDistance(east: 2530, north: 20_000)) == 0)
     }
 }
 
