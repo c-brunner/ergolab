@@ -174,6 +174,8 @@ A chunk is built for the part of the route from 300 m behind to 1,500 m ahead of
 | Kilometre signs | Yellow board 2.4 x 1.5 m on two posts, 4 m beyond the right edge, 0.7 m seven-segment digits and "km" | No distance-to-go, no miles; the last three digits of a bigger number |
 | Finish gate (`FinishGate`) | Chequered line over the last 2 m of the route and a red banner on two posts (bottom edge 5.2 m over the road, at least 12.8 x 2.6 m, chequered strips, FINISH in 1.6 m letters from a 5 x 5 font of its own) facing the oncoming rider; built into the chunk that holds the end of the route | Left out in a tunnel or where heights beside the road are missing; no flags, no overlay, no start gate **(device)** |
 
+**Two plant meshes per chunk** (`SceneryDetail`, 28 Dec): `objects` in full and `distant` with the same things in simpler form (conifer 4 tiers of 6 faces, broadleaf crown blobs of 8 faces and no branches, one cone per grass clump or flower patch; about 60 % fewer triangles in summer, 40 % in winter). The full mesh is shown while the chunk's road is within 200 m of the rider over the ground (230 m to switch back; hairpins count), checked every 0.5 s. Both meshes stay in memory; the second is uploaded as its own job. Bare winter trees, posts, signs and rocks are the same in both. Not `LevelOfDetailComponent`: it measures the camera distance to an entity, which is too coarse for a chunk 250 m long and over 500 m wide. **(device)**
+
 Determinism: positions, kinds, colours, storeys, shutters, chimneys all come from hashes of the place.
 
 ## 9. Materials, lighting, fog
@@ -268,7 +270,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 
 **Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
 **Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
-**Look:** unlit only (no real light, no shadows from objects, no normal maps, no reflections); no balconies, dormers, roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades and windmill sails move (lift cabins and chairs stand still); no level of detail for far scenery; no frame cap.
+**Look:** unlit only (no real light, no shadows from objects, no normal maps, no reflections); no balconies, dormers, roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades and windmill sails move (lift cabins and chairs stand still); no level of detail for houses and map objects; no frame cap.
 **Weather:** mono thunder, no rain splashes, no snow settling, no wind, no stars or moon.
 **Platform:** RealityKit's texture origin and the cloud alpha channel are unverified (device); settings are not stored between launches.
 **Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
@@ -278,4 +280,4 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
-4. Then, in the order of the plan: frame cap, level of detail for far scenery, moving lift cabins, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces (boardwalk, stairs, sand), scenery lab screen, sound by surface, the HUD.
+4. Then, in the order of the plan: frame cap, instancing, moving lift cabins, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces (boardwalk, stairs, sand), scenery lab screen, sound by surface, the HUD.

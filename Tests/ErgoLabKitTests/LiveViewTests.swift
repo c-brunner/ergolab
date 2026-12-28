@@ -2603,6 +2603,70 @@ struct LiveBuildingColourTests {
     }
 }
 
+@Suite struct SceneryDistanceTests {
+    private func route(_ points: [SIMD2<Double>]) -> LocalRoute {
+        let frame = LocalFrame(origin: GeoPoint(latitude: 47, longitude: 12))
+        return LocalRoute(points: points.map { let g = frame.geo(east: $0.x, north: $0.y); return GeoPoint(latitude: g.latitude, longitude: g.longitude) }, frame: frame)
+    }
+
+    @Test func aChunkIsNearByTheDistanceOverTheGroundNotAlongTheRoute() {
+        let straight = route([SIMD2(0, 0), SIMD2(3000, 0)])
+        #expect(SceneryDetail.isNear(route: straight, from: 250, to: 500, rider: SIMD2(100, 0), wasNear: false))
+        #expect(!SceneryDetail.isNear(route: straight, from: 250, to: 500, rider: SIMD2(0, 0), wasNear: false))
+        // It stays near a little longer than it takes to become near.
+        #expect(SceneryDetail.isNear(route: straight, from: 250, to: 500, rider: SIMD2(715, 0), wasNear: true))
+        #expect(!SceneryDetail.isNear(route: straight, from: 250, to: 500, rider: SIMD2(715, 0), wasNear: false))
+        #expect(!SceneryDetail.isNear(route: straight, from: 250, to: 500, rider: SIMD2(740, 0), wasNear: true))
+        // A hairpin: the road comes back 40 m beside the rider 1,900 m later.
+        let hairpin = route([SIMD2(0, 0), SIMD2(1000, 0), SIMD2(1000, 40), SIMD2(0, 40)])
+        #expect(SceneryDetail.isNear(route: hairpin, from: 1750, to: 2000, rider: SIMD2(100, 0), wasNear: false))
+    }
+
+    @Test(arguments: [(LiveSeason.summer, 800.0), (.summer, 1700.0), (.winter, 1200.0)])
+    func theDistantMeshShowsTheSameSceneWithFarFewerTriangles(season: LiveSeason, altitude: Double) throws {
+        let straight = route([SIMD2(0, 0), SIMD2(3000, 0)])
+        let params = SceneryParams(season: season, latitude: 47, baseHeight: altitude, surface: .asphalt)
+        let chunk = try #require(SceneryChunk.build(route: straight, from: 1000, to: 1250, params: params) { _, _ in altitude })
+        let near = chunk.objects, far = chunk.distant
+        print("chunk triangles, \(season) \(altitude) m: near \(near.triangleCount), distant \(far.triangleCount)")
+        // In winter the bare trees keep their branches in both meshes (they are few triangles anyway).
+        #expect(Double(far.triangleCount) < Double(near.triangleCount) * (season == .winter ? 0.65 : 0.45))
+        #expect(far.positions.count == far.normals.count && far.positions.count == far.uvs.count)
+        #expect(far.indices.allSatisfy { Int($0) < far.positions.count })
+        // The same extent: nothing is missing at the edges and the trees are as high.
+        func extent(_ m: MeshData) -> (SIMD3<Float>, SIMD3<Float>) {
+            m.positions.reduce((SIMD3(repeating: .infinity), SIMD3(repeating: -.infinity))) { (simd_min($0.0, $1), simd_max($0.1, $1)) }
+        }
+        let a = extent(near), b = extent(far)
+        #expect(simd_length(a.0 - b.0) < 3 && simd_length(a.1 - b.1) < 3)
+        // Posts and signs are the same in both.
+        for index in [ObjectPalette.Index.postWhite, ObjectPalette.Index.postRed] {
+            let uv = ObjectPalette.uv(index)
+            let count = near.uvs.filter { $0 == uv }.count
+            #expect(count > 0 && count == far.uvs.filter { $0 == uv }.count)
+        }
+    }
+
+    @Test func reducedTreesKeepTheOutlineOfTheFullOnes() {
+        func size(_ m: MeshData) -> (width: Float, top: Float) {
+            ((m.positions.map { abs($0.x) }.max() ?? 0), m.positions.map(\.y).max() ?? 0)
+        }
+        for seed in UInt64(1)...12 {
+            var full = MeshData(), reduced = MeshData()
+            PlantMesh.broadleaf(into: &full, base: .zero, height: 10, season: .summer, birch: false, seed: seed, full: true)
+            PlantMesh.reducedBroadleaf(into: &reduced, base: .zero, height: 10, season: .summer, birch: false, seed: seed)
+            #expect(reduced.triangleCount * 3 < full.triangleCount)
+            #expect(abs(size(full).width - size(reduced).width) < 0.9 && abs(size(full).top - size(reduced).top) < 0.9)
+            var fullCone = MeshData(), reducedCone = MeshData()
+            let turn = Float(seed) * 0.5
+            PlantMesh.conifer(into: &fullCone, base: .zero, height: 15, radius: 3, full: true, lower: ObjectPalette.Index.coniferDark, upper: ObjectPalette.Index.coniferLight, rotation: turn)
+            PlantMesh.reducedConifer(into: &reducedCone, base: .zero, height: 15, radius: 3, lower: ObjectPalette.Index.coniferDark, upper: ObjectPalette.Index.coniferLight, rotation: turn)
+            #expect(reducedCone.triangleCount * 2 < fullCone.triangleCount)
+            #expect(abs(size(fullCone).top - size(reducedCone).top) < 0.1)
+        }
+    }
+}
+
 @Suite struct TerrainDetailTests {
     private let tile = TileMath.tile(latitude: 47.1265, longitude: 12.825, zoom: 14)
     private var frame: LocalFrame {

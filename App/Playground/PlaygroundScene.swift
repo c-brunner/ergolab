@@ -96,6 +96,17 @@ final class PlaygroundScene {
     private var terrainTriangles: [TileID: Int] = [:]
     private var chunks: [Int: [ModelEntity]] = [:]
     private var chunkTriangles: [Int: Int] = [:]
+    /// The two plant meshes of a route chunk; one of them is shown (`SceneryDetail`). The second one is uploaded a moment after the first.
+    private struct ChunkPlants {
+        var near: ModelEntity?
+        var distant: ModelEntity?
+        var showsNear: Bool
+        let nearTriangles: Int
+        let distantTriangles: Int
+        /// Road and rails.
+        let otherTriangles: Int
+    }
+    private var chunkPlants: [Int: ChunkPlants] = [:]
     private var chunkBuilding: Set<Int> = []
     private var chunkBuildStarted: Date?
     private var chunkFailures = 0
@@ -910,6 +921,7 @@ final class PlaygroundScene {
         hazeClock += dt
         if hazeClock >= 0.5 {
             hazeClock = 0
+            updateChunkDetail()
             updateHaze()
         }
         updateCamera(route: route, dt: dt)
@@ -1750,10 +1762,57 @@ final class PlaygroundScene {
         if let roadMaterial = roadMaterials[data.surface] { add(data.road, roadMaterial, "road \(k)", haze: .road(data.surface)) }
         if let objectMaterial {
             add(data.rails, objectMaterial, "rails \(k)", haze: .palette)
-            add(data.objects, objectMaterial, "plants \(k)", haze: .palette)
         }
         chunks[k] = entities
-        chunkTriangles[k] = data.road.triangleCount + data.rails.triangleCount + data.objects.triangleCount
+        var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
+                                 distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)
+        if plants.showsNear { plants.near = addPlants(data.objects, k) } else { plants.distant = addPlants(data.distant, k) }
+        chunkPlants[k] = plants
+        countTriangles(k)
+        // The other mesh is a job of its own, so that one frame does not have to upload both. (A chunk that is built again comes later in
+        // the queue, so what is found here is still this one.)
+        let started = generation
+        enqueue("plants \(k)") { [self] in
+            guard started == generation, chunks[k] != nil, var plants = chunkPlants[k] else { return }
+            if plants.showsNear { plants.distant = addPlants(data.distant, k) } else { plants.near = addPlants(data.objects, k) }
+            (plants.showsNear ? plants.distant : plants.near)?.isEnabled = false
+            chunkPlants[k] = plants
+        }
+    }
+
+    private func addPlants(_ mesh: MeshData, _ k: Int) -> ModelEntity? {
+        guard let objectMaterial, !mesh.isEmpty,
+              let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "plants \(k)", shaded: true)]) else { return nil }
+        let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+        sceneryRoot.addChild(entity)
+        chunks[k]?.append(entity)
+        registerHaze(entity, kind: .palette)
+        return entity
+    }
+
+    private func chunkIsNear(_ k: Int, wasNear: Bool) -> Bool {
+        guard let route else { return true }
+        let start = Double(k) * Self.chunkLength
+        return SceneryDetail.isNear(route: route, from: start, to: min(start + Self.chunkLength, route.totalMeters), rider: route.point(at: distance), wasNear: wasNear)
+    }
+
+    /// Shows the full plants of the chunks near the rider and the reduced ones of the others.
+    private func updateChunkDetail() {
+        for (k, old) in chunkPlants {
+            guard chunks[k] != nil else { chunkPlants[k] = nil; continue }
+            guard let near = old.near, let distant = old.distant else { continue }          // the second mesh is not uploaded yet
+            let showsNear = chunkIsNear(k, wasNear: old.showsNear)
+            guard showsNear != old.showsNear else { continue }
+            near.isEnabled = showsNear
+            distant.isEnabled = !showsNear
+            chunkPlants[k]?.showsNear = showsNear
+            countTriangles(k)
+        }
+    }
+
+    private func countTriangles(_ k: Int) {
+        guard let plants = chunkPlants[k] else { return }
+        chunkTriangles[k] = plants.otherTriangles + (plants.showsNear ? plants.nearTriangles : plants.distantTriangles)
     }
 
     // MARK: Helpers

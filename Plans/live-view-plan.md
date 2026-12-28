@@ -276,7 +276,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 
 | Technique | Verdict | Reason |
 |---|---|---|
-| Level of detail, occlusion culling | First | Aimed at the triangle count. Terrain detail by distance to the route is built (28 Dec); `LevelOfDetailComponent` and `OcclusionCullingComponent` (iOS 27) are next for scenery |
+| Level of detail, occlusion culling | First | Aimed at the triangle count. Terrain detail by distance to the route is built (28 Dec); so are simpler plants beyond 200 m; `OcclusionCullingComponent` (iOS 27) is still to be tried |
 | Shadow map | Test | Probably the biggest gain: objects cast no shadows today. Needs lit ground; only the nearest 60 to 100 m |
 | PBR | Test with the shadow map | Matte, on road, near ground, figure and houses only; `ToneMappingComponent` (iOS 27) against the washed-out look of 19 Dec |
 | Instancing | Yes | `MeshInstancesComponent` for trees, posts, lamps, furniture: less memory and shorter uploads, not fewer triangles; one batch per material (fog band, season) |
@@ -288,7 +288,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Screen space reflections | No | Not in the SDK; lakes and wet roads can reflect the sky texture |
 | Volumetric clouds | No | Too much heat for a sky seen from the road; improve the cloud dome |
 
-**Order:** (1) terrain triangles: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) level of detail for scenery, instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat; (5) bloom, then normal maps if the lit look wins. If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
+**Order:** (1) terrain triangles and level of detail for the plants: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat; (5) bloom, then normal maps if the lit look wins. If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
 
 ## 8. Fit with the app
 
@@ -382,7 +382,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 
 **Built on 20 Dec (untested on a device):** traffic signs from the map (speed limits, stop, give way, priority road, town signs; `TrafficSignMesh`), fences, hedges and walls (`BarrierMesh`), a smooth shore (trapezoid strips in `WaterMesh.addRows`), houses cut out of rivers and slope water too, power lines and lifts (`WireMesh`), cliffs and single rocks (`CliffMesh`), street furniture (`FurnitureMesh`; lamps, benches, bus stops, signals, picnic tables, shelters, fountains, bollards, gates, guideposts, boards, waste baskets, bicycle racks), vineyard and orchard rows (`CropMesh`), landmarks (`LandmarkMesh`; crosses, shrines, towers, chimneys, water towers, wind turbines, lighthouses, windmills), tunnels (`TunnelMesh`), cabins and chairs on lifts, pavements beside the ride's road and other streets, level crossings, railway bridges and tunnels, piers; street lamps only from the map.
 
-**Not done yet (in the order I suggest):** look at the new map objects on a device (they compile and pass their unit tests, but nobody has seen them); a Release build measured on the iPhone 15 for 30 minutes (decides the engine question), the frame cap (the automatic quality by thermal state was dropped on 20 Dec), level of detail for far scenery, moving lift cabins (turbine blades and windmill sails turn since 20 Dec), more traffic signs (direction boards, signs the map only has on the way, the Austrian priority road sign), lane arrows, balconies and dormers, scenery lab screen, sound by surface, the HUD. The running surfaces of section 4.6 (boardwalk, stairs, sand, roots) are mostly not built.
+**Not done yet (in the order I suggest):** look at the new map objects on a device (they compile and pass their unit tests, but nobody has seen them); a Release build measured on the iPhone 15 for 30 minutes (decides the engine question), the frame cap (the automatic quality by thermal state was dropped on 20 Dec), moving lift cabins (turbine blades and windmill sails turn since 20 Dec), more traffic signs (direction boards, signs the map only has on the way, the Austrian priority road sign), lane arrows, balconies and dormers, scenery lab screen, sound by surface, the HUD. The running surfaces of section 4.6 (boardwalk, stairs, sand, roots) are mostly not built.
 
 ## 10. Risks
 

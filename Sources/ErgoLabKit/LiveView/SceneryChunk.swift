@@ -83,6 +83,8 @@ public struct SceneryChunkData: Sendable {
     public var road = MeshData()
     public var rails = MeshData()
     public var objects = MeshData()
+    /// The same things as `objects` with simpler plants, for a chunk further away (`SceneryDetail`).
+    public var distant = MeshData()
     public init() {}
 }
 
@@ -216,6 +218,16 @@ public enum SceneryChunk {
             }
         }
 
+        // `distant` is filled alongside `objects`: things that are the same in both are copied over (`share`), plants are written to both in
+        // their own form and then passed over (`pass`).
+        var sharedVertices = 0, sharedIndices = 0
+        func pass() { (sharedVertices, sharedIndices) = (data.objects.positions.count, data.objects.indices.count) }
+        func share() {
+            data.distant.append(tailOf: data.objects, fromVertex: sharedVertices, fromIndex: sharedIndices)
+            pass()
+        }
+        share()
+
         // MARK: Plants and rocks beside the road
         func lateralPoint(_ s: Double, _ lateral: Double) -> SIMD2<Double> {
             let p = route.point(at: s), t = route.tangent(at: s)
@@ -235,6 +247,23 @@ public enum SceneryChunk {
         let halfD = Double(half)
         let density = min(max(params.density, 0.05), 1)
         let winter = params.season == .winter
+
+        func addConifer(_ foot: SIMD3<Float>, _ height: Float, _ radius: Float, full: Bool, lower: Int, upper: Int, rotation: Float) {
+            PlantMesh.conifer(into: &data.objects, base: foot, height: height, radius: radius, full: full, lower: lower, upper: upper, rotation: rotation)
+            if full {
+                PlantMesh.reducedConifer(into: &data.distant, base: foot, height: height, radius: radius, lower: lower, upper: upper, rotation: rotation)
+            } else {
+                PlantMesh.conifer(into: &data.distant, base: foot, height: height, radius: radius, full: false, lower: lower, upper: upper, rotation: rotation)
+            }
+        }
+        func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool) {
+            PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full)
+            if full {
+                PlantMesh.reducedBroadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed)
+            } else {
+                PlantMesh.broadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: false)
+            }
+        }
 
         // Trees: a jittered grid along and across the route (near: dense, full model; far: sparser, simple model).
         func trees(step: Double, lateralStart: Double, lateralEnd: Double, cell: Double, near: Bool, chance: Double) {
@@ -269,15 +298,16 @@ public enum SceneryChunk {
                         if near, h < treeline + 100, random.unit() < 0.3 {
                             let angle = Float(rotation) * 2 * .pi, offset = radius * Float(0.5 + 0.4 * colourRandom)
                             let size = Float(0.55 + 0.6 * sizeRandom)
-                            data.objects.addRock(center: foot + SIMD3<Float>(cos(angle) * offset, size * 0.4, sin(angle) * offset),
-                                                 scale: SIMD3(size, size * 0.7, size), seed: UInt64(truncatingIfNeeded: sIndex &* 53 &+ lateralIndex),
-                                                 paletteA: ObjectPalette.Index.bush, paletteB: colourRandom < 0.5 ? ObjectPalette.Index.leaf : ObjectPalette.Index.tuft)
+                            let centre = foot + SIMD3<Float>(cos(angle) * offset, size * 0.4, sin(angle) * offset)
+                            let second = colourRandom < 0.5 ? ObjectPalette.Index.leaf : ObjectPalette.Index.tuft
+                            data.objects.addRock(center: centre, scale: SIMD3(size, size * 0.7, size),
+                                                 seed: UInt64(truncatingIfNeeded: sIndex &* 53 &+ lateralIndex), paletteA: ObjectPalette.Index.bush, paletteB: second)
+                            data.distant.addOctahedron(center: centre, scale: SIMD3(size, size * 0.7, size), paletteA: ObjectPalette.Index.bush, paletteB: second)
                         }
                         let mixNoise = ValueNoise.fbm(position.x / 70, position.y / 70, octaves: 2, seed: params.seed &+ 99)
                         // Leaves in the valleys, needles higher up (see `SceneryRules.broadleafShare`).
                         if kindRandom < SceneryRules.broadleafShare(altitude: h, treeline: treeline, mixNoise: mixNoise) {
-                            PlantMesh.broadleaf(into: &data.objects, base: foot, height: height * 0.72, season: params.season,
-                                                birch: colourRandom < 0.3, seed: UInt64(truncatingIfNeeded: sIndex &* 7919 &+ lateralIndex), full: near)
+                            addBroadleaf(foot, height * 0.72, birch: colourRandom < 0.3, seed: UInt64(truncatingIfNeeded: sIndex &* 7919 &+ lateralIndex), full: near)
                             continue
                         }
                         let larch = winter ? false : (params.season == .autumn ? (h > treeline - 350 && colourRandom < 0.5)
@@ -285,8 +315,7 @@ public enum SceneryChunk {
                         let snowCap = winter || h > snowLine - 100
                         let lower = larch ? ObjectPalette.Index.larch : (colourRandom < 0.33 ? ObjectPalette.Index.coniferDark : ObjectPalette.Index.coniferMid)
                         let upper = larch ? ObjectPalette.Index.larch : (snowCap ? ObjectPalette.Index.snow : ObjectPalette.Index.coniferLight)
-                        PlantMesh.conifer(into: &data.objects, base: foot, height: height, radius: radius, full: near, lower: lower,
-                                          upper: upper, rotation: Float(rotation) * 2 * .pi)
+                        addConifer(foot, height, radius, full: near, lower: lower, upper: upper, rotation: Float(rotation) * 2 * .pi)
                     }
                 }
                 sIndex += 1
@@ -314,16 +343,17 @@ public enum SceneryChunk {
                 let broadleaf = tree.needleLeaved.map { !$0 } ?? (kindRandom < SceneryRules.broadleafShare(altitude: h, treeline: treeline, mixNoise: 0.5))
                 let full = near.distance < 70
                 if broadleaf {
-                    PlantMesh.broadleaf(into: &data.objects, base: foot, height: height * 0.8, season: params.season, birch: colourRandom < 0.2,
-                                        seed: UInt64(truncatingIfNeeded: Int(x * 10) &* 31 &+ Int(y * 10)), full: full)
+                    addBroadleaf(foot, height * 0.8, birch: colourRandom < 0.2, seed: UInt64(truncatingIfNeeded: Int(x * 10) &* 31 &+ Int(y * 10)), full: full)
                 } else {
                     let snowCap = winter || h > snowLine - 100
-                    PlantMesh.conifer(into: &data.objects, base: foot, height: height, radius: radius, full: full,
+                    addConifer(foot, height, radius, full: full,
                                       lower: colourRandom < 0.33 ? ObjectPalette.Index.coniferDark : ObjectPalette.Index.coniferMid,
                                       upper: snowCap ? ObjectPalette.Index.snow : ObjectPalette.Index.coniferLight, rotation: Float(rotation) * 2 * .pi)
                 }
             }
         }
+
+        pass()
 
         // Roadside marker posts every 24 m (white with a red top), except where a guard rail runs.
         let firstStationDistance = Double(first) * stationSpacing
@@ -381,6 +411,8 @@ public enum SceneryChunk {
 
         // Street lamps are not guessed: the ones the map has are drawn from the detail data (`FurnitureMesh`).
 
+        share()
+
         // Grass tufts and flowers close to the road.
         var sIndex = Int((start / 4).rounded(.up))
         while Double(sIndex) * 4 < end {
@@ -406,10 +438,12 @@ public enum SceneryChunk {
                     if kind > 0.93, h < treeline + 150, !inMeadow {
                         let size = Float(0.45 + sizeRandom * 0.7)
                         guard route.distanceToRoute(east: position.x, north: position.y) > halfD + Double(size) + 0.8 else { continue }
-                        data.objects.addRock(center: foot + SIMD3<Float>(0, size * 0.45, 0), scale: SIMD3(size, size * 0.7, size),
-                                             seed: UInt64(truncatingIfNeeded: sIndex &* 31 &+ cellIndex),
-                                             paletteA: h > treeline - 200 ? ObjectPalette.Index.coniferDark : ObjectPalette.Index.bush,
-                                             paletteB: h > treeline - 200 ? ObjectPalette.Index.coniferMid : ObjectPalette.Index.leaf)
+                        let colours = h > treeline - 200 ? (ObjectPalette.Index.coniferDark, ObjectPalette.Index.coniferMid)
+                                                         : (ObjectPalette.Index.bush, ObjectPalette.Index.leaf)
+                        let centre = foot + SIMD3<Float>(0, size * 0.45, 0), scale = SIMD3(size, size * 0.7, size)
+                        data.objects.addRock(center: centre, scale: scale, seed: UInt64(truncatingIfNeeded: sIndex &* 31 &+ cellIndex),
+                                             paletteA: colours.0, paletteB: colours.1)
+                        data.distant.addOctahedron(center: centre, scale: scale, paletteA: colours.0, paletteB: colours.1)
                         continue
                     }
                     if inMeadow, kind < 0.8 {
@@ -419,6 +453,7 @@ public enum SceneryChunk {
                                        ObjectPalette.Index.flowerPink, ObjectPalette.Index.flowerRed]
                         let patchColour = colours[min(Int(patch * Double(colours.count)), colours.count - 1)]
                         data.objects.addCone(base: foot, radius: 0.2, height: 0.3, sides: 4, rotation: Float(rotation) * 3, paletteIndex: ObjectPalette.Index.tuft, bottom: false)
+                        data.distant.addCone(base: foot, radius: 0.2, height: 0.5, sides: 3, rotation: Float(rotation) * 3, paletteIndex: patchColour, bottom: false)
                         for bloom in 0..<5 {
                             let angle = Float(rotation) * 6 + Float(bloom) * 1.3
                             let reach = 0.08 + 0.2 * Float((bloom * 37 + cellIndex * 11) % 10) / 10
@@ -431,10 +466,13 @@ public enum SceneryChunk {
                         let colour = [ObjectPalette.Index.flowerYellow, ObjectPalette.Index.flowerPink, ObjectPalette.Index.flowerWhite][Int(sizeRandom * 2.99)]
                         data.objects.addCone(base: foot, radius: 0.12, height: 0.4 + Float(sizeRandom) * 0.2, sides: 4,
                                              rotation: Float(rotation) * 3, paletteIndex: colour, bottom: false)
+                        data.distant.addCone(base: foot, radius: 0.12, height: 0.4 + Float(sizeRandom) * 0.2, sides: 3,
+                                             rotation: Float(rotation) * 3, paletteIndex: colour, bottom: false)
                     } else {
                         // A clump of three blades of different height (tall grass beside the road).
                         let tuftHeight = 0.4 + Float(sizeRandom) * 0.5
                         let colour = kind > 0.6 ? ObjectPalette.Index.tuftLight : ObjectPalette.Index.tuft
+                        data.distant.addCone(base: foot, radius: 0.28, height: tuftHeight, sides: 3, rotation: Float(rotation) * 3, paletteIndex: colour, bottom: false)
                         data.objects.addCone(base: foot, radius: 0.18 + Float(sizeRandom) * 0.14, height: tuftHeight, sides: 4,
                                              rotation: Float(rotation) * 3, paletteIndex: colour, bottom: false)
                         data.objects.addCone(base: foot + SIMD3<Float>(0.14, 0, 0.1), radius: 0.14, height: tuftHeight * 0.7, sides: 3,
@@ -446,6 +484,8 @@ public enum SceneryChunk {
             }
             sIndex += 1
         }
+
+        pass()
 
         // Boulders near the road, and big rocks on steep slopes further out.
         var rockIndex = Int((start / 12).rounded(.up))
@@ -482,11 +522,17 @@ public enum SceneryChunk {
             }
             rockIndex += 1
         }
+        share()
         return data
     }
 }
 
 public enum PlantMesh {
+    /// The blobs of a near crown: direction, distance from the trunk and size as fractions of the crown radius, height as a fraction of the tree.
+    static let crownBlobs: [(angle: Float, out: Float, up: Float, size: Float)] = [(0.4, 0.62, 0.80, 0.62), (2.5, 0.60, 0.74, 0.58), (4.4, 0.64, 0.86, 0.56),
+                                                                                   (1.4, 0.30, 1.0, 0.55), (3.3, 0.85, 0.62, 0.46), (5.4, 0.80, 0.66, 0.44),
+                                                                                   (1.9, 0.78, 0.92, 0.40)]
+
     /// A stylised conifer: near (`full`) a trunk, six tiers of drooping branches with ragged, star-shaped rims, faces that alternate between
     /// two greens (clumps of needles) and a spire; far away one cone.
     public static func conifer(into mesh: inout MeshData, base: SIMD3<Float>, height: Float, radius: Float, full: Bool, lower: Int, upper: Int,
@@ -567,10 +613,7 @@ public enum PlantMesh {
                      paletteA: Index.leaf, paletteB: Index.leafLight)
         guard full else { return }
         // Branches into the crown and the blobs on them.
-        let blobs: [(angle: Float, out: Float, up: Float, size: Float)] = [(0.4, 0.62, 0.80, 0.62), (2.5, 0.60, 0.74, 0.58), (4.4, 0.64, 0.86, 0.56),
-                                                                         (1.4, 0.30, 1.0, 0.55), (3.3, 0.85, 0.62, 0.46), (5.4, 0.80, 0.66, 0.44),
-                                                                         (1.9, 0.78, 0.92, 0.40)]
-        for (index, blob) in blobs.enumerated() {
+        for (index, blob) in crownBlobs.enumerated() {
             let angle = blob.angle + Float(seed % 6) * 0.5
             let centre = base + SIMD3<Float>(cos(angle) * crownRadius * blob.out, height * blob.up, sin(angle) * crownRadius * blob.out)
             mesh.addBeam(from: base + SIMD3<Float>(0, height * 0.52, 0), to: centre - SIMD3<Float>(0, crownRadius * 0.2, 0), width: height * 0.035, height: height * 0.035,
