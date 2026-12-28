@@ -35,6 +35,10 @@ public enum CoarseTerrain {
         private static func bit(_ column: Int, _ row: Int) -> UInt64 { 1 << UInt64((row + 1) * (blocksPerSide + 2) + column + 1) }
     }
 
+    /// Texture pixels per height pixel (each direction) of a zoom 12 tile by the distance of its nearest part from the route: 4 is the sharpness
+    /// of the finest terrain (6.5 m), which such a tile can border on.
+    public static func textureDetail(distanceToRoute: Double) -> Int { distanceToRoute < 3000 ? 4 : 2 }
+
     /// The haze of zoom 12 at a distance from the route. Close to the route it borders on the finest terrain, which has none, and is seen from
     /// 2 km away: with the full haze of the ring it looked like a picture pasted beside it.
     public static func middleHaze(full: Float, distanceToRoute: Double) -> Float {

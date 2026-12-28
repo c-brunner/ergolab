@@ -2930,6 +2930,33 @@ struct LiveBuildingColourTests {
         #expect(shade(hazy, 5) != shade(slope, 5))
     }
 
+    @Test func refinedHeightsKeepASlopeAndPassTheRealHeights() {
+        // Fine value u lies at (u + 0.5) / 4 - 0.5 height pixels.
+        let slope = GroundBaker.refinedHeights((0..<(16 * 16)).map { Float($0 % 16) * 8 + Float($0 / 16) * 4 }, size: 16, factor: 4)
+        #expect(slope.count == 64 * 64)
+        for y in 8..<56 { for x in 8..<56 {
+            let expected = ((Float(x) + 0.5) / 4 - 0.5) * 8 + ((Float(y) + 0.5) / 4 - 0.5) * 4
+            #expect(abs(slope[y * 64 + x] - expected) < 0.01)
+        } }
+        // With three values per pixel the middle one lies on the pixel itself.
+        let hills = (0..<(16 * 16)).map { 1000 + 200 * sin(Float($0 % 16)) * cos(Float($0 / 16) * 0.7) }
+        let fine = GroundBaker.refinedHeights(hills, size: 16, factor: 3)
+        for y in 0..<16 { for x in 0..<16 { #expect(abs(fine[(y * 3 + 1) * 48 + x * 3 + 1] - hills[y * 16 + x]) < 0.01) } }
+    }
+
+    @Test func aRefinedTextureHasTheColoursOfThePlainOneAndMoreDetailOnRock() {
+        let env = LiveEnvironment(setting: .summer, time: .noon, customHour: 12, latitude: 47)
+        let settings = GroundBakeSettings(environment: env, metersPerPixel: 26, noiseOriginX: 0, noiseOriginY: 0, noiseStep: 38, haze: 0)
+        let rock = (0..<(64 * 64)).map { 2000 + Float($0 % 64) * 26 }                      // 45 degrees
+        let plain = GroundBaker.bake(heights: rock, size: 64, settings: settings)
+        let fine = GroundBaker.bakeRefined(heights: rock, size: 64, factor: 4, settings: settings)
+        #expect(fine.count == 16 * plain.count)
+        #expect(GroundBaker.bakeRefined(heights: rock, size: 64, factor: 1, settings: settings) == plain)
+        func mean(_ p: [UInt8], _ c: Int) -> Double { stride(from: c, to: p.count, by: 4).reduce(0.0) { $0 + Double(p[$1]) } / Double(p.count / 4) }
+        for channel in 0..<3 { #expect(abs(mean(plain, channel) - mean(fine, channel)) < 12) }
+        #expect(CoarseTerrain.textureDetail(distanceToRoute: 0) == 4 && CoarseTerrain.textureDetail(distanceToRoute: 9000) == 2)
+    }
+
     @Test func theMiddleRingHasLittleHazeBesideTheRoute() {
         #expect(CoarseTerrain.middleHaze(full: 0.3, distanceToRoute: 0) < 0.05)
         #expect(CoarseTerrain.middleHaze(full: 0.3, distanceToRoute: 9000) == 0.3)

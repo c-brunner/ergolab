@@ -108,6 +108,8 @@ public struct GroundBakeSettings: Sendable {
     public var hazeAt: (@Sendable (SIMD2<Double>) -> Float)?
     /// Height pixels per output pixel (2 gives a texture with half the width).
     public var stride: Int
+    /// Pixels between two looks of the walk towards the sun (cast shadows).
+    public var shadowStep = 2
     /// Mapped land cover, with the local position (metres east, north) of height pixel (0, 0) and the change per pixel to the
     /// east (x) and to the south (y). Without a map the ground is guessed from altitude and slope.
     public var landCover: LandCoverMap?
@@ -133,6 +135,69 @@ public struct GroundBakeSettings: Sendable {
 }
 
 public enum GroundBaker {
+    /// The ground colours of a tile with `factor` x `factor` texture pixels per height pixel, for coarse tiles that are seen from close by: the
+    /// heights are refined with a smooth curve, steep ground gets some roughness (the coarse heights have lost it), and the rules for the colours
+    /// (rock layers, noise, land cover) then run on the finer grid.
+    public static func bakeRefined(heights: [Float], size: Int, factor: Int, settings: GroundBakeSettings) -> [UInt8] {
+        guard factor > 1 else { return bake(heights: heights, size: size, settings: settings) }
+        let part = 1 / Double(factor), shift = 0.5 * part - 0.5                 // fine pixel 0 lies this far from height pixel 0
+        var s = settings
+        s.noiseOriginX += shift * s.noiseStep
+        s.noiseOriginY += shift * s.noiseStep
+        s.pixelOrigin += (s.pixelEast + s.pixelSouth) * shift
+        s.noiseStep *= part
+        s.metersPerPixel *= part
+        s.pixelEast *= part
+        s.pixelSouth *= part
+        s.stride = 1
+        s.shadowStep = settings.shadowStep * factor
+        var fine = refinedHeights(heights, size: size, factor: factor)
+        let wide = size * factor, reach = factor
+        let smooth = fine, run = Float(2 * reach) * Float(s.metersPerPixel)
+        for y in 0..<wide {
+            for x in 0..<wide {
+                let x0 = max(x - reach, 0), x1 = min(x + reach, wide - 1), y0 = max(y - reach, 0), y1 = min(y + reach, wide - 1)
+                let slope = hypot(smooth[y * wide + x1] - smooth[y * wide + x0], smooth[y1 * wide + x] - smooth[y0 * wide + x]) / run
+                let steep = min(max((slope - 0.35) / 0.6, 0), 1)
+                guard steep > 0 else { continue }
+                let wx = s.noiseOriginX + Double(x) * s.noiseStep, wy = s.noiseOriginY + Double(y) * s.noiseStep
+                let rough = Float(ValueNoise.fbm(wx / 70, wy / 70, octaves: 3, seed: 53)) - 0.5
+                fine[y * wide + x] += rough * steep * roughness
+            }
+        }
+        return bake(heights: fine, size: wide, settings: s)
+    }
+
+    /// Metres between the lowest and the highest bumps that refined steep ground gets.
+    private static let roughness: Float = 26
+
+    /// Heights with `factor` values per pixel and direction, on a smooth curve through the pixels (Catmull-Rom).
+    static func refinedHeights(_ heights: [Float], size: Int, factor: Int) -> [Float] {
+        let wide = size * factor
+        var weights: [(first: Int, w: SIMD4<Float>)] = []
+        for u in 0..<wide {
+            let place = (Float(u) + 0.5) / Float(factor) - 0.5, cell = place.rounded(.down), t = place - cell
+            let t2 = t * t, t3 = t2 * t
+            weights.append((Int(cell) - 1, SIMD4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1, -1.5 * t3 + 2 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2)))
+        }
+        func clamped(_ i: Int) -> Int { min(max(i, 0), size - 1) }
+        var rows = [Float](repeating: 0, count: size * wide)
+        for y in 0..<size {
+            for u in 0..<wide {
+                let (first, w) = weights[u]
+                rows[y * wide + u] = w[0] * heights[y * size + clamped(first)] + w[1] * heights[y * size + clamped(first + 1)]
+                    + w[2] * heights[y * size + clamped(first + 2)] + w[3] * heights[y * size + clamped(first + 3)]
+            }
+        }
+        var out = [Float](repeating: 0, count: wide * wide)
+        for v in 0..<wide {
+            let (first, w) = weights[v]
+            let a = clamped(first) * wide, b = clamped(first + 1) * wide, c = clamped(first + 2) * wide, d = clamped(first + 3) * wide
+            for u in 0..<wide { out[v * wide + u] = w[0] * rows[a + u] + w[1] * rows[b + u] + w[2] * rows[c + u] + w[3] * rows[d + u] }
+        }
+        return out
+    }
+
     /// The ground colours of a tile, lit by the sun (relief shading and cast shadows are baked in), as RGBA bytes,
     /// `size / stride` pixels wide. Row 0 is the northern edge.
     public static func bake(heights: [Float], size: Int, settings s: GroundBakeSettings) -> [UInt8] {
@@ -167,6 +232,8 @@ public enum GroundBaker {
 
         func h(_ i: Int, _ j: Int) -> Float { heights[min(max(j, 0), size - 1) * size + min(max(i, 0), size - 1)] }
 
+        // Not finer than the pixels: a 9 m noise looked at every 9.55 m (zoom 14) beats with them and gives rock a woven pattern.
+        let fineScale = max(9, s.noiseStep * Double(s.stride))
         for oy in 0..<out {
             let j = oy * s.stride
             for ox in 0..<out {
@@ -184,7 +251,7 @@ public enum GroundBaker {
                 let wx = s.noiseOriginX + Double(i) * s.noiseStep, wy = s.noiseOriginY + Double(j) * s.noiseStep
                 let large = Float(ValueNoise.fbm(wx / 900, wy / 900, octaves: 2, seed: 11))
                 let medium = Float(ValueNoise.fbm(wx / 120, wy / 120, octaves: 2, seed: 23))
-                let fine = Float(ValueNoise.noise(wx / 9, wy / 9, seed: 37))
+                let fine = Float(ValueNoise.noise(wx / fineScale, wy / fineScale, seed: 37))
                 var land = LandClass.unknown
                 if let cover = s.landCover {
                     let east = s.pixelOrigin.x + Double(i) * s.pixelEast.x + Double(j) * s.pixelSouth.x
@@ -200,7 +267,7 @@ public enum GroundBaker {
                     var distance: Float = 0
                     var k = 1
                     while k <= 40 {
-                        let pixels = Float(k) * 2 * Float(s.stride)
+                        let pixels = Float(k) * Float(s.shadowStep * s.stride)
                         let x = Float(i) + dEast * pixels, y = Float(j) + dSouth * pixels
                         if x < 0 || y < 0 || x > Float(size - 1) || y > Float(size - 1) { break }
                         distance = pixels * mpp

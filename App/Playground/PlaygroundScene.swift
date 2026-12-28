@@ -1775,8 +1775,14 @@ final class PlaygroundScene {
             if zoom == 12, let routeForHeights {
                 bake.hazeAt = { CoarseTerrain.middleHaze(full: ring.haze, distanceToRoute: routeForHeights.farDistance(east: $0.x, north: $0.y)) }
             }
-            let pixels = GroundBaker.bake(heights: tile.heights, size: 256, settings: bake)
-            await self.finishMeshing(id, mesh, pixels, size: 256 / ring.textureStride, started)
+            var detail = 1
+            if zoom == 12, let routeForHeights {
+                // The part of the tile that is nearest to the route decides.
+                let places = (0...4).flatMap { row in (0...4).map { pixelOrigin + pixelEast * Double($0 * 64) + pixelSouth * Double(row * 64) } }
+                detail = CoarseTerrain.textureDetail(distanceToRoute: places.map { routeForHeights.farDistance(east: $0.x, north: $0.y) }.min() ?? 0)
+            }
+            let pixels = GroundBaker.bakeRefined(heights: tile.heights, size: 256, factor: detail, settings: bake)
+            await self.finishMeshing(id, mesh, pixels, size: 256 * detail / ring.textureStride, started)
         }
     }
 
