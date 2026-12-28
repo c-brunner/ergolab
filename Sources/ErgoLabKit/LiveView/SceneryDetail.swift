@@ -15,7 +15,17 @@ public enum SceneryDetail {
     public static let slack = 30.0
 
     public static func isNear(route: LocalRoute, from start: Double, to end: Double, rider: SIMD2<Double>, wasNear: Bool) -> Bool {
-        let limit = nearReach + (wasNear ? slack : 0)
+        passes(route: route, from: start, to: end, within: nearReach + (wasNear ? slack : 0), of: rider)
+    }
+
+    /// The houses and map objects of a piece of the route stay as long as its road is this close (m) to the rider over the ground; then they
+    /// are taken down (and built again when the rider comes back).
+    public static let mapObjectReach = 1500.0
+    /// The same for the lakes and rivers of a window (seen from further away).
+    public static let waterReach = 4000.0
+
+    /// Whether the route between two distances comes closer than `reach` to a place.
+    public static func passes(route: LocalRoute, from start: Double, to end: Double, within limit: Double, of rider: SIMD2<Double>) -> Bool {
         var d = start
         while true {
             let p = route.point(at: min(d, end))

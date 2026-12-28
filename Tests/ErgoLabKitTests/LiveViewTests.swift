@@ -2622,6 +2622,19 @@ struct LiveBuildingColourTests {
         #expect(SceneryDetail.isNear(route: hairpin, from: 1750, to: 2000, rider: SIMD2(100, 0), wasNear: false))
     }
 
+    @Test func piecesFarBehindAreLeftAndNearLegsOfTheRoadAreKept() {
+        let straight = route([SIMD2(0, 0), SIMD2(9000, 0)])
+        func keeps(_ route: LocalRoute, _ from: Double, _ rider: SIMD2<Double>) -> Bool {
+            SceneryDetail.passes(route: route, from: from, to: from + 1000, within: SceneryDetail.mapObjectReach, of: rider)
+        }
+        #expect(keeps(straight, 0, SIMD2(2000, 0)))
+        #expect(!keeps(straight, 0, SIMD2(3000, 0)))
+        #expect(!keeps(straight, 7000, SIMD2(3000, 0)))
+        // The start of a road that comes back beside itself is still beside the rider after 7 km.
+        let hairpin = route([SIMD2(0, 0), SIMD2(4000, 0), SIMD2(4000, 100), SIMD2(0, 100)])
+        #expect(keeps(hairpin, 0, SIMD2(1000, 100)))
+    }
+
     @Test(arguments: [(LiveSeason.summer, 800.0), (.summer, 1700.0), (.winter, 1200.0)])
     func theDistantMeshShowsTheSameSceneWithFarFewerTriangles(season: LiveSeason, altitude: Double) throws {
         let straight = route([SIMD2(0, 0), SIMD2(3000, 0)])

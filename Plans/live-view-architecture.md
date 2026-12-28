@@ -245,6 +245,7 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 
 - **Builds** run in detached tasks: `.userInitiated` for terrain meshing and route chunks, `.utility` for map parsing and painting, water, detail meshes, far roads and thunder synthesis; results come back through `enqueue(label)` and are applied on the main thread by `runPendingWork` for **about 4 ms per frame**. A single job can take longer (a big building mesh in a Debug build), so each job has a label; the slowest is shown in the report.
 - **Generations and serials:** every asynchronous result carries the generation (course) or serial it started with and is dropped when the world has moved on (`finishWater`, `finishDetail`, `finishChunk` ...).
+- **Removal:** terrain tiles and road chunks go when they leave their range; detail pieces and water windows (28 Dec) when they are outside the build range and their stretch of the route is more than 1,500 m (water 4,000 m) from the rider (`SceneryDetail.passes`). Their parsed map data stays in memory for the way back.
 - **Invalidation:** when a detail piece arrives, the road chunks and the detail and water meshes of that area are built again (`invalidate(window:)`); terrain is not.
 - **Audio:** `AVAudioSession.setActive` is called on a serial queue (`AudioSessionControl`) because it blocks.
 - **Main actor:** `PlaygroundScene` is `@MainActor`; the Kit has no actors.

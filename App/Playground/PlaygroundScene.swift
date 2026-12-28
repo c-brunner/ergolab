@@ -1195,7 +1195,22 @@ final class PlaygroundScene {
     /// Builds the lake surfaces and river ribbons of the windows near the rider. A window is built again when terrain
     /// heights have arrived since a lake had to be left out.
     private func updateWater() {
-        guard let route, let sampler, waterBuilding.isEmpty else { return }
+        guard let route, let sampler else { return }
+        // Water far behind is taken down (its map data stays).
+        let wanted = Set(OSMWindows.indices(route: route, from: distance - 1000, to: distance + 3500))
+        let here = route.point(at: distance)
+        for k in Array(waterComplete.keys) where !wanted.contains(k) {
+            let start = Double(k) * OSMWindows.length
+            if SceneryDetail.passes(route: route, from: start, to: min(start + OSMWindows.length, route.totalMeters), within: SceneryDetail.waterReach,
+                                    of: here) { continue }
+            waterEntities[k]?.removeFromParent()
+            waterEntities[k] = nil
+            waterComplete[k] = nil
+            waterTileCount[k] = nil
+            waterPieceCount[k] = nil
+            chunkTriangles[-1 - k] = nil
+        }
+        guard waterBuilding.isEmpty else { return }
         for k in OSMWindows.indices(route: route, from: distance - 1000, to: distance + 3500) {
             guard let data = osmWater[k], !(data.polygons.isEmpty && data.waterways.isEmpty) else { continue }
             // The houses near the lake come with the detail pieces: the water is built again when one more of them has arrived.
@@ -1427,7 +1442,19 @@ final class PlaygroundScene {
     /// Builds the houses, streets, railways and platforms of the pieces near the rider (again when terrain heights have arrived since
     /// something had to be left out).
     private func updateDetailMeshes() {
-        guard let route, let sampler, detailBuilding.isEmpty else { return }
+        guard let route, let sampler else { return }
+        // Pieces the rider has left behind are taken down. Their map data stays, so they are built again when the rider comes back.
+        let wanted = Set(OSMDetails.indices(route: route, from: distance - 600, to: distance + 2500))
+        let here = route.point(at: distance)
+        for j in Array(detailComplete.keys) where !wanted.contains(j) {
+            let start = Double(j) * OSMDetails.length
+            if SceneryDetail.passes(route: route, from: start, to: min(start + OSMDetails.length, route.totalMeters), within: SceneryDetail.mapObjectReach,
+                                    of: here) { continue }
+            removeDetailMesh(j)
+            detailComplete[j] = nil
+            detailTileCount[j] = nil
+        }
+        guard detailBuilding.isEmpty else { return }
         for j in OSMDetails.indices(route: route, from: distance - 600, to: distance + 2500) {
             guard let data = osmDetailData[j], !(data.buildings.isEmpty && data.streets.isEmpty && data.railways.isEmpty && data.bridges.isEmpty
                                                  && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty) else { continue }
@@ -1474,18 +1501,23 @@ final class PlaygroundScene {
         }
     }
 
+    private func removeDetailMesh(_ j: Int) {
+        detailEntities[j]?.removeFromParent()
+        detailEntities[j] = nil
+        for entity in detailWallEntities[j] ?? [] { entity.removeFromParent() }
+        detailWallEntities[j] = nil
+        for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
+        detailRotors[j] = nil
+        chunkTriangles[-10_000 - j] = nil
+    }
+
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ skipped: Int, _ started: Int,
                                   _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
             detailComplete[j] = skipped == 0
-            detailEntities[j]?.removeFromParent()
-            detailEntities[j] = nil
-            for entity in detailWallEntities[j] ?? [] { entity.removeFromParent() }
-            detailWallEntities[j] = nil
-            for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
-            detailRotors[j] = nil
+            removeDetailMesh(j)
             var triangles = 0
             if !mesh.isEmpty, let objectMaterial,
                let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "details \(j)", shaded: true)]) {
