@@ -499,7 +499,7 @@ public enum ObjectPalette {
     }
 
     /// The first row of a colour table split for the sun with shadows, two rows each: row 0 for things that no light changes (`glow` holds
-    /// the colour), row 1 for level surfaces, whose light comes from the sun by `share` (`sunlit` holds the colour, `glow` the rest).
+    /// the colour), row 1 for things in the sun, whose light comes from the sun by `share` (`sunlit` holds the colour, `glow` the rest).
     public static func shadowTable(_ rgba: [UInt8], share: Float) -> (glow: [UInt8], sunlit: [UInt8]) {
         let row = Array(rgba.prefix(count * 4))
         var rest = row, black = row

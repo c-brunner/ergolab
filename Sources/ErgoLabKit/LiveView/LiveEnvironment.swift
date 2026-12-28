@@ -191,6 +191,20 @@ public enum SunLight {
         return min(direct / (direct + ambient(elevation: elevation)), 0.6)
     }
 
+    /// The normal to draw a face of the scenery with, so that the light of the sun on it is 1 (its full colour) when it looks towards the sun and 0
+    /// (shade) when it looks away, with a short transition. Level faces (streets, water) always count as sunny, like the ground: a low sun
+    /// would dim them otherwise, and a high one the walls.
+    public static func facing(normal: SIMD3<Float>, sun: SIMD3<Float>) -> SIMD3<Float> {
+        let length = simd_length(normal)
+        guard length > 1e-6 else { return sun }
+        let unit = normal / length, towards = simd_dot(unit, sun)
+        if unit.y > 0.9 { return sun }
+        let t = min(max(towards / 0.25, 0), 1), light = t * t * (3 - 2 * t)
+        let across = abs(sun.y) < 0.9 ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+        let side = simd_normalize(simd_cross(sun, across))
+        return light <= 0 ? -sun : sun * light + side * (max(1 - light * light, 0)).squareRoot()
+    }
+
     /// The amount of light of a grey tint (sRGB, 0 ... 1), for materials that take a brightness instead of a tint.
     public static func linear(_ tint: Float) -> Float { tint <= 0.04045 ? tint / 12.92 : pow((tint + 0.055) / 1.055, 2.4) }
 

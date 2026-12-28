@@ -2799,7 +2799,21 @@ struct LiveBuildingColourTests {
         for weather in [WeatherChoice.overcast, .foggy, .rain, .thunderstorm] { #expect(share(.noon, weather) == 0) }
     }
 
-    @Test func glowAndSunlightOfALevelSurfaceAddUpToItsColour() {
+    @Test(arguments: [SIMD3<Float>(0.3, 0.12, 0.95), SIMD3<Float>(0.1, 0.98, 0.2)])
+    func facesTowardsTheSunAreSunnyAndFacesAwayAreInTheShade(direction: SIMD3<Float>) {
+        let sun = simd_normalize(direction)
+        func light(_ normal: SIMD3<Float>) -> Float { max(simd_dot(SunLight.facing(normal: normal, sun: sun), sun), 0) }
+        #expect(abs(light(sun) - 1) < 0.001)
+        #expect(light(simd_normalize(SIMD3(-sun.x, 0, -sun.z))) == 0)                   // a wall on the far side
+        #expect(abs(light(SIMD3(0, 1, 0)) - 1) < 0.001)                                   // a street, also under a low sun
+        for step in 0..<24 {
+            let angle = Float(step) * .pi / 12, normal = SIMD3<Float>(cos(angle), 0.2, sin(angle))
+            #expect(abs(simd_length(SunLight.facing(normal: normal, sun: sun)) - 1) < 0.001)
+            #expect(light(normal) <= 1.001)
+        }
+    }
+
+    @Test func glowAndSunlightOfASunnySurfaceAddUpToItsColour() {
         let colours = ObjectPalette.shadedRGBA(season: .summer, factor: 1), share: Float = 0.4
         let table = ObjectPalette.shadowTable(colours, share: share), row = ObjectPalette.count * 4
         #expect(table.glow.count == 2 * row && table.sunlit.count == 2 * row)
