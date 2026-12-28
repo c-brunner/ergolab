@@ -194,6 +194,9 @@ public enum SunLight {
     /// The amount of light of a grey tint (sRGB, 0 ... 1), for materials that take a brightness instead of a tint.
     public static func linear(_ tint: Float) -> Float { tint <= 0.04045 ? tint / 12.92 : pow((tint + 0.055) / 1.055, 2.4) }
 
+    /// The grey tint (sRGB) of an amount of light: the reverse of `linear`.
+    public static func tint(_ light: Float) -> Float { light <= 0.0031308 ? light * 12.92 : 1.055 * pow(light, 1 / 2.4) - 0.055 }
+
     /// A grey factor for materials that do not use scene lights (the road).
     public static func unlitFactor(elevation: Double) -> Float { 0.35 + 0.65 * Float(min(max((elevation + 6) / 30, 0), 1)) }
 }

@@ -328,7 +328,8 @@ public enum SkyBaker {
                         let disc = smoothstep(0.024, 0.016, angle) * (1 - 0.6 * Float(sky.fog))
                         let bloom = 0.45 * exp(-pow(angle / 0.06, 2)) * fogDimming
                         let discColour = mix(SIMD3<Float>(repeating: 1), glowColour * 1.15, 0.3)
-                        colour = mix(colour + glowColour * bloom * sunStrength, discColour, disc)
+                        let around = colour + glowColour * bloom * sunStrength
+                        colour = mix(around, simd_max(around, discColour), disc)          // never darker than the glow around it
                     }
                 }
                 // The colours of the layers are clamped before they are mixed, so that the base and the cloud layer (each stored in bytes) add
@@ -495,6 +496,18 @@ public enum ObjectPalette {
         let h = simd_dot(normal / length, shadeLight) * 0.5 + 0.5
         let row = min(max(1 - h, 0), 1) * Float(shadeRows - 1)
         return (row + 0.5) / Float(shadeRows)
+    }
+
+    /// The first row of a colour table split for the sun with shadows, two rows each: row 0 for things that no light changes (`glow` holds
+    /// the colour), row 1 for level surfaces, whose light comes from the sun by `share` (`sunlit` holds the colour, `glow` the rest).
+    public static func shadowTable(_ rgba: [UInt8], share: Float) -> (glow: [UInt8], sunlit: [UInt8]) {
+        let row = Array(rgba.prefix(count * 4))
+        var rest = row, black = row
+        for index in row.indices where index % 4 != 3 {
+            rest[index] = UInt8((SunLight.tint(SunLight.linear(Float(row[index]) / 255) * (1 - share)) * 255).rounded())
+            black[index] = 0
+        }
+        return (row + rest, black + row)               // (the sun light itself has only `share` of the full strength)
     }
 
     /// The colour table with one row per brightness (`count` x `shadeRows` pixels, RGBA); `factor` darkens everything when the sun is low.

@@ -2799,7 +2799,20 @@ struct LiveBuildingColourTests {
         for weather in [WeatherChoice.overcast, .foggy, .rain, .thunderstorm] { #expect(share(.noon, weather) == 0) }
     }
 
+    @Test func glowAndSunlightOfALevelSurfaceAddUpToItsColour() {
+        let colours = ObjectPalette.shadedRGBA(season: .summer, factor: 1), share: Float = 0.4
+        let table = ObjectPalette.shadowTable(colours, share: share), row = ObjectPalette.count * 4
+        #expect(table.glow.count == 2 * row && table.sunlit.count == 2 * row)
+        #expect(Array(table.glow.prefix(row)) == Array(colours.prefix(row)))
+        for i in 0..<row where i % 4 != 3 {
+            #expect(table.sunlit[i] == 0)
+            func light(_ value: UInt8) -> Float { SunLight.linear(Float(value) / 255) }
+            #expect(abs(light(table.glow[row + i]) + share * light(table.sunlit[row + i]) - light(colours[i])) < 0.006)
+        }
+    }
+
     @Test func aGreyTintBecomesTheSameAmountOfLight() {
+        for value in stride(from: Float(0), through: 1, by: 0.05) { #expect(abs(SunLight.tint(SunLight.linear(value)) - value) < 0.0001) }
         #expect(SunLight.linear(0) == 0)
         #expect(abs(SunLight.linear(1) - 1) < 0.0001)
         #expect(abs(SunLight.linear(0.5) - 0.214) < 0.001)

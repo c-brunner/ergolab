@@ -130,6 +130,9 @@ final class PlaygroundScene {
     /// The light that shows an untextured white surface facing it just as an unlit material does (measured, see `Plans/live-view-architecture.md`).
     private static let shadowSunLux: Float = 3140
     private static let shadowReach: Float = 120
+    private static let sunDiscBrightness: Float = 6
+    /// The disc of the sun, brighter than the sky texture can be (white in a texture ends up light grey on the screen).
+    private let sunDisc = ModelEntity()
     /// No light from an environment for the surfaces that the shadow sun lights (their shade is in the material).
     private let noEnvironment: Entity = {
         let entity = Entity()
@@ -255,6 +258,7 @@ final class PlaygroundScene {
         bolt.isEnabled = false
         root.addChild(sun)
         root.addChild(noEnvironment)
+        sky.addChild(sunDisc)
         root.addChild(sky)
         root.addChild(cloudSky)
         cloudSky.isEnabled = false
@@ -598,7 +602,7 @@ final class PlaygroundScene {
         let objectFactor = SunLight.unlitFactor(elevation: environment.sunElevation)
         if let texture = try? makeTexture(rgba: ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor),
                                           width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
-            objectMaterial = objectSurface(texture: texture)
+            objectMaterial = objectTableMaterial(environment, factor: objectFactor) ?? objectSurface(texture: texture)
             if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
                 // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
                 // they are, in sun, fog, rain and snow.
@@ -643,6 +647,23 @@ final class PlaygroundScene {
         material.baseColor = .init(tint: .black)
         material.emissiveColor = .init(color: .black, texture: .init(texture))
         material.emissiveIntensity = SunLight.linear(tint)
+        material.roughness = .init(floatLiteral: 1)
+        material.metallic = .init(floatLiteral: 0)
+        material.specular = .init(floatLiteral: 0)
+        return material
+    }
+
+    /// With shadows on, the colour table has two rows: things as they are (the glow alone), and level surfaces that show shadows like the
+    /// ground does (`descriptor(receives:)`).
+    private func objectTableMaterial(_ environment: LiveEnvironment, factor: Float) -> (any Material)? {
+        guard shadowShare > 0 else { return nil }
+        let table = ObjectPalette.shadowTable(ObjectPalette.shadedRGBA(season: environment.season, factor: factor), share: shadowShare)
+        guard let glow = try? makeTexture(rgba: table.glow, width: ObjectPalette.count, height: 2, mipmaps: false),
+              let sunlit = try? makeTexture(rgba: table.sunlit, width: ObjectPalette.count, height: 2, mipmaps: false) else { return nil }
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = .init(tint: .white, texture: .init(sunlit))
+        material.emissiveColor = .init(color: .black, texture: .init(glow))
+        material.emissiveIntensity = 1
         material.roughness = .init(floatLiteral: 1)
         material.metallic = .init(floatLiteral: 0)
         material.specular = .init(floatLiteral: 0)
@@ -709,6 +730,7 @@ final class PlaygroundScene {
     }
 
     private func registerHaze(_ entity: ModelEntity, kind: HazeKind) {
+        if shadowShare > 0 { entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: noEnvironment)) }
         guard environment?.sky.hasObjectHaze == true else { return }
         var target = HazeTarget(entity: entity, kind: kind)
         applyHaze(&target)
@@ -934,7 +956,23 @@ final class PlaygroundScene {
         }
     }
 
+    /// The disc lies between the sky and the clouds, so clouds and mountains cover it.
+    private func updateSunDisc(_ environment: LiveEnvironment) {
+        let sky = environment.sky
+        sunDisc.isEnabled = environment.sunElevation > -1 && sky.sunVisibility > 0.3 && !sky.hasObjectHaze
+        guard sunDisc.isEnabled else { return }
+        let distance: Float = 119_500, colour = SunLight.color(elevation: environment.sunElevation)
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = .init(tint: .black)
+        material.emissiveColor = .init(color: UIColor(red: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1))
+        material.emissiveIntensity = Self.sunDiscBrightness
+        sunDisc.model = ModelComponent(mesh: .generateSphere(radius: distance * 0.0105), materials: [material])
+        sunDisc.position = environment.sunDirection * distance
+        sunDisc.components.set(DynamicLightShadowComponent(castsShadow: false))
+    }
+
     private func updateSun(_ environment: LiveEnvironment) {
+        updateSunDisc(environment)
         let direction = environment.sunDirection
         guard shadowShare == 0 else {
             sun.light.color = .white
@@ -1315,7 +1353,7 @@ final class PlaygroundScene {
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
             guard !result.mesh.isEmpty, let objectMaterial,
-                  let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true)]) else { return }
+                  let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true, receives: true)]) else { return }
             let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
             entity.components.set(DynamicLightShadowComponent(castsShadow: false))          // (it would darken its own bed)
             sceneryRoot.addChild(entity)
@@ -1504,8 +1542,9 @@ final class PlaygroundScene {
             farEntities[k]?.removeFromParent()
             farEntities[k] = nil
             guard !mesh.isEmpty, let objectMaterial,
-                  let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "roads \(k)", shaded: true)]) else { return }
+                  let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "roads \(k)", shaded: true, receives: true)]) else { return }
             let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+            entity.components.set(DynamicLightShadowComponent(castsShadow: false))
             sceneryRoot.addChild(entity)
             farEntities[k] = entity
             registerHaze(entity, kind: .palette)
@@ -1594,7 +1633,7 @@ final class PlaygroundScene {
             removeDetailMesh(j)
             var triangles = 0
             if !mesh.isEmpty, let objectMaterial,
-               let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "details \(j)", shaded: true)]) {
+               let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "details \(j)", shaded: true, receives: true)]) {
                 let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
                 sceneryRoot.addChild(entity)
                 detailEntities[j] = entity
@@ -1919,7 +1958,7 @@ final class PlaygroundScene {
         func add(_ mesh: MeshData, _ material: any Material, _ name: String, haze: HazeKind) {
             var isPalette = false
             if case .palette = haze { isPalette = true }
-            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette)])
+            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette, receives: isPalette)])
             else { return }
             let entity = ModelEntity(mesh: resource, materials: [material])
             if !isPalette { receiveShadows(entity) }
@@ -1986,18 +2025,32 @@ final class PlaygroundScene {
     // MARK: Helpers
 
     /// `shaded`: a mesh of the plant colour table, whose texture coordinates pick the row (the brightness) by the direction of the face.
+    /// The texture coordinate of a place in a colour table, counted from its first row: RealityKit counts from the bottom of the image, like on
+    /// the ground (`flipV`). Until 28 Dec 2026 this was missing, so everything had the colours of the last, darkest row.
+    private func tableRow(_ v: Float) -> Float { model.settings.flipV ? 1 - v : v }
+
+    /// `receives`: level faces of a plant colour table mesh (streets, pavements, water) show shadows like the ground.
     /// `facesSun`: ground whose normals point at the sun while shadows are on (`groundMaterial`).
-    private func descriptor(_ data: MeshData, name: String, shaded: Bool = false, facesSun: Bool = false) -> MeshDescriptor {
+    private func descriptor(_ data: MeshData, name: String, shaded: Bool = false, facesSun: Bool = false, receives: Bool = false) -> MeshDescriptor {
         var d = MeshDescriptor(name: name)
         d.positions = MeshBuffers.Positions(data.positions)
         if facesSun, shadowShare > 0, let environment {
             d.normals = MeshBuffers.Normals([SIMD3<Float>](repeating: environment.sunDirection, count: data.positions.count))
         } else if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
-        if shaded, data.normals.count == data.uvs.count {
+        if shaded, shadowShare > 0, let environment, data.normals.count == data.uvs.count {
+            var uvs = data.uvs, normals = data.normals
+            for index in uvs.indices {
+                let isLevel = receives && normals[index].y > 0.9
+                uvs[index].y = tableRow(isLevel ? 0.75 : 0.25)
+                if isLevel { normals[index] = environment.sunDirection }
+            }
+            d.normals = MeshBuffers.Normals(normals)
+            d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
+        } else if shaded, data.normals.count == data.uvs.count {
             // Row 0 is the full colour: every face of a plant, rock or house uses it (no shading).
             let rows = Float(ObjectPalette.shadeRows)
             var uvs = data.uvs
-            for index in uvs.indices { uvs[index].y = 0.5 / rows }
+            for index in uvs.indices { uvs[index].y = tableRow(0.5 / rows) }
             d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
         } else {
             d.textureCoordinates = MeshBuffers.TextureCoordinates(data.uvs)
@@ -2014,7 +2067,7 @@ final class PlaygroundScene {
         if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
         var uvs = data.uvs
         if data.normals.count == uvs.count {
-            for index in uvs.indices { uvs[index].y = ObjectPalette.shadeCoordinate(normal: data.normals[index]) }
+            for index in uvs.indices { uvs[index].y = tableRow(ObjectPalette.shadeCoordinate(normal: data.normals[index])) }
         }
         d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
         d.primitives = .triangles(data.indices)
