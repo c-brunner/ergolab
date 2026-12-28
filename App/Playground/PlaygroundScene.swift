@@ -226,6 +226,15 @@ final class PlaygroundScene {
     private struct SpinningRotor { let entity: ModelEntity; let axis: SIMD3<Float>; let radiansPerSecond: Float }
     private var detailRotors: [Int: [SpinningRotor]] = [:]
     private var rotorClock = 0.0
+    /// The lifts of every detail piece; neighbouring pieces bring the same ones.
+    private var detailLifts: [Int: [LiftLine]] = [:]
+    /// The lifts in the picture, each once, with an entity for every cabin or chair.
+    private struct DrawnLift { let line: LiftLine; let carriers: [ModelEntity] }
+    private var drawnLifts: [DrawnLift] = []
+    private var liftMeshes: [LiftCarrier: MeshResource] = [:]
+    private var liftClock = 0.0
+    /// Where their triangles are counted in `chunkTriangles`.
+    private static let liftTriangles = -1_000_000
     private var detailComplete: [Int: Bool] = [:]
     private var detailBuilding: Set<Int> = []
     private var detailTileCount: [Int: Int] = [:]
@@ -541,6 +550,9 @@ final class PlaygroundScene {
         detailWallEntities = [:]
         for rotors in detailRotors.values { for rotor in rotors { rotor.entity.removeFromParent() } }
         detailRotors = [:]
+        detailLifts = [:]
+        assembleLifts()
+        liftMeshes = [:]            // (their texture coordinates and normals follow the settings)
         detailComplete = [:]
         detailBuilding = []
         detailTileCount = [:]
@@ -938,6 +950,47 @@ final class PlaygroundScene {
         }
     }
 
+    /// Makes the cabins and chairs of the lifts that are new and takes away those whose detail pieces are gone.
+    private func assembleLifts() {
+        var kept: [DrawnLift] = []
+        for line in detailLifts.sorted(by: { $0.key < $1.key }).flatMap(\.value) where !kept.contains(where: { $0.line.isSameLift(as: line) }) {
+            if let index = drawnLifts.firstIndex(where: { $0.line == line }) {
+                kept.append(drawnLifts.remove(at: index))
+                continue
+            }
+            guard let objectMaterial else { continue }
+            if liftMeshes[line.carrier] == nil {
+                liftMeshes[line.carrier] = try? MeshResource.generate(from: [descriptor(LiftLine.mesh(line.carrier), name: "lift carrier", shaded: true)])
+            }
+            guard let mesh = liftMeshes[line.carrier] else { continue }
+            let carriers = (0..<line.count).map { _ in
+                let entity = ModelEntity(mesh: mesh, materials: [objectMaterial])
+                sceneryRoot.addChild(entity)
+                registerHaze(entity, kind: .palette)
+                return entity
+            }
+            kept.append(DrawnLift(line: line, carriers: carriers))
+        }
+        for lift in drawnLifts { for entity in lift.carriers { entity.removeFromParent() } }
+        drawnLifts = kept
+        chunkTriangles[Self.liftTriangles] = kept.isEmpty ? nil : kept.reduce(0) { $0 + $1.line.count * LiftLine.mesh($1.line.carrier).triangleCount }
+        updateLifts(dt: 0)
+    }
+
+    /// The cabins and chairs move along their cables (also while the ride is paused, like the blades of the turbines).
+    private func updateLifts(dt: Double) {
+        guard !drawnLifts.isEmpty else { return }
+        liftClock += dt
+        for lift in drawnLifts {
+            for (index, entity) in lift.carriers.enumerated() {
+                let place = lift.line.place(index, at: liftClock)
+                entity.position = place.position
+                entity.orientation = simd_quatf(angle: place.yaw, axis: [0, 1, 0])
+                if entity.isEnabled != place.isFree { entity.isEnabled = place.isFree }
+            }
+        }
+    }
+
     private func updatePrecipitation(dt: Double) {
         guard precipitationKind != .none, !precipitationTiles.isEmpty else { return }
         if precipitationKind == .rain, isShown { sound.setRain(true) }       // (leaving the tab had stopped it)
@@ -1082,6 +1135,7 @@ final class PlaygroundScene {
         updateStorm(dt: dt)
         updateClouds(dt: dt)
         updateRotors(dt: dt)
+        updateLifts(dt: dt)
 
         metricsClock += dt
         if metricsClock >= 0.5 {
@@ -1798,7 +1852,7 @@ final class PlaygroundScene {
                 mesh.append(piers.mesh)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped
-                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, skippedParts, started, serial)
+                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, skippedParts, started, serial)
             }
             return
         }
@@ -1811,11 +1865,12 @@ final class PlaygroundScene {
         detailWallEntities[j] = nil
         for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
         detailRotors[j] = nil
+        if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
         chunkTriangles[-10_000 - j] = nil
     }
 
-    private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ skipped: Int, _ started: Int,
-                                  _ serial: Int) {
+    private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
+                                  _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -1856,6 +1911,10 @@ final class PlaygroundScene {
                 }
             }
             detailRotors[j] = spinning
+            if !lifts.isEmpty {
+                detailLifts[j] = lifts
+                assembleLifts()
+            }
             if triangles > 0 { chunkTriangles[-10_000 - j] = triangles } else { chunkTriangles[-10_000 - j] = nil }
         }
     }

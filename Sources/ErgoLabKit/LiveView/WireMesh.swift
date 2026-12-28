@@ -10,6 +10,8 @@ import simd
 public enum WireMesh {
     public struct Result: Sendable {
         public var mesh = MeshData()
+        /// The cabins and chairs, which move: the scene draws them (`LiftLine`), the mesh has only the poles and cables.
+        public var lifts: [LiftLine] = []
         /// Lines left out because the terrain height at one of their poles is not loaded yet.
         public var skipped = 0
         public var count = 0
@@ -73,97 +75,38 @@ public enum WireMesh {
                 result.mesh.addOrientedBox(base: base + SIMD3(0, armHeight, 0), right: across, forward: along, halfRight: look.armHalf,
                                            halfForward: 0.06, height: 0.12, paletteIndex: paletteIndex)
             }
-            for i in 0..<(points.count - 1) {
-                let a = points[i], b = points[i + 1]
-                let span = hypot(b.x - a.x, b.y - a.y)
-                guard span > 2 else { continue }
-                let da = direction(i), db = direction(i + 1)
-                let na = SIMD2<Double>(-da.y, da.x), nb = SIMD2<Double>(-db.y, db.x)
-                let sag = Float(span * sagShare)
-                let pieces = max(2, Int((span / 15).rounded(.up)))
-                for offset in look.offsets {
+            var cables: [[SIMD3<Float>]] = []
+            for offset in look.offsets {
+                // The points of the cable: straight pieces of up to 15 m that sag between the poles.
+                var cable: [SIMD3<Float>] = []
+                for i in 0..<(points.count - 1) {
+                    let a = points[i], b = points[i + 1]
+                    let span = hypot(b.x - a.x, b.y - a.y)
+                    guard span > 2 else { continue }
+                    let da = direction(i), db = direction(i + 1)
+                    let na = SIMD2<Double>(-da.y, da.x), nb = SIMD2<Double>(-db.y, db.x)
+                    let sag = Float(span * sagShare)
+                    let pieces = max(2, Int((span / 15).rounded(.up)))
                     let start = SIMD3<Float>(Float(a.x + na.x * offset), Float(heights[i]) + armHeight, Float(-(a.y + na.y * offset)))
                     let end = SIMD3<Float>(Float(b.x + nb.x * offset), Float(heights[i + 1]) + armHeight, Float(-(b.y + nb.y * offset)))
-                    var previous = start
+                    if cable.isEmpty { cable.append(start) }
                     for k in 1...pieces {
                         let t = Float(k) / Float(pieces)
                         var p = start + (end - start) * t
                         p.y -= sag * 4 * t * (1 - t)
-                        result.mesh.addBeam(from: previous, to: p, width: look.cable, height: look.cable, paletteIndex: ObjectPalette.Index.tyre)
-                        previous = p
+                        result.mesh.addBeam(from: cable[cable.count - 1], to: p, width: look.cable, height: look.cable, paletteIndex: ObjectPalette.Index.tyre)
+                        cable.append(p)
                     }
                 }
+                cables.append(cable)
             }
-            if wire.kind == .lift, wire.carrier != .none {
-                addCarriers(wire, heights: heights, armHeight: Float(armHeight), look: look, heightAt: heightAt, avoiding: route, into: &result.mesh)
+            // Up on the right-hand cable, down on the other one (lifts are drawn from the valley to the mountain).
+            if wire.kind == .lift, wire.carrier != .none, let up = cables.first, let down = cables.last,
+               let lift = LiftLine(carrier: wire.carrier, up: up, down: down, heightAt: heightAt, avoiding: route) {
+                result.lifts.append(lift)
             }
             result.count += 1
         }
         return result
-    }
-
-    /// The distance between two carriers on one cable, in metres.
-    static func carrierSpacing(_ carrier: LiftCarrier) -> Double { carrier == .cabin ? 70 : 28 }
-    /// The most carriers on one line.
-    static let carrierLimit = 160
-    /// How far a carrier hangs below its cable (hanger and body).
-    static func hang(_ carrier: LiftCarrier) -> Float { carrier == .cabin ? 3.1 : 2.1 }
-
-    /// Cabins or chairs on both cables of a lift, every `carrierSpacing` metres along the way (the second cable is offset by half a
-    /// spacing). A carrier that would hang lower than 2.2 m over the ground, or lower than 4.6 m over the ride's road, is left out.
-    static func addCarriers(_ wire: OSMWire, heights: [Double], armHeight: Float, look: Style, heightAt: (Double, Double) -> Double?,
-                            avoiding route: LocalRoute?, into mesh: inout MeshData) {
-        let points = wire.points
-        let spacing = carrierSpacing(wire.carrier)
-        let hang = Self.hang(wire.carrier)
-        var placed = 0
-        var travelled = 0.0
-        for (cableIndex, offset) in look.offsets.enumerated() {
-            travelled = 0
-            var next = cableIndex == 0 ? spacing / 2 : spacing
-            for i in 0..<(points.count - 1) {
-                let a = points[i], b = points[i + 1]
-                let span = hypot(b.x - a.x, b.y - a.y)
-                guard span > 2 else { continue }
-                let along2 = SIMD2<Double>((b.x - a.x) / span, (b.y - a.y) / span)
-                let normal = SIMD2<Double>(-along2.y, along2.x)
-                let sag = Float(span * sagShare)
-                while next <= travelled + span, placed < carrierLimit {
-                    defer { next += spacing }
-                    let t = (next - travelled) / span
-                    let east = a.x + (b.x - a.x) * t + normal.x * offset
-                    let north = a.y + (b.y - a.y) * t + normal.y * offset
-                    var y = Float(heights[i] + (heights[i + 1] - heights[i]) * t) + armHeight
-                    y -= sag * 4 * Float(t) * Float(1 - t)
-                    guard let ground = heightAt(east, north) else { continue }
-                    let bottom = y - hang
-                    var clearance: Float = 2.2
-                    if let route, !route.isEmpty, route.distanceToRoute(east: east, north: north, limit: 8) < 6 { clearance = 4.6 }
-                    guard bottom - Float(ground) >= clearance else { continue }
-                    let forward = SIMD3<Float>(Float(along2.x), 0, Float(-along2.y))
-                    let right = SIMD3<Float>(-forward.z, 0, forward.x)
-                    let top = SIMD3<Float>(Float(east), y, Float(-north))
-                    mesh.addBeam(from: top, to: top - SIMD3(0, hang - (wire.carrier == .cabin ? 2.2 : 0.4), 0), width: 0.08, height: 0.08,
-                                 paletteIndex: ObjectPalette.Index.metal)
-                    if wire.carrier == .cabin {
-                        let base = top - SIMD3(0, hang, 0)
-                        mesh.addOrientedBox(base: base, right: right, forward: forward, halfRight: 1.1, halfForward: 1.3, height: 2.2,
-                                            paletteIndex: ObjectPalette.Index.postRed)
-                        mesh.addOrientedBox(base: base + SIMD3(0, 0.8, 0), right: right, forward: forward, halfRight: 1.12, halfForward: 1.32,
-                                            height: 0.8, paletteIndex: ObjectPalette.Index.window)
-                        mesh.addOrientedBox(base: base + SIMD3(0, 2.2, 0), right: right, forward: forward, halfRight: 0.9, halfForward: 1.1,
-                                            height: 0.15, paletteIndex: ObjectPalette.Index.roofGrey)
-                    } else {
-                        let base = top - SIMD3(0, hang, 0)
-                        mesh.addOrientedBox(base: base, right: right, forward: forward, halfRight: 0.8, halfForward: 0.3, height: 0.1,
-                                            paletteIndex: ObjectPalette.Index.postRed)
-                        mesh.addOrientedBox(base: base + SIMD3(0, 0.1, 0) - forward * 0.28, right: right, forward: forward, halfRight: 0.8,
-                                            halfForward: 0.04, height: 0.6, paletteIndex: ObjectPalette.Index.postRed)
-                    }
-                    placed += 1
-                }
-                travelled += span
-            }
-        }
     }
 }

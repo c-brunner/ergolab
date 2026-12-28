@@ -224,7 +224,7 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 | Traffic signs | `traffic_sign`, `highway=stop/give_way` | 60 m | `TrafficSignMesh` | Speed limits 5 to 130, stop, give way, priority road, town sign (German codes and `AT:53.17a`, `AT:52.10a`); the Austrian priority-road sign is not read; no direction boards; 3 x 5 pixel font |
 | Street furniture | lamp, bench, bus stop, signals, picnic table, shelter, fountain, bollard, gate, guidepost, info board, waste basket, bicycle rack | 60 m | `FurnitureMesh` | At least 3 m from the route, facing the road; lamps only from the map; lift gates drawn open |
 | Landmarks | crosses, shrines (60 m); towers, masts, chimneys, water towers, wind turbines, lighthouses, windmills (900 m) | | `LandmarkMesh` | Not within 6 m of the road; blades of turbines and windmills turn (`Rotor`: own entity at the hub, `updateRotors` each frame, 9 to 16 turns a minute) **(device)** |
-| Power lines, lifts | `power=line/minor_line`, `aerialway` | 300 / 900 m | `WireMesh` | Pole at every point, cables sag 2 % of the span, poles off the road; cabins every 70 m, chairs every 28 m, at most 160 per line, standing still |
+| Power lines, lifts | `power=line/minor_line`, `aerialway` | 300 / 900 m | `WireMesh` | Pole at every point, cables sag 2 % of the span, poles off the road; cabins every 70 m (5 m/s), chairs every 28 m (2.5 m/s), at most 60 per lift, moving on a closed loop since 28 Dec (`LiftLine`, one entity each); a big cable car looks like a gondola |
 | Cliffs, single rocks | `natural=cliff`, `natural=rock/stone` | 300 / 60 m | `CliffMesh` | Rock face on the drop side, 3.5 to 6.5 m deep, none within 5 m of the road |
 | Vineyards, orchards | `landuse=vineyard/orchard` | 300 m (rows within 150 m) | `CropMesh` | Rows along the longest side, 5 m clear of the road; caps 2,500 row points and 250 trees per piece |
 | Piers | `man_made=pier` | 300 m | `PierMesh` | Level deck 0.4 m above the shore end, posts, rails; closed ways ignored; at most 60 per piece |
@@ -279,7 +279,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 
 **Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
 **Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
-**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps, no reflections); no balconies, dormers, roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades and windmill sails move (lift cabins and chairs stand still); no level of detail for houses and map objects; no frame cap.
+**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps, no reflections); no balconies, dormers, roof textures, lane arrows, traffic lights, direction boards; only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
 **Weather:** mono thunder, no rain splashes, no snow settling, no wind, no stars or moon.
 **Platform:** RealityKit's texture origin and the cloud alpha channel are unverified (device); settings are not stored between launches.
 **Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
@@ -289,4 +289,4 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
-4. Then, in the order of the plan: frame cap, instancing, moving lift cabins, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces that are left (stairs, sand, mud), scenery lab screen, the HUD.
+4. Then, in the order of the plan: frame cap, instancing, direction boards and the Austrian priority-road sign, balconies and dormers, running surfaces that are left (stairs, sand, mud), scenery lab screen, the HUD.

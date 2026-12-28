@@ -4076,33 +4076,69 @@ struct LiveBuildingColourTests {
         #expect(carriers == [LiftCarrier.cabin, LiftCarrier.cabin, LiftCarrier.chair, LiftCarrier.none])
     }
 
-    @Test func cabinsAndChairsHangOnTheCablesOfALift() {
-        let line: [SIMD2<Double>] = (0...6).map { SIMD2(Double($0) * 100, 300) }
-        let bare = WireMesh.build(wires: [OSMWire(kind: .lift, points: line)]) { _, _ in 500 }
-        let drag = WireMesh.build(wires: [OSMWire(kind: .lift, points: line, carrier: .none)]) { _, _ in 500 }
-        let cabins = WireMesh.build(wires: [OSMWire(kind: .lift, points: line, carrier: .cabin)]) { _, _ in 500 }
-        let chairs = WireMesh.build(wires: [OSMWire(kind: .lift, points: line, carrier: .chair)]) { _, _ in 500 }
-        #expect(drag.mesh.triangleCount == bare.mesh.triangleCount)
-        // 17 cabins (9 on one cable, 8 on the other) of 42 triangles each: a hanger, the body, a band of windows and a roof.
-        #expect(cabins.mesh.triangleCount - bare.mesh.triangleCount == 17 * 42)
-        #expect(chairs.mesh.triangleCount > bare.mesh.triangleCount)
-        // Power lines never carry anything.
-        let power = WireMesh.build(wires: [OSMWire(kind: .powerLow, points: line, carrier: .cabin)]) { _, _ in 500 }
-        let powerBare = WireMesh.build(wires: [OSMWire(kind: .powerLow, points: line)]) { _, _ in 500 }
-        #expect(power.mesh.triangleCount == powerBare.mesh.triangleCount)
+    private static let liftWay: [SIMD2<Double>] = (0...6).map { SIMD2(Double($0) * 100, 300) }
+
+    private func lift(_ carrier: LiftCarrier, way: [SIMD2<Double>] = Self.liftWay, avoiding route: LocalRoute? = nil,
+                      heightAt: (Double, Double) -> Double? = { east, _ in 500 + east / 2 }) throws -> LiftLine {
+        try #require(WireMesh.build(wires: [OSMWire(kind: .lift, points: way, carrier: carrier)], heightAt: heightAt, avoiding: route).lifts.first)
     }
 
-    @Test func aCabinThatWouldHangOnTheGroundIsLeftOut() {
-        let line: [SIMD2<Double>] = (0...6).map { SIMD2(Double($0) * 100, 300) }
-        let flat: (Double, Double) -> Double? = { _, _ in 500 }
+    @Test func cabinsAndChairsHangOnTheCablesOfALift() throws {
+        let bare = WireMesh.build(wires: [OSMWire(kind: .lift, points: Self.liftWay)]) { _, _ in 500 }
+        let cabins = WireMesh.build(wires: [OSMWire(kind: .lift, points: Self.liftWay, carrier: .cabin)]) { _, _ in 500 }
+        // They move, so they are not in the fixed mesh; a drag lift and a power line carry nothing.
+        #expect(bare.lifts.isEmpty && cabins.lifts.count == 1)
+        #expect(cabins.mesh.triangleCount == bare.mesh.triangleCount)
+        #expect(WireMesh.build(wires: [OSMWire(kind: .powerLow, points: Self.liftWay, carrier: .cabin)]) { _, _ in 500 }.lifts.isEmpty)
+        // About 1,200 m of cable: a cabin every 70 m, a chair every 28 m; a very long lift has no more than the limit.
+        #expect(try lift(.cabin, heightAt: { _, _ in 500 }).count == 17)
+        #expect(try lift(.chair, heightAt: { _, _ in 500 }).count == 43)
+        #expect(try lift(.chair, way: (0...30).map { SIMD2(Double($0) * 100, 300) }).count == LiftLine.limit)
+        #expect(!LiftLine.mesh(.cabin).isEmpty && LiftLine.mesh(.chair).positions.allSatisfy { $0.y <= 0.05 })
+    }
+
+    @Test func aCabinRidesUpOnTheRightAndDownOnTheLeft() throws {
+        let line = try lift(.cabin)
+        let time = Double(line.length) / LiftLine.speed(.cabin)
+        // The way runs east and uphill, so right is south (+z); a carrier that looks along -z is turned by -90 degrees to look east.
+        let up = line.place(0, at: time * 0.25), down = line.place(0, at: time * 0.75)
+        #expect(abs(up.position.x - 300) < 5 && abs(down.position.x - 300) < 5)
+        #expect(up.position.z > -300 && down.position.z < -300)
+        #expect(abs(abs(up.position.z - down.position.z) - 2.4) < 0.1)
+        #expect(abs(up.yaw + .pi / 2) < 0.05 && abs(down.yaw - .pi / 2) < 0.05)
+        // On the cable: 8.35 m over the ground at the poles, a little less between them.
+        #expect(up.position.y - (500 + up.position.x / 2) < 8.6 && up.position.y - (500 + up.position.x / 2) > 5.5)
+    }
+
+    @Test(arguments: [LiftCarrier.cabin, .chair]) func aLiftRunsEvenlyAndWithoutJumps(carrier: LiftCarrier) throws {
+        let line = try lift(carrier)
+        let step = 1.0 / 30, metres = Float(LiftLine.speed(carrier) * step)
+        var last = line.place(3, at: 0)
+        for frame in 1...Int(Double(line.length) / LiftLine.speed(carrier) / step) {
+            let here = line.place(3, at: Double(frame) * step)
+            #expect(simd_distance(here.position, last.position) < metres * 1.05)
+            last = here
+        }
+        // One round later it is where it was, and every carrier follows the one before it.
+        #expect(simd_distance(last.position, line.place(3, at: 0).position) < metres * 2)
+        let gap = Double(line.length) / Double(line.count) / LiftLine.speed(carrier)
+        #expect(simd_distance(line.place(4, at: 10).position, line.place(3, at: 10 + gap).position) < 0.05)
+    }
+
+    @Test func aCabinThatWouldHangInTheGroundOrOverTheRoadIsHidden() throws {
         let hill: (Double, Double) -> Double? = { east, _ in east > 230 && east < 270 ? 508 : 500 }
-        let free = WireMesh.build(wires: [OSMWire(kind: .lift, points: line, carrier: .cabin)], heightAt: flat)
-        let blocked = WireMesh.build(wires: [OSMWire(kind: .lift, points: line, carrier: .cabin)], heightAt: hill)
-        let bareOnHill = WireMesh.build(wires: [OSMWire(kind: .lift, points: line)], heightAt: hill)
-        let carried = blocked.mesh.triangleCount - bareOnHill.mesh.triangleCount
-        #expect(carried > 0)
-        #expect(carried < free.mesh.triangleCount - WireMesh.build(wires: [OSMWire(kind: .lift, points: line)], heightAt: flat).mesh.triangleCount)
-        #expect(carried % 42 == 0)
+        let line = try lift(.cabin, heightAt: hill)
+        let time = Double(line.length) / LiftLine.speed(.cabin)
+        let places = stride(from: 0.0, to: time, by: 0.5).map { line.place(0, at: $0) }
+        #expect(places.filter { $0.position.x > 235 && $0.position.x < 265 }.allSatisfy { !$0.isFree })
+        #expect(places.filter { $0.position.x < 200 || $0.position.x > 300 }.allSatisfy { $0.isFree })
+    }
+
+    @Test func neighbouringPiecesBringTheSameLift() throws {
+        let line = try lift(.cabin), again = try lift(.cabin, heightAt: { east, _ in 500.4 + east / 2 })
+        #expect(line.isSameLift(as: again))
+        #expect(try !line.isSameLift(as: lift(.chair)))
+        #expect(try !line.isSameLift(as: lift(.cabin, way: Self.liftWay.map { $0 + SIMD2(0, 200) })))
     }
 
     @Test func aCliffIsARockFaceOnTheDropSideAndRocksAreBoulders() {
