@@ -977,7 +977,11 @@ final class PlaygroundScene {
         guard shadowShare == 0 else {
             sun.light.color = .white
             sun.light.intensity = Self.shadowSunLux * shadowShare
-            sun.shadow = DirectionalLightComponent.Shadow(shadowProjection: .automatic(maximumDistance: Self.shadowReach), depthBias: 8)
+            // Four shadow maps, the nearest ones small: the shadow of the rider shows the bike, and wires throw lines instead of dots. A larger
+            // depth bias makes the shadow of the rider vanish, a smaller one leaves stripes on roofs under a low sun.
+            var shadow = DirectionalLightComponent.Shadow(shadowProjection: .automatic(maximumDistance: Self.shadowReach), depthBias: 3)
+            shadow.cascades = .fixed(4, bias: -0.5)
+            sun.shadow = shadow
             sun.look(at: .zero, from: direction * 100, relativeTo: nil)
             return
         }
