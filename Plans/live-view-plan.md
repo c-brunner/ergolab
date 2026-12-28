@@ -270,6 +270,26 @@ Ranked by effect for cost:
 - The stylised look helps: simpler materials and fewer shader effects than a photo look.
 - Presets: Low, Medium, High (draw distance, shadows, vegetation and building density).
 
+### 7.1 Render pipeline: what is worth adding (28 Dec 2026)
+
+Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing here is measured; the judgements on cost and look are estimates until the device runs. PBR, normal maps, shadow maps, global illumination and reflections all need lit materials, which were dropped on 19 Dec (everything is unlit), so one lighting test decides about them together.
+
+| Technique | Verdict | Reason |
+|---|---|---|
+| Level of detail, occlusion culling | First | Aimed at the triangle count. Terrain detail by distance to the route is built (28 Dec); `LevelOfDetailComponent` and `OcclusionCullingComponent` (iOS 27) are next for scenery |
+| Shadow map | Test | Probably the biggest gain: objects cast no shadows today. Needs lit ground; only the nearest 60 to 100 m |
+| PBR | Test with the shadow map | Matte, on road, near ground, figure and houses only; `ToneMappingComponent` (iOS 27) against the washed-out look of 19 Dec |
+| Instancing | Yes | `MeshInstancesComponent` for trees, posts, lamps, furniture: less memory and shorter uploads, not fewer triangles; one batch per material (fog band, season) |
+| Bloom | Yes, subtle | `BloomComponent` (iOS 27) for sun, lamps, lightning; snow must not glow |
+| Normal maps | Later | Only if PBR stays; road, walls, water |
+| Particles | Later, small | Spray, dust, confetti at the finish; rain and snow work without |
+| Blender | Optional | A tool for assets, not a render stage: figure, bike, a few landmarks; scenery stays generated from the map |
+| Global illumination | Not in real time | None found in the SDK; an ambient light from the sky instead; baked probes do not suit a streamed world |
+| Screen space reflections | No | Not in the SDK; lakes and wet roads can reflect the sky texture |
+| Volumetric clouds | No | Too much heat for a sky seen from the road; improve the cloud dome |
+
+**Order:** (1) terrain triangles: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) level of detail for scenery, instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat; (5) bloom, then normal maps if the lit look wins. If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
+
 ## 8. Fit with the app
 
 - **Ride screen:** the map slot gets a switch: Map, Live view (and optionally Fly-over). The 3D view can fill the screen with a transparent HUD like the sample, in landscape.
@@ -345,7 +365,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 
 | Plan item | State on 20 Dec | Notes |
 |---|---|---|
-| Terrain from free Terrarium tiles, rings z14 / z12 / z10, disk cache | Done | Persistent cache with size limit, the whole course is fetched ahead in the background; fine grid by default; terrain triangles and the height lookup agree (nothing floats) |
+| Terrain from free Terrarium tiles, rings z14 / z12 / z10, disk cache | Done | Persistent cache with size limit, the whole course is fetched ahead in the background; fine grid near the road by default, coarser further away (28 Dec); terrain triangles and the height lookup agree (nothing floats) |
 | Procedural ground by altitude, slope, season and sun; sky; time of day; season Auto or forced | Done | Ground colour from OpenStreetMap land cover (forest, meadow, scree, rock, glacier, water, urban) |
 | Road ribbon, surfaces, guard rails, marker posts, junctions, roundabouts, bridges | Done, not all seen on a device | Surface from the map, streets with stop lines and crossings, bridges (levelled road, slab, piers), kilometre signs |
 | Trees, bushes, flowers, rocks | Done | Kinds by altitude; the density follows the quality setting |

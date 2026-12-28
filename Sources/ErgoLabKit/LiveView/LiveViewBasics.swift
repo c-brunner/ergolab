@@ -124,6 +124,8 @@ public struct TerrainSampler: Sendable {
     public let frame: LocalFrame
     /// Pixels between two mesh vertices at each zoom level.
     public var steps: [Int: Int] = [14: 2, 12: 4, 10: 8]
+    /// The grid of zoom 14 where it gets coarser away from the route; `nil` = `steps[14]` everywhere.
+    public var detail: TerrainDetail?
 
     public init(frame: LocalFrame) { self.frame = frame }
 
@@ -136,14 +138,19 @@ public struct TerrainSampler: Sendable {
     public func height(east: Double, north: Double, zoom: Int) -> Double? {
         let g = frame.geo(east: east, north: north)
         let p = TileMath.pixel(latitude: g.latitude, longitude: g.longitude, zoom: zoom)
-        let step = max(steps[zoom] ?? 1, 1)
+        let detail = zoom == 14 ? self.detail : nil
+        let step = detail?.step(blockX: Int(p.x) / TerrainDetail.blockSize, blockY: Int(p.y) / TerrainDetail.blockSize) ?? max(steps[zoom] ?? 1, 1)
+        func vertex(_ gx: Int, _ gy: Int) -> Float? {
+            guard let detail else { return pixelHeight(zoom: zoom, gx: gx, gy: gy) }
+            return detail.drawnHeight(gx: gx, gy: gy) { pixelHeight(zoom: zoom, gx: $0, gy: $1) }
+        }
         let fx = p.x / Double(step), fy = p.y / Double(step)
         let ix = Int(fx.rounded(.down)), iy = Int(fy.rounded(.down))
         let tx = fx - Double(ix), ty = fy - Double(iy)
-        guard let h00 = pixelHeight(zoom: zoom, gx: ix * step, gy: iy * step),
-              let h10 = pixelHeight(zoom: zoom, gx: (ix + 1) * step, gy: iy * step),
-              let h01 = pixelHeight(zoom: zoom, gx: ix * step, gy: (iy + 1) * step),
-              let h11 = pixelHeight(zoom: zoom, gx: (ix + 1) * step, gy: (iy + 1) * step) else { return nil }
+        guard let h00 = vertex(ix * step, iy * step),
+              let h10 = vertex((ix + 1) * step, iy * step),
+              let h01 = vertex(ix * step, (iy + 1) * step),
+              let h11 = vertex((ix + 1) * step, (iy + 1) * step) else { return nil }
         // The same two triangles as `TerrainMesh` (the diagonal runs from the south-west to the north-east corner), not a bilinear blend,
         // which on a steep, rough slope lies metres above or below the drawn surface (plants and stones floated).
         if tx + ty <= 1 {

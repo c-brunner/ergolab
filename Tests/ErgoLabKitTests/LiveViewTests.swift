@@ -2603,6 +2603,121 @@ struct LiveBuildingColourTests {
     }
 }
 
+@Suite struct TerrainDetailTests {
+    private let tile = TileMath.tile(latitude: 47.1265, longitude: 12.825, zoom: 14)
+    private var frame: LocalFrame {
+        let centre = TileMath.coordinate(pixelX: Double(tile.x * 256 + 128), pixelY: Double(tile.y * 256 + 128), zoom: 14)
+        return LocalFrame(origin: GeoPoint(latitude: centre.latitude, longitude: centre.longitude))
+    }
+    /// A straight road through the middle of the tile, a little oblique, so that every kind of block border occurs.
+    private func route(offsetNorth: Double = 0) -> LocalRoute {
+        let ends = [(-3000.0, offsetNorth - 700), (3000.0, offsetNorth + 700)].map { frame.geo(east: $0.0, north: $0.1) }
+        return LocalRoute(points: ends.map { GeoPoint(latitude: $0.latitude, longitude: $0.longitude) }, frame: frame)
+    }
+    /// Rough ground: neighbouring pixels differ by metres.
+    private func rough(_ gx: Int, _ gy: Int) -> Float {
+        let x = Float(gx & 1023), y = Float(gy & 1023)
+        return 1000 + 8 * sin(x * 0.9) + 6 * cos(y * 1.3) + 40 * sin(x * 0.05 + y * 0.03)
+    }
+
+    @Test func theGridIsFineNearTheRouteAndCoarserAway() {
+        let route = route(), detail = TerrainDetail(route: route, frame: frame, nearStep: 1)
+        var seen: Set<Int> = []
+        for north in stride(from: -800.0, through: 800, by: 20) {
+            for east in stride(from: -800.0, through: 800, by: 20) {
+                let geo = frame.geo(east: east, north: north)
+                let p = TileMath.pixel(latitude: geo.latitude, longitude: geo.longitude, zoom: 14)
+                let step = detail.step(blockX: Int(p.x) / 16, blockY: Int(p.y) / 16)
+                let distance = route.distanceToRoute(east: east, north: north, limit: 2000)
+                if distance < TerrainDetail.nearReach { #expect(step == 1) }
+                else if distance < TerrainDetail.middleReach { #expect(step <= 2) }
+                if distance > TerrainDetail.middleReach + 250 { #expect(step == TerrainDetail.farStep) }
+                seen.insert(step)
+            }
+        }
+        #expect(seen == [1, 2, 4])
+        let coarser = TerrainDetail(route: route, frame: frame, nearStep: 2)
+        #expect(coarser.step(blockX: tile.x * 16 + 8, blockY: tile.y * 16 + 8) == 2)
+    }
+
+    @Test func theMeshWithSeveralStepsHasNoGapsAndFacesUp() {
+        let detail = TerrainDetail(route: route(), frame: frame, nearStep: 1)
+        let mesh = TerrainMesh.build(tile: tile, detail: detail, frame: frame, skirt: 0, flipV: true, heightAt: rough)
+        // Every edge is used once in each direction by two triangles, except the outline of the tile.
+        var edges: [SIMD2<UInt32>: Int] = [:]
+        var area: Float = 0
+        for t in 0..<mesh.triangleCount {
+            let v = (0..<3).map { mesh.indices[3 * t + $0] }
+            for k in 0..<3 { edges[SIMD2(v[k], v[(k + 1) % 3]), default: 0] += 1 }
+            let a = mesh.positions[Int(v[0])], b = mesh.positions[Int(v[1])], c = mesh.positions[Int(v[2])]
+            let flat = ((b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)) / 2
+            #expect(flat > 0)
+            area += flat
+        }
+        func onOutline(_ i: UInt32, _ j: UInt32) -> Bool {
+            let a = mesh.uvs[Int(i)], b = mesh.uvs[Int(j)]
+            return (a.x == b.x && (a.x == 0 || a.x == 1)) || (a.y == b.y && (a.y == 0 || a.y == 1))
+        }
+        var open = 0
+        for (edge, count) in edges {
+            #expect(count == 1)
+            if edges[SIMD2(edge.y, edge.x)] == nil && !onOutline(edge.x, edge.y) { open += 1 }
+        }
+        #expect(open == 0)
+        let full = TerrainMesh.build(tile: tile, step: 256, frame: frame, baseHeight: 0, drop: 0, skirt: 0, flipV: true, heightAt: rough)
+        let xs = full.positions.map(\.x), zs = full.positions.map(\.z)
+        let expected = ((xs.max() ?? 0) - (xs.min() ?? 0)) * ((zs.max() ?? 0) - (zs.min() ?? 0))
+        #expect(abs(area / expected - 1) < 0.001)
+    }
+
+    @Test func theSamplerFollowsTheDrawnSurfaceAlsoWhereTheStepChanges() {
+        let detail = TerrainDetail(route: route(), frame: frame, nearStep: 1)
+        var sampler = TerrainSampler(frame: frame)
+        sampler.detail = detail
+        for dx in 0...1 { for dy in 0...1 {
+            let id = TileID(zoom: 14, x: tile.x + dx, y: tile.y + dy)
+            sampler.tiles[id] = HeightTile(id: id, heights: (0..<65_536).map { rough(id.x * 256 + $0 % 256, id.y * 256 + $0 / 256) })
+        } }
+        let mesh = TerrainMesh.build(tile: tile, detail: detail, frame: frame, skirt: 0, flipV: true, heightAt: rough)
+        var worst = 0.0
+        for t in 0..<mesh.triangleCount {
+            let v = (0..<3).map { mesh.positions[Int(mesh.indices[3 * t + $0])] }
+            for weights: SIMD3<Float> in [SIMD3(0.34, 0.33, 0.33), SIMD3(0.9, 0.05, 0.05), SIMD3(0.05, 0.9, 0.05), SIMD3(0.05, 0.05, 0.9)] {
+                let p = v[0] * weights.x + v[1] * weights.y + v[2] * weights.z
+                guard let h = sampler.nearHeight(east: Double(p.x), north: Double(-p.z)) else { Issue.record("no height"); return }
+                worst = max(worst, abs(h - Double(p.y)))
+            }
+        }
+        #expect(worst < 0.05, "the sampler is \(worst) m off the drawn surface")
+    }
+
+    @Test func neighbouringTilesMeetAtTheSameHeights() {
+        let detail = TerrainDetail(route: route(), frame: frame, nearStep: 1)
+        let west = TerrainMesh.build(tile: tile, detail: detail, frame: frame, skirt: 0, flipV: false, heightAt: rough)
+        let east = TerrainMesh.build(tile: tile.east, detail: detail, frame: frame, skirt: 0, flipV: false, heightAt: rough)
+        func border(_ mesh: MeshData, u: Float) -> [Float: Float] {
+            var out: [Float: Float] = [:]
+            for i in mesh.positions.indices where mesh.uvs[i].x == u { out[mesh.uvs[i].y] = mesh.positions[i].y }
+            return out
+        }
+        let a = border(west, u: 1), b = border(east, u: 0)
+        #expect(a.count > 64 && a == b)
+    }
+
+    @Test func theTrianglesAreAFractionOfTheFullGrid() {
+        let full = TerrainMesh.build(tile: tile, step: 1, frame: frame, baseHeight: 0, drop: 0, skirt: 25, flipV: true, heightAt: rough).triangleCount
+        func count(_ route: LocalRoute) -> Int {
+            TerrainMesh.build(tile: tile, detail: TerrainDetail(route: route, frame: frame, nearStep: 1), frame: frame, skirt: 25, flipV: true,
+                              heightAt: rough).triangleCount
+        }
+        let crossed = count(route()), away = count(route(offsetNorth: 5000))
+        print("terrain triangles: full \(full), tile with the road \(crossed), tile away from it \(away)")
+        #expect(full == 135_168)
+        #expect(crossed < full / 2)
+        #expect(away == 2 * 64 * 64 + 4 * 256)
+    }
+}
+
 @Suite struct CoarseTerrainTests {
     @Test func theLowestHeightAroundAVertexIsTaken() {
         // A ramp that rises one metre per pixel to the east: the lowest height in a square of 4 pixels around x = 10 is the one at x = 6.

@@ -494,6 +494,7 @@ final class PlaygroundScene {
         meshing = []
         if sampler == nil { sampler = TerrainSampler(frame: frame) }
         sampler?.steps[14] = settings.nearStep
+        sampler?.detail = route.map { TerrainDetail(route: $0, frame: frame, nearStep: settings.nearStep) }
 
         applyLookMaterials(environment)
         configurePrecipitation(settings.weather.precipitation)
@@ -1597,7 +1598,7 @@ final class PlaygroundScene {
                 let x = min(max(gx - id.x * 256, 0), 255), y = min(max(gy - id.y * 256, 0), 255)
                 return tile.heights[y * 256 + x]
             }
-            let mesh = TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, drop: ring.drop, skirt: ring.skirt, flipV: flip) { gx, gy in
+            func drawn(_ gx: Int, _ gy: Int) -> Float {
                 let height = raw(gx, gy)
                 guard let routeForHeights else { return height }
                 let position = pixelOrigin + pixelEast * Double(gx - id.x * 256) + pixelSouth * Double(gy - id.y * 256)
@@ -1607,6 +1608,12 @@ final class PlaygroundScene {
                 guard weight > 0 else { return height }
                 let lowest = CoarseTerrain.lowest(gx: gx, gy: gy, radius: step, stride: max(1, step / 4), sample: raw)
                 return height - (height - min(lowest, height)) * Float(weight)
+            }
+            let mesh: MeshData
+            if zoom == 14, let detail = snapshot.detail {
+                mesh = TerrainMesh.build(tile: id, detail: detail, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn)
+            } else {
+                mesh = TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, drop: ring.drop, skirt: ring.skirt, flipV: flip, heightAt: drawn)
             }
             let centre = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
             let merc = TileMath.mercatorMetersPerPixel(zoom: id.zoom)

@@ -1,6 +1,6 @@
 # ErgoLab live view: renderer architecture
 
-Status: 20 Dec 2026. This is the technical reference for the **detailed renderer** of the live view (the 3D scene that shows the ride). It collects the decisions, the restrictions and the features in one place.
+Status: 28 Dec 2026. This is the technical reference for the **detailed renderer** of the live view (the 3D scene that shows the ride). It collects the decisions, the restrictions and the features in one place.
 
 How this file relates to the others:
 
@@ -35,6 +35,7 @@ How this file relates to the others:
 | Light, shadow, fog and relief are **baked into textures on the CPU** (`GroundBaker`, `SkyBaker`) and into per-distance colour tables | No shader work, deterministic, testable in the Kit | Custom materials / Metal shaders | start of spike |
 | Fog without a shader: scenery entities are sorted into **5 distance bands**, each band has its own pre-mixed colour table | Works with `UnlitMaterial`; clear days cost nothing (no extra materials) | Per-vertex fog, post-processing | 18 Dec |
 | One flat-shaded mesh per **250 m route chunk** sharing one palette texture; plants are real geometry, no sprites | Few draw calls, one material, easy to rebuild a chunk when new map data arrives | Instancing, billboard trees | start of spike |
+| Terrain detail by the **distance to the route**, fixed per place | Same ground near the road with far fewer triangles; no popping, no rebuilding, the height lookup stays exact | Distance to the rider; error-driven grid (RTIN); `LevelOfDetailComponent` (objects would float when a level changes) | 28 Dec |
 | Terrain in three rings (zoom 14 / 12 / 10) that sit under each other (drop 0 / 12 / 40 m) with skirts | Cheap horizon, no gaps between rings | One uniform mesh, tiled LOD with morphing | start of spike |
 | The ride's road is **the route**, cut as a shallow trench into the fine terrain (0.8 m within 9 m, gone at 24 m) | The terrain triangles cut corners of the elevation data and covered the road | Raising the road, a road decal | 19 Dec |
 | `TerrainSampler` interpolates on the **same two triangles** as `TerrainMesh` (diagonal SW to NE) | A bilinear blend let objects hover or sink by metres on steep slopes | Bilinear height | 19 Dec |
@@ -150,9 +151,9 @@ Three kinds of request, all keyless, one at a time, in this order: land window u
 ## 7. Terrain renderer
 
 - **Rings:** zoom 14 (drop 0 m, skirt 25 m, haze 0), zoom 12 (drop 12 m, skirt 60 m, haze 30 %, texture stride 2), zoom 10 (drop 40 m, skirt 200 m, haze 62 %, texture stride 2). Coarse rings sit under the fine one and have skirts, so seams cannot show.
-- **Fine grid:** near step 1 (about 6.5 m between vertices; four times the triangles of step 2) is the default; the Playground switch turns it off for slower phones (settings are not stored between launches).
+- **Fine grid by distance to the route** (`TerrainDetail`, 28 Dec): a zoom 14 tile is cut into 16 x 16 blocks of 16 pixels; step 1 (about 6.5 m between vertices) within 150 m of the route, step 2 to 500 m, step 4 beyond. A full tile had 135,168 triangles; in the unit test a tile crossed by a straight road has 57,472 and one away from the road 9,216. The step depends on the route and not on the rider, so a tile never changes while riding and `TerrainSampler` (which asks the same `TerrainDetail`) returns the drawn surface everywhere. Where two steps meet, the finer block's border vertices lie on the coarser edge and the coarser triangles are split at them (watertight, tested). The Playground switch replaces step 1 by 2 near the road (settings are not stored between launches). **(device)**
 - **Road trench:** `SceneryRules.roadTrench` lowers the fine terrain 0.8 m within 9 m of the route, smoothly to nothing at 24 m.
-- **Coarse lowering** (`CoarseTerrain`): near the route a coarse vertex takes the lowest height around it (one grid step), fully within 2.5 km of the route for zoom 12 (gone at 4.5 km) and 6 km for zoom 10 (gone at 10 km), so a coarse triangle cannot cover the fine terrain; the distant skyline keeps its peaks.
+- **Coarse lowering** (`CoarseTerrain`): near the route a coarse vertex takes the lowest height around it (one grid step), fully within 2.5 km of the route for zoom 12 (gone at 4.5 km) and 6 km for zoom 10 (gone at 10 km), so a coarse triangle cannot cover the fine terrain; the distant skyline keeps its peaks. **Known fault (found 28 Dec, open):** `startMeshing` calls `distanceToRoute` with its default limit of 24 m, so the distance is never above 24 m, the lowering is full everywhere and distant peaks are lower than they should be. A fix needs a cheap distance for far places and changes the skyline.
 - **Ground texture** (`GroundBaker`): colour from land cover class, altitude, slope, noise, season and sun; relief shading and cast shadows baked in (shadows stop under heavy cloud via `sunVisibility`); haze per ring. Classes: forest floor, meadow, field patchwork, scrub, scree, rock, glacier, lake, ice in winter.
 - **Texture orientation:** `Settings.flipV` (default on) exists only because RealityKit's texture origin has not been confirmed on a device. Decision pending (open decision 5 in the plan).
 - **Mesh upload:** `MeshDescriptor` with positions, normals, uvs, triangles; a terrain tile is one `ModelEntity`.

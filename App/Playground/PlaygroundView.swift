@@ -222,7 +222,7 @@ struct PlaygroundView: View {
                     }
                 }
 
-                Toggle("Fine terrain grid (about 6 m, four times the triangles)", isOn: Binding(
+                Toggle("Fine terrain grid near the road (about 6 m)", isOn: Binding(
                     get: { model.settings.nearStep == 1 }, set: { model.settings.nearStep = $0 ? 1 : 2 }))
                 Toggle("Map beside the view", isOn: $showsMap)
                 HStack {

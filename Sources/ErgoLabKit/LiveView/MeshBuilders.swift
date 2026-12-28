@@ -177,21 +177,12 @@ public enum TerrainMesh {
             }
         }
         // Skirts: a ring of vertices lowered by `skirt`, joined to the edge in both directions.
-        var ring: [Int] = []
-        for i in 0..<n { ring.append(Int(index(i, 0))) }
-        for j in 0..<n { ring.append(Int(index(n, j))) }
-        for i in stride(from: n, to: 0, by: -1) { ring.append(Int(index(i, n))) }
-        for j in stride(from: n, to: 0, by: -1) { ring.append(Int(index(0, j))) }
-        let skirtStart = mesh.positions.count
-        for edge in ring {
-            mesh.positions.append(mesh.positions[edge] - SIMD3<Float>(0, skirt, 0))
-            mesh.uvs.append(mesh.uvs[edge])
-        }
-        for k in 0..<ring.count {
-            let a = UInt32(ring[k]), b = UInt32(ring[(k + 1) % ring.count])
-            let ad = UInt32(skirtStart + k), bd = UInt32(skirtStart + (k + 1) % ring.count)
-            mesh.indices += [a, b, bd, a, bd, ad, a, bd, b, a, ad, bd]
-        }
+        var ring: [UInt32] = []
+        for i in 0..<n { ring.append(index(i, 0)) }
+        for j in 0..<n { ring.append(index(n, j)) }
+        for i in stride(from: n, to: 0, by: -1) { ring.append(index(i, n)) }
+        for j in stride(from: n, to: 0, by: -1) { ring.append(index(0, j)) }
+        addSkirt(to: &mesh, ring: ring, depth: skirt)
         return mesh
     }
 }
