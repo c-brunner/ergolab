@@ -48,8 +48,13 @@ public enum ReflectionGraph {
         return SIMD2(turn < 0 ? turn + 1 : turn, (asin(min(max(d.y, -1), 1)) * 180 / .pi + 10) / 100)
     }
 
-    private struct Builder {
+    /// Writes the nodes of a material.
+    struct Builder {
+        /// The path of the material.
+        var root = ReflectionGraph.materialPath
         var nodes: [String] = []
+
+        init(root: String = ReflectionGraph.materialPath) { self.root = root }
 
         /// Adds a node; every input is "type name = value" or "type name -> output". Gives back the path of its (first) output.
         mutating func add(_ id: String, _ outputs: [(type: String, name: String)], _ inputs: [String]) -> String {
@@ -67,7 +72,7 @@ public enum ReflectionGraph {
             for output in outputs { lines.append("            \(output.type) outputs:\(output.name)") }
             lines.append("        }")
             nodes.append(lines.joined(separator: "\n"))
-            return "\(ReflectionGraph.materialPath)/\(name).outputs:"
+            return "\(root)/\(name).outputs:"
         }
 
         mutating func number(_ id: String, _ inputs: [String]) -> String { add(id, [("float", "out")], inputs) + "out" }

@@ -44,6 +44,16 @@ public enum WeatherChoice: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
+    /// How far the wind moves the tips of the grass (m).
+    public var grassSway: Float {
+        switch self {
+        case .thunderstorm: return 0.16
+        case .rain, .overcast: return 0.09
+        case .foggy: return 0.02
+        default: return 0.055
+        }
+    }
+
     /// Whether lightning flashes and thunder rolls (see `Thunderstorm`).
     public var hasLightning: Bool { self == .thunderstorm }
 }

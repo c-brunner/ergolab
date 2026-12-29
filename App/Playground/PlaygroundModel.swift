@@ -21,6 +21,8 @@ final class PlaygroundModel {
         var nearStep = 1
         /// Plants per area, 0.1 ... 1.
         var plantDensity = 1.0
+        /// Tufts of real blades beside the way near the rider, moving in the wind (`GrassMesh`).
+        var denseGrass = true
         /// Test: trees, houses and the rider cast shadows on the ground and the road (`PlaygroundScene.groundMaterial`).
         var sunShadows = false
         /// Test: the sky is mirrored in lakes, rivers and the wet road (`ReflectionGraph`).

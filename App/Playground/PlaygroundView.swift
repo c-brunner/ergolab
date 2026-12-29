@@ -249,6 +249,7 @@ struct PlaygroundView: View {
                     Slider(value: $model.settings.plantDensity, in: 0.1...1)
                     Text("\(Int(model.settings.plantDensity * 100)) %").font(.caption.monospacedDigit()).frame(width: 48, alignment: .trailing)
                 }
+                Toggle("Dense grass beside the way", isOn: $model.settings.denseGrass)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)
 
                 HStack {

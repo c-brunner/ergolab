@@ -52,7 +52,7 @@ Legal note: take the *general approach* only. Do not copy the worlds, rider mode
 **Look recipe distilled from these (the "Stylised" default):**
 1. **The road is the hero**: wide, dark, fine crack texture, clear lines; width from the real road. Marking style follows the country of the course (white dashed centre line in Austria; double yellow where that is the local style).
 2. **Layered mountains in the distance**: coarse far terrain out to many kilometres, three or four haze bands (atmospheric perspective), warm light on one side, cool shade on the other. Cheap, because far terrain is coarse.
-3. **Grass that reads as grass**: saturated, chunky blade cards, densest next to the road, sprinkled with flowers.
+3. **Grass that reads as grass**: saturated, chunky blade cards, densest next to the road, sprinkled with flowers. *(Built 29 Dec: `GrassMesh`, blades in the colour of the ground, moving in the wind.)*
 4. **Rock with character**: large faceted slabs with visible layering, a slope-driven rock material on steep ground, boulders near the path.
 5. **Slightly stylised conifers** with layered skirts; bare scrub in cold areas; snow patches on rock by altitude and slope.
 6. **Light does the work**: low sun, warm rim light, long soft shadows, haze, gradient sky with a few soft clouds.
@@ -371,7 +371,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 | Procedural ground by altitude, slope, season and sun; sky; time of day; season Auto or forced | Done | Ground colour from OpenStreetMap land cover (forest, meadow, scree, rock, glacier, water, urban) |
 | Road ribbon, surfaces, guard rails, marker posts, junctions, roundabouts, bridges | Done, not all seen on a device | Surface from the map, streets with stop lines and crossings, bridges (levelled road, slab, piers), kilometre signs |
 | Running surfaces (phase 3: mountain, woods, rock roads) | Built 28 Dec, seen in the simulator | Ten kinds of path from the map, stones, roots, ferns, marks; sound by surface, dust and spray since 28 Dec; stairs, grass tracks, sand, mud and puddles in rain since 29 Dec |
-| Trees, bushes, flowers, rocks | Done | Kinds by altitude; the density follows the quality setting |
+| Trees, bushes, flowers, rocks, dense grass beside the way | Done | Dense grass since 29 Dec, not seen on a device; kinds by altitude; the density follows the quality setting |
 | Water (lakes, rivers) | Done, being refined | Flat lakes, draped slopes, big lakes in rows, houses cut out of the surface; never on hillsides |
 | Buildings | Done (phase 5 started early) | Storeys, roofs with overhangs, windows, doors, wall textures, churches, street lamps |
 | Cyclist and runner figures | Done | Lofted, shaded limbs; about 8,000 / 5,500 triangles per pose mesh |

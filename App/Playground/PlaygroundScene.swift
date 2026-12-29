@@ -232,6 +232,22 @@ final class PlaygroundScene {
     private var streamEntities: [Int: ModelEntity] = [:]
     private var streamMaterials: [Int: any Material] = [:]
     private var streamClock = 0.0
+    // Dense grass beside the way, in pieces of `GrassMesh.length` near the rider
+    private struct GrassPiece { var entity: ModelEntity?; var triangles = 0; var hasDetails = false; var hasLand = false; var isStale = false }
+    private var grassPieces: [Int: GrassPiece] = [:]
+    private var grassBuilding = false
+    private var grassRetryAfter: [Int: Date] = [:]
+    /// What stands in the way of the grass, by detail piece, with what was known when it was made.
+    private var grassObstacles: [Int: (hasDetails: Bool, hasLand: Bool, obstacles: GrassMesh.Obstacles)] = [:]
+    /// The drawn colours of the finest terrain tiles.
+    private var groundPictures: [TileID: GroundPicture] = [:]
+    /// Goes up with every fine tile that is drawn: grass that was being built meanwhile is built once more.
+    private var groundSerial = 0
+    /// The materials with moving blades (unlit, lit), loaded once; what went wrong with them (for the report). Without them the grass stands still.
+    private var grassMaterials: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
+    private var grassLoading = false
+    private var grassProblem: String?
+    private var grassMilliseconds = 0.0
     private var waterFords: [Int: [ClosedRange<Double>]] = [:]
     private var waterBuilding: Set<Int> = []
     private var waterTileCount: [Int: Int] = [:]
@@ -405,6 +421,7 @@ final class PlaygroundScene {
     private func resetSurfaces() {
         puffs.reset()
         clearConfetti()
+        grassObstacles = [:]
         windowWays = [:]
         detailWays = [:]
         waySamples = [:]
@@ -596,6 +613,11 @@ final class PlaygroundScene {
         waterEntities = [:]
         for entity in streamEntities.values { entity.removeFromParent() }
         streamEntities = [:]
+        for piece in grassPieces.values { piece.entity?.removeFromParent() }
+        grassPieces = [:]
+        grassBuilding = false
+        grassRetryAfter = [:]
+        groundPictures = [:]
         waterFords = [:]
         waterComplete = [:]
         waterBuilding = []
@@ -1648,6 +1670,7 @@ final class PlaygroundScene {
                 if isReadyToMesh(id) { startMeshing(id) }
             }
             updateChunks()
+            updateGrass()
         }
     }
 
@@ -2008,6 +2031,7 @@ final class PlaygroundScene {
             chunks[index] = nil
             chunkTriangles[index] = nil
         }
+        grassObstacles = [:]
         // A chunk that is being built right now has the old profile: it is dropped when it is finished (`finishChunk`).
         for range in surfaces.changes(from: old, length: route.totalMeters) {
             for id in route.tiles(from: range.lowerBound - 30, to: range.upperBound + 30, frame: frame, zoom: 14)
@@ -2507,6 +2531,14 @@ final class PlaygroundScene {
                 terrainRoot.addChild(entity)
                 terrainEntities[id] = entity
                 terrainTriangles[id] = mesh.triangleCount
+                if id.zoom == 14 {
+                    groundPictures[id] = GroundPicture(size: size, pixels: pixels)
+                    groundSerial += 1
+                    if let route, let frame {
+                        for k in Array(grassPieces.keys) where route.tiles(from: Double(k) * GrassMesh.length - 20, to: Double(k + 1) * GrassMesh.length + 20, frame: frame,
+                                                                           zoom: 14, sampleEvery: 20).contains(id) { grassPieces[k]?.isStale = true }
+                    }
+                }
                 cutCoarseTiles()
             } catch {
                 model.errorText = "Terrain tile \(id.path): \(error.localizedDescription)"
@@ -2540,7 +2572,117 @@ final class PlaygroundScene {
         terrainTriangles[id] = nil
         coarseTiles[id] = nil
         coarseMaterials[id] = nil
+        groundPictures[id] = nil
         staleTerrain.remove(id)
+    }
+
+    // MARK: Grass beside the way
+
+    private func loadGrassMaterials() {
+        guard grassMaterials == nil, !grassLoading, grassProblem == nil else { return }
+        grassLoading = true
+        Task {
+            do {
+                var unlit = try await ShaderGraphMaterial(named: GrassGraph.materialPath, from: Data(GrassGraph.usda().utf8))
+                var lit = try await ShaderGraphMaterial(named: GrassGraph.materialPath, from: Data(GrassGraph.usda(lit: true).utf8))
+                unlit.faceCulling = .none
+                lit.faceCulling = .none
+                grassMaterials = (unlit, lit)
+            } catch { grassProblem = String(describing: error) }
+            grassLoading = false
+        }
+    }
+
+    private func grassMaterial(_ texture: TextureResource) -> any Material {
+        if let grassMaterials {
+            var material = shadowShare > 0 ? grassMaterials.lit : grassMaterials.unlit
+            do {
+                try material.setParameter(name: GrassGraph.textureInput, value: .textureResource(texture))
+                try material.setParameter(name: GrassGraph.windInput, value: .float(model.settings.weather.grassSway))
+                if shadowShare > 0 { try material.setParameter(name: GrassGraph.glowInput, value: .float(1 - shadowShare)) }
+                return material
+            } catch { grassProblem = String(describing: error) }
+        }
+        let still = groundMaterial(tint: 1, texture: .init(texture, sampler: Self.edgeSampler))
+        if var plain = still as? UnlitMaterial { plain.faceCulling = .none; return plain }
+        if var lit = still as? PhysicallyBasedMaterial { lit.faceCulling = .none; return lit }
+        return still
+    }
+
+    /// Keeps the pieces near the rider, builds one more when one is missing or out of date (the old one stays until the new one is ready).
+    private func updateGrass() {
+        guard model.settings.denseGrass, let route, let frame, let sampler, let environment else { return }
+        loadGrassMaterials()
+        guard !grassLoading else { return }
+        let first = Int(max(0, distance - GrassMesh.behind) / GrassMesh.length)
+        let last = Int(min(distance + GrassMesh.ahead, route.totalMeters - 0.01) / GrassMesh.length)
+        guard last >= first else { return }
+        for (k, piece) in grassPieces where k < first || k > last {
+            piece.entity?.removeFromParent()
+            grassPieces[k] = nil
+        }
+        guard !grassBuilding else { return }
+        func known(_ k: Int) -> (j: Int, details: OSMData?, land: OSMData?) {
+            let middle = (Double(k) + 0.5) * GrassMesh.length, j = OSMDetails.index(atDistance: middle, route: route)
+            return (j, osmDetailData[j], osmWater[OSMWindows.index(atDistance: middle, route: route)])
+        }
+        let now = Date(), current = min(max(first, Int(distance / GrassMesh.length)), last)
+        let order = Array(current...last) + Array(first..<current)
+        func isDue(_ k: Int) -> Bool {
+            if let retry = grassRetryAfter[k], retry > now { return false }
+            guard let piece = grassPieces[k] else { return true }
+            let data = known(k)
+            return piece.isStale || piece.hasDetails != (data.details != nil) || piece.hasLand != (data.land != nil)
+        }
+        guard let k = order.first(where: { grassPieces[$0] == nil && isDue($0) }) ?? order.first(where: isDue) else { return }
+        let data = known(k), hasDetails = data.details != nil, hasLand = data.land != nil
+        var ready: GrassMesh.Obstacles?
+        if let made = grassObstacles[data.j], made.hasDetails == hasDetails, made.hasLand == hasLand { ready = made.obstacles }
+        grassPieces[k]?.isStale = false
+        grassBuilding = true
+        let params = SceneryParams(season: environment.season, latitude: environment.latitude, baseHeight: 0, surface: model.settings.surface, seed: 7,
+                                   density: model.settings.plantDensity, surfaces: surfaces, isWet: model.settings.weather.precipitation == .rain)
+        let pictures = groundPictures, snapshot = sampler, land = landCover, started = generation, serial = courseSerial, way = surfaces, ground = groundSerial
+        Task.detached(priority: .utility) {
+            let began = Date()
+            let obstacles = ready ?? GrassMesh.Obstacles(details: data.details, land: data.land, route: route, surfaces: way)
+            let piece = GrassMesh.build(route: route, index: k, params: params, landCover: land, obstacles: obstacles,
+                                        heightAt: { snapshot.nearHeight(east: $0, north: $1) }) { east, north in
+                let g = frame.geo(east: east, north: north), p = TileMath.pixel(latitude: g.latitude, longitude: g.longitude, zoom: 14)
+                let x = Int(floor(p.x / 256)), y = Int(floor(p.y / 256))
+                return pictures[TileID(zoom: 14, x: x, y: y)]?.colour(p.x / 256 - Double(x), p.y / 256 - Double(y))
+            }
+            await self.finishGrass(k, piece, GrassPiece(hasDetails: hasDetails, hasLand: hasLand), data.j, obstacles, way, ground, Date().timeIntervalSince(began), started, serial)
+        }
+    }
+
+    private func finishGrass(_ k: Int, _ built: GrassMesh.Piece?, _ state: GrassPiece, _ j: Int, _ obstacles: GrassMesh.Obstacles, _ way: RouteSurfaces,
+                             _ ground: Int, _ seconds: Double, _ started: Int, _ serial: Int) {
+        guard started == generation, serial == courseSerial else { return }          // (`rebuildAll` has cleared `grassBuilding`)
+        grassMilliseconds = max(grassMilliseconds, seconds * 1000)
+        if way == surfaces { grassObstacles = grassObstacles.filter { abs($0.key - j) <= 1 }; grassObstacles[j] = (state.hasDetails, state.hasLand, obstacles) }
+        guard let built else {
+            grassBuilding = false
+            grassRetryAfter[k] = Date().addingTimeInterval(1.5)          // the ground there is not drawn yet
+            return
+        }
+        enqueue("grass \(k)") { [self] in
+            grassBuilding = false
+            guard started == generation else { return }
+            var state = state
+            state.isStale = way != surfaces || ground != groundSerial
+            grassRetryAfter[k] = nil
+            grassPieces[k]?.entity?.removeFromParent()
+            if !built.mesh.isEmpty, let texture = try? makeTexture(rgba: built.pixels, width: GrassMesh.textureWidth, height: GrassMesh.textureHeight, mipmaps: false),
+               let mesh = try? MeshResource.generate(from: [descriptor(built.mesh, name: "grass \(k)", facesSun: true)]) {
+                let entity = ModelEntity(mesh: mesh, materials: [grassMaterial(texture)])
+                receiveShadows(entity)
+                sceneryRoot.addChild(entity)
+                state.entity = entity
+                state.triangles = built.mesh.triangleCount
+            }
+            grassPieces[k] = state
+        }
     }
 
     // MARK: Work queue
@@ -2792,8 +2934,9 @@ final class PlaygroundScene {
         let terrainTotal = terrainTriangles.values.reduce(0, +)
         let waterTotal = chunkTriangles.filter { $0.key < 0 }.values.reduce(0, +)
         let sceneryTotal = chunkTriangles.filter { $0.key >= 0 }.values.reduce(0, +)
-        let triangles = terrainTotal + sceneryTotal + waterTotal
-        trianglesText = "terrain \(terrainTotal / 1000)k, road and plants \(sceneryTotal / 1000)k, water and buildings \(waterTotal / 1000)k"
+        let grassTotal = grassPieces.values.reduce(0) { $0 + $1.triangles }
+        let triangles = terrainTotal + sceneryTotal + waterTotal + grassTotal
+        trianglesText = "terrain \(terrainTotal / 1000)k, road and plants \(sceneryTotal / 1000)k, water and buildings \(waterTotal / 1000)k, grass \(grassTotal / 1000)k"
         var loading = 0, loaded = 0
         for status in tileStatus.values {
             switch status {
@@ -2876,6 +3019,7 @@ final class PlaygroundScene {
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
         Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
+        Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
