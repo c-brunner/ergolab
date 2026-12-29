@@ -76,6 +76,9 @@ final class PlaygroundScene {
     private var isShown = true
     // Dust, spray or snow behind the rider: a fixed set of soft discs that face the camera.
     private var puffs = GroundPuffs()
+    /// The confetti at the finish: when it was fired, and an entity for each piece while it is there.
+    private var confetti: (pieces: FinishConfetti, time: Double)?
+    private var confettiEntities: [ModelEntity] = []
     private var puffEntities: [ModelEntity] = []
     /// The materials of the puffs from hardly visible to full, for each kind (`puffMaterial`).
     private var puffMaterials: [GroundPuffKind: [UnlitMaterial]] = [:]
@@ -380,6 +383,7 @@ final class PlaygroundScene {
 
     private func resetSurfaces() {
         puffs.reset()
+        clearConfetti()
         windowWays = [:]
         detailWays = [:]
         waySamples = [:]
@@ -1206,6 +1210,7 @@ final class PlaygroundScene {
             lastHeading = nil
             osmWaitStart = nil
             puffs.reset()
+            clearConfetti()
         }
 
         let distanceBefore = distance, phaseBefore = crankPhase
@@ -1243,6 +1248,7 @@ final class PlaygroundScene {
         updateRotors(dt: dt)
         updatePicture()
         updateLifts(dt: dt)
+        updateConfetti(from: distanceBefore, dt: dt)
 
         metricsClock += dt
         if metricsClock >= 0.5 {
@@ -1282,6 +1288,51 @@ final class PlaygroundScene {
         guard metricsClock + dt >= 0.5 else { return }         // (the report is written now)
         rideText = "\(ground.rawValue) (tyres \(mix?.rolling ?? 0), wind \(mix?.wind ?? 0), step \(mix?.step ?? 0)), \(sound.state), "
             + "\(sound.stepsPlayed) steps played, \(kind.map(\.rawValue) ?? "no dust"), \(puffs.puffs.count(where: \.isAlive)) puffs"
+    }
+
+    private func clearConfetti() {
+        confetti = nil
+        for entity in confettiEntities { entity.removeFromParent() }
+        confettiEntities = []
+    }
+
+    /// Fires the confetti when the rider reaches the finish, and moves the pieces.
+    private func updateConfetti(from before: Double, dt: Double) {
+        guard let route, let environment else { return }
+        let shot = route.totalMeters - FinishConfetti.trigger
+        if model.isPlaying, before < shot, distance >= shot, tunnelDark < 0.5 {
+            clearConfetti()
+            let end = route.totalMeters, place = route.point(at: end), tangent = route.tangent(at: end - 1)
+            let keptGround = lastGround
+            let height = roadHeight(east: place.x, north: place.y, at: end)
+            lastGround = keptGround          // (the rider is not there yet)
+            let pieces = FinishConfetti(centre: SIMD3(Float(place.x), Float(height), Float(-place.y)), along: SIMD2(Float(tangent.x), Float(-tangent.y)),
+                                        halfRoad: Float(surfaces.width(at: end) / 2))
+            let light = SunLight.unlitFactor(elevation: environment.sunElevation), mesh = MeshResource.generatePlane(width: 1, height: 1)
+            let materials = FinishConfetti.colours.map { colour in
+                var material = UnlitMaterial(color: UIColor(red: CGFloat(colour.x * light), green: CGFloat(colour.y * light), blue: CGFloat(colour.z * light), alpha: 1))
+                material.faceCulling = .none
+                return material
+            }
+            confettiEntities = pieces.pieces.map { piece in
+                let entity = ModelEntity(mesh: mesh, materials: [materials[piece.colour]])
+                entity.scale = SIMD3(piece.size.x, piece.size.y, 1)
+                entity.isEnabled = false
+                root.addChild(entity)
+                return entity
+            }
+            confetti = (pieces, 0)
+        }
+        guard var current = confetti else { return }
+        current.time += dt
+        confetti = current
+        guard current.time < FinishConfetti.duration else { clearConfetti(); return }
+        for (index, entity) in confettiEntities.enumerated() {
+            guard let pose = current.pieces.pose(index, at: current.time) else { continue }
+            entity.position = pose.position
+            entity.orientation = pose.orientation
+            entity.isEnabled = true
+        }
     }
 
     /// Every puff has an entity of its own, made when it is first needed and hidden when the puff is gone.
