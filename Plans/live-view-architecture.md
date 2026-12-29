@@ -200,6 +200,8 @@ Determinism: positions, kinds, colours, storeys, shutters, chimneys all come fro
 
 - **Picture effects (test, switch off by default):** `PictureEffect` (`PostProcessEffect`) runs the passes of `PictureShader` (Kit, Metal code as text, compiled at run time): contact shadows at half size, sun rays at quarter size, then both on the picture with own edge smoothing, contrast and colour. Restriction: RealityKit gives the depth only with `antialiasing = .none` (otherwise it is all 0). Set only when the switch changes (`applyEffects`), because a new effect compiles again. No `.metal` file: the Metal compiler is a separate Xcode download. **(device: frame rate, heat, flicker of edges while riding)**
 - **Sky in water and wet roads (test, switch off by default):** `mirrorMaterial` sets the values of a `ShaderGraphMaterial` made from the USD text of `ReflectionGraph` (Kit): line of sight mirrored per pixel, looked up in the sky and cloud textures, Schlick share, noise ripples and puddles, fog as a value. Water has a haze kind of its own (`HazeKind.water`). Restriction: only the sky is in the mirror. **(device: frame rate, look)**
+- **Lit surfaces (test, needs sun shadows):** `surfacesLit`; objects and walls get their real normals, no glow, roughness 0.8, specular 0.08 and the light of `skyLight` (`SkyBaker.surroundings` as environment picture). No clear gain over the shadow test in the simulator; normal maps only if the owner keeps it.
+- **Occlusion culling (test):** `OcclusionCullingComponent`, 0 to 7 % less graphics time in the simulator (noise). **(device)**
 
 ## 10. Sky and weather
 

@@ -155,6 +155,11 @@ final class PlaygroundScene {
         entity.components.set(ImageBasedLightComponent(source: .none))
         return entity
     }()
+    /// The light of the sky for lit surfaces (`litSurfaces`), and whether they are lit at the moment.
+    private let skyLight = Entity()
+    private var surfacesLit: Bool { model.settings.litSurfaces && shadowShare > 0 }
+    /// Strength of the sky light (a power of two), so that the shade is as bright as without lit surfaces.
+    private static let skyLightExponent: Float = 0
     private var objectMaterial: (any Material)?
     /// The cyclist and the runner: bright, saturated colours carried by a glow of their own (the sun light is dimmed so that the sum does not wash out), never fogged or toned by the season.
     /// Unlit: the colours of the figure are shown as they are (lit, they were washed out by sun and tone mapping).
@@ -305,6 +310,7 @@ final class PlaygroundScene {
         bolt.isEnabled = false
         root.addChild(sun)
         root.addChild(noEnvironment)
+        root.addChild(skyLight)
         sky.addChild(sunDisc)
         root.addChild(sky)
         root.addChild(cloudSky)
@@ -613,6 +619,8 @@ final class PlaygroundScene {
         sampler?.steps[14] = settings.nearStep
         sampler?.detail = route.map { TerrainDetail(route: $0, frame: frame, nearStep: settings.nearStep) }
 
+        camera.components.set(OcclusionCullingComponent(isEnabled: settings.occlusionCulling))
+        root.components.set(OcclusionCullingComponent(isEnabled: settings.occlusionCulling))
         applyLookMaterials(environment)
         configurePrecipitation(settings.weather.precipitation)
         configureStorm(on: settings.weather.hasLightning)
@@ -633,6 +641,10 @@ final class PlaygroundScene {
         mirrorSky = nil
         waterMaterials = [:]
         if settings.reflections { loadMirror() }
+        if surfacesLit, let image = try? makeImage(rgba: SkyBaker.surroundings(sky: skyPixels, width: 1024, height: 384), width: 256, height: 128, alpha: false),
+           let resource = try? EnvironmentResource(equirectangular: image, options: .init()) {
+            skyLight.components.set(ImageBasedLightComponent(source: .single(resource), intensityExponent: Self.skyLightExponent))
+        }
         if let texture = try? makeTexture(rgba: skyPixels, width: 1024, height: 384, mipmaps: false) {
             mirrorSky = (texture, nil)
             var material = UnlitMaterial()
@@ -698,7 +710,8 @@ final class PlaygroundScene {
     /// The material of the finest terrain and the road. With shadows on, `shadowShare` of its brightness comes from the sun and the rest is a glow
     /// of its own; the mesh has normals that point at the sun everywhere (`receiveShadows`), because the textures hold the relief shading
     /// already. So ground in the sun looks as it does unlit, and only shadows change it.
-    private func groundMaterial(tint: Float, texture: MaterialParameters.Texture) -> any Material {
+    /// `lit`: all of its light comes from the sun and the sky (walls, with `litSurfaces`).
+    private func groundMaterial(tint: Float, texture: MaterialParameters.Texture, lit: Bool = false) -> any Material {
         let colour = UIColor(white: CGFloat(tint), alpha: 1)
         guard shadowShare > 0 else {
             var material = UnlitMaterial()
@@ -707,11 +720,11 @@ final class PlaygroundScene {
         }
         var material = PhysicallyBasedMaterial()
         material.baseColor = .init(tint: colour, texture: texture)
-        material.emissiveColor = .init(color: .black, texture: texture)          // (a colour would be used in place of the texture)
-        material.emissiveIntensity = (1 - shadowShare) * SunLight.linear(tint)
-        material.roughness = .init(floatLiteral: 1)
+        if !lit { material.emissiveColor = .init(color: .black, texture: texture) }          // (a colour would be used in place of the texture)
+        material.emissiveIntensity = lit ? 0 : (1 - shadowShare) * SunLight.linear(tint)
+        material.roughness = .init(floatLiteral: lit ? 0.85 : 1)
         material.metallic = .init(floatLiteral: 0)
-        material.specular = .init(floatLiteral: 0)
+        material.specular = .init(floatLiteral: lit ? 0.08 : 0)
         return material
     }
 
@@ -737,16 +750,16 @@ final class PlaygroundScene {
     /// shadows like the ground does (`descriptor(receives:)`).
     private func objectTableMaterial(_ environment: LiveEnvironment, factor: Float) -> (any Material)? {
         guard shadowShare > 0 else { return nil }
-        let table = ObjectPalette.shadowTable(ObjectPalette.shadedRGBA(season: environment.season, factor: factor), share: shadowShare)
+        let table = ObjectPalette.shadowTable(ObjectPalette.shadedRGBA(season: environment.season, factor: factor), share: surfacesLit ? 1 : shadowShare)
         guard let glow = try? makeTexture(rgba: table.glow, width: ObjectPalette.count, height: 2, mipmaps: false),
               let sunlit = try? makeTexture(rgba: table.sunlit, width: ObjectPalette.count, height: 2, mipmaps: false) else { return nil }
         var material = PhysicallyBasedMaterial()
         material.baseColor = .init(tint: .white, texture: .init(sunlit))
         material.emissiveColor = .init(color: .black, texture: .init(glow))
         material.emissiveIntensity = 1
-        material.roughness = .init(floatLiteral: 1)
+        material.roughness = .init(floatLiteral: surfacesLit ? 0.8 : 1)
         material.metallic = .init(floatLiteral: 0)
-        material.specular = .init(floatLiteral: 0)
+        material.specular = .init(floatLiteral: surfacesLit ? 0.08 : 0)
         return material
     }
 
@@ -872,13 +885,17 @@ final class PlaygroundScene {
         wallPixelCache[index] = pixels
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
         guard let texture = try? makeTexture(rgba: pixels, width: WallTexture.size, height: WallTexture.size, mipmaps: true) else { return nil }
-        let material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture))
+        let material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
         wallMaterials[key] = material
         return material
     }
 
     private func registerHaze(_ entity: ModelEntity, kind: HazeKind) {
-        if shadowShare > 0 { entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: noEnvironment)) }
+        if shadowShare > 0 {
+            var takesSky = surfacesLit
+            if case .road = kind { takesSky = false }
+            entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: takesSky ? skyLight : noEnvironment))
+        }
         guard environment?.sky.hasObjectHaze == true else { return }
         var target = HazeTarget(entity: entity, kind: kind)
         applyHaze(&target)
@@ -2543,14 +2560,14 @@ final class PlaygroundScene {
         d.positions = MeshBuffers.Positions(data.positions)
         if facesSun, shadowShare > 0, let environment {
             d.normals = MeshBuffers.Normals([SIMD3<Float>](repeating: environment.sunDirection, count: data.positions.count))
-        } else if receives, !shaded, shadowShare > 0, let environment {
+        } else if receives, !shaded, shadowShare > 0, !surfacesLit, let environment {
             d.normals = MeshBuffers.Normals(data.normals.map { SunLight.facing(normal: $0, sun: environment.sunDirection) })
         } else if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
         if shaded, shadowShare > 0, let environment, data.normals.count == data.uvs.count {
             var uvs = data.uvs, normals = data.normals
             for index in uvs.indices {
                 uvs[index].y = tableRow(receives ? 0.75 : 0.25)
-                if receives { normals[index] = SunLight.facing(normal: normals[index], sun: environment.sunDirection) }
+                if receives, !surfacesLit { normals[index] = SunLight.facing(normal: normals[index], sun: environment.sunDirection) }
             }
             d.normals = MeshBuffers.Normals(normals)
             d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
@@ -2585,13 +2602,18 @@ final class PlaygroundScene {
     private struct TextureFailure: LocalizedError { var errorDescription: String? { "Could not create a texture." } }
 
     private func makeTexture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool, alpha: Bool = false) throws -> TextureResource {
+        let image = try makeImage(rgba: rgba, width: width, height: height, alpha: alpha)
+        let options = TextureResource.CreateOptions(semantic: .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none)
+        return try TextureResource(image: image, withName: nil, options: options)
+    }
+
+    private func makeImage(rgba: [UInt8], width: Int, height: Int, alpha: Bool) throws -> CGImage {
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
                                   bitmapInfo: CGBitmapInfo(rawValue: (alpha ? CGImageAlphaInfo.last : CGImageAlphaInfo.noneSkipLast).rawValue), provider: provider, decode: nil,
                                   shouldInterpolate: true, intent: .defaultIntent) else { throw TextureFailure() }
-        let options = TextureResource.CreateOptions(semantic: .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none)
-        return try TextureResource(image: image, withName: nil, options: options)
+        return image
     }
 
     // MARK: Measurements
@@ -2690,7 +2712,7 @@ final class PlaygroundScene {
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
         Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
-        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on") : "off")
+        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB

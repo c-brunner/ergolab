@@ -276,9 +276,9 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 
 | Technique | Verdict | Reason |
 |---|---|---|
-| Level of detail, occlusion culling | First | Aimed at the triangle count. Terrain detail by distance to the route is built (28 Dec); so are simpler plants beyond 200 m; `OcclusionCullingComponent` (iOS 27) is still to be tried |
+| Level of detail, occlusion culling | Built | Terrain detail by distance to the route and simpler plants beyond 200 m (28 Dec). `OcclusionCullingComponent`: Playground switch "Skip hidden things (test)", off; 0 to 7 % less graphics time in the simulator, within the noise (29 Dec) |
 | Shadow map | Test built (28 Dec) | Playground switch "Sun shadows (test)", off: ground and road receive, 120 m, colours unchanged in the simulator; to be judged on the device (frame rate, heat, flicker) |
-| PBR | Test with the shadow map | Matte, on road, near ground, figure and houses only; `ToneMappingComponent` (iOS 27) against the washed-out look of 19 Dec |
+| PBR | Test built (29 Dec), no clear gain | Playground switch "Lit surfaces, with sun shadows (test)", off: looks almost like the shadow test; `ToneMappingComponent` changed nothing visible. You decide on the device whether it stays |
 | Instancing | Yes | `MeshInstancesComponent` for trees, posts, lamps, furniture: less memory and shorter uploads, not fewer triangles; one batch per material (fog band, season) |
 | Bloom, contact shadows, light grading | Test built (29 Dec) | `BloomComponent` had no effect in the simulator, but an own effect on the finished picture works: Playground switch "Picture effects (test)", off; to be judged on the device (frame rate, heat, edges) |
 | Normal maps | Later | Only if PBR stays; road, walls, water |
@@ -290,7 +290,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 
 **Order:** (1) terrain triangles and level of detail for the plants: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat: the shadow part is built (28 Dec, before (2) and (3), because it does not depend on them), PBR surfaces are not; (5) normal maps if the lit look wins (bloom: tried and left out). If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
 
-**Order since 29 Dec** (you asked for the rest of the table): picture effects (built), sky reflection on water and wet roads (built), `OcclusionCullingComponent`, confetti at the finish (built), PBR test, instancing as a measured try. **Frame cap: blocked**, `RealityView` has no public setting for the frame rate.
+**Order since 29 Dec** (you asked for the rest of the table): picture effects (built), sky reflection on water and wet roads (built), `OcclusionCullingComponent` (built), confetti at the finish (built), PBR test (built), instancing as a measured try. **Frame cap: blocked**, `RealityView` has no public setting for the frame rate.
 
 ## 8. Fit with the app
 

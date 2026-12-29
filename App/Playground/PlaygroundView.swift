@@ -237,6 +237,8 @@ struct PlaygroundView: View {
                     get: { model.settings.nearStep == 1 }, set: { model.settings.nearStep = $0 ? 1 : 2 }))
                 Toggle("Ride sounds (tyres, steps, wind)", isOn: $model.rideSounds)
                 Toggle("Sun shadows (test)", isOn: $model.settings.sunShadows)
+                Toggle("Lit surfaces, with sun shadows (test)", isOn: $model.settings.litSurfaces).disabled(!model.settings.sunShadows)
+                Toggle("Skip hidden things (test)", isOn: $model.settings.occlusionCulling)
                 Toggle("Sky in water and wet roads (test)", isOn: $model.settings.reflections)
                 Toggle("Picture effects (test)", isOn: $model.pictureEffects)
                 Toggle("Map beside the view", isOn: $showsMap)

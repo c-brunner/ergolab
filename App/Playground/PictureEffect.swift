@@ -16,6 +16,19 @@ final class PictureState: Sendable {
         set { values.withLock { $0 = newValue } }
     }
 
+    private let graphics = Mutex<(sum: Double, frames: Int, average: Double)>((0, 0, 0))
+
+    /// Milliseconds the graphics chip works on a frame (mean of the last 120), for the report; 0 = not known yet. Only the effects can measure it.
+    var graphicsTime: Double { graphics.withLock { $0.average } }
+
+    func addGraphicsTime(_ seconds: Double) {
+        graphics.withLock {
+            $0.sum += seconds
+            $0.frames += 1
+            if $0.frames == 120 { $0 = (0, 0, $0.sum / 120 * 1000) }
+        }
+    }
+
     /// Why the effects do not run (for the report).
     var problem: String? {
         get { failure.withLock { $0 } }
@@ -60,6 +73,7 @@ struct PictureEffect: PostProcessEffect {
         var params = state.params
         params.setProjection(context.projection)
         let buffer = context.commandBuffer
+        buffer.addCompletedHandler { [state] in state.addGraphicsTime($0.gpuEndTime - $0.gpuStartTime) }
         func pass(_ pipeline: any MTLRenderPipelineState, into texture: any MTLTexture, _ textures: [any MTLTexture]) {
             let descriptor = MTLRenderPassDescriptor()
             descriptor.colorAttachments[0].texture = texture
