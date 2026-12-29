@@ -162,7 +162,7 @@ final class PlaygroundScene {
         return nil
     }
     // Fog on scenery: one colour table (and road texture) per distance band, see SkyConditions.hazeBandEdges.
-    private enum HazeKind { case road(RoadLook), palette, wall(Int) }
+    private enum HazeKind { case road(RoadLook), palette, wall(Int), water }
     private struct HazeTarget { let entity: ModelEntity; let kind: HazeKind; var band: Int = -1 }
     private var hazeTargets: [ObjectIdentifier: HazeTarget] = [:]
     private var hazeObjectMaterials: [UnlitMaterial] = []
@@ -250,6 +250,13 @@ final class PlaygroundScene {
     private var detailLabels: [Int: ModelEntity] = [:]
     /// What the effects on the finished picture need to know.
     let picture = PictureState()
+    /// The material that mirrors the sky, loaded once when it is wanted; the pictures of the sky for it; what went wrong with it (for the report).
+    private var mirror: ShaderGraphMaterial?
+    private var mirrorLoading = false
+    private var mirrorProblem: String?
+    private var mirrorSky: (sky: TextureResource, clouds: TextureResource?)?
+    private var waterMaterials: [Int: any Material] = [:]
+    private var objectTexture: TextureResource?
     /// Whether the view has them switched on (set only on a change: a new effect compiles its shader again).
     var pictureEffectsShown = false
     private var farEntities: [Int: ModelEntity] = [:]
@@ -619,7 +626,11 @@ final class PlaygroundScene {
         cloudFlashMaterial = nil
         cloudNormalMaterial = nil
         skyFlashing = false
+        mirrorSky = nil
+        waterMaterials = [:]
+        if settings.reflections { loadMirror() }
         if let texture = try? makeTexture(rgba: skyPixels, width: 1024, height: 384, mipmaps: false) {
+            mirrorSky = (texture, nil)
             var material = UnlitMaterial()
             material.color = .init(tint: .white, texture: .init(texture))
             sky.model?.materials = [material]
@@ -641,6 +652,7 @@ final class PlaygroundScene {
                 return material
             }
             cloudNormalMaterial = cloudMaterial(texture)
+            mirrorSky?.clouds = texture
             cloudSky.model?.materials = [cloudMaterial(texture)]
             if settings.weather.hasLightning,
                let lit = try? makeTexture(rgba: HazeTint.apply(rgba: cloudPixels, colour: flashColour, amount: 0.8), width: 1024, height: 384,
@@ -665,6 +677,7 @@ final class PlaygroundScene {
         let objectFactor = SunLight.unlitFactor(elevation: environment.sunElevation)
         if let texture = try? makeTexture(rgba: ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor),
                                           width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
+            objectTexture = texture
             objectMaterial = objectTableMaterial(environment, factor: objectFactor) ?? objectSurface(texture: texture)
             if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
                 // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
@@ -762,6 +775,53 @@ final class PlaygroundScene {
         }
     }
 
+    /// Loads the mirror material; what is drawn already is built again with it.
+    private func loadMirror() {
+        guard mirror == nil, !mirrorLoading, mirrorProblem == nil else { return }
+        mirrorLoading = true
+        Task {
+            do { mirror = try await ShaderGraphMaterial(named: ReflectionGraph.materialPath, from: Data(ReflectionGraph.usda().utf8)) } catch {
+                mirrorProblem = String(describing: error)
+            }
+            mirrorLoading = false
+            if mirror != nil, model.settings.reflections { rebuildAll() }
+        }
+    }
+
+    /// The mirror material over a texture for a fog band; `nil` when it is switched off or cannot be used.
+    private func mirrorMaterial(_ look: ReflectionGraph.Look, base: TextureResource, light: Float, band: Int) -> (any Material)? {
+        guard model.settings.reflections, var material = mirror, let mirrorSky else { return nil }
+        let fogged = environment?.sky.hasObjectHaze == true && band < hazeAmounts.count
+        func set(_ input: ReflectionGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        do {
+            try set(.base, .textureResource(base))
+            try set(.sky, .textureResource(mirrorSky.sky))
+            try set(.clouds, .textureResource(mirrorSky.clouds ?? mirrorSky.sky))
+            try set(.cloudShare, .float(mirrorSky.clouds == nil ? 0 : 1))
+            try set(.cloudTurn, .float(Float(cloudAngle / (2 * .pi))))
+            try set(.tint, .float(look.tint * light))
+            try set(.strength, .float(look.strength))
+            try set(.ripple, .float(look.ripple))
+            try set(.rippleScale, .float(look.rippleScale))
+            try set(.puddles, .float(look.puddles))
+            try set(.haze, .float(fogged ? hazeAmounts[band] : 0))
+            try set(.hazeColour, .color(CGColor(srgbRed: CGFloat(hazeColour.x), green: CGFloat(hazeColour.y), blue: CGFloat(hazeColour.z), alpha: 1)))
+        } catch {
+            mirrorProblem = String(describing: error)
+            return nil
+        }
+        return material
+    }
+
+    /// Water for a fog band: with the sky in it, or the plain colour of the table.
+    private func waterMaterial(band: Int) -> (any Material)? {
+        if let cached = waterMaterials[band] { return cached }
+        let plain = environment?.sky.hasObjectHaze == true && band < hazeObjectMaterials.count ? hazeObjectMaterials[band] : objectMaterial
+        let material = objectTexture.flatMap { mirrorMaterial(.water, base: $0, light: 1, band: band) } ?? plain
+        waterMaterials[band] = material
+        return material
+    }
+
     /// The material of the ride's way for a fog band. Paths have ragged edges: the transparent part of the texture is cut out (no blending, so
     /// that nothing has to be sorted).
     private func roadMaterial(_ look: RoadLook, band: Int) -> (any Material)? {
@@ -774,6 +834,12 @@ final class PlaygroundScene {
         let height = look.surface.isPath ? 512 : 256
         var pixels = RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, autumn: environment.season == .autumn)
         pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
+        if model.settings.weather.precipitation == .rain, !look.surface.isNatural,
+           let texture = try? makeTexture(rgba: pixels, width: 128, height: height, mipmaps: true),
+           let material = mirrorMaterial(.wetRoad, base: texture, light: SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)), band: key.band) {
+            roadMaterials[key] = material
+            return material
+        }
         if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
         let ragged = look.surface.isNatural
         guard let texture = try? makeTexture(rgba: pixels, width: 128, height: height, mipmaps: true, alpha: ragged) else { return nil }
@@ -831,6 +897,8 @@ final class PlaygroundScene {
         switch target.kind {
         case .palette:
             if band < hazeObjectMaterials.count { target.entity.model?.materials = [hazeObjectMaterials[band]] }
+        case .water:
+            if let material = waterMaterial(band: band) { target.entity.model?.materials = [material] }
         case .road(let look):
             if let material = roadMaterial(look, band: band) { target.entity.model?.materials = [material] }
         case .wall(let index):
@@ -1580,13 +1648,13 @@ final class PlaygroundScene {
             waterComplete[k] = result.skipped == 0
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
-            guard !result.mesh.isEmpty, let objectMaterial,
+            guard !result.mesh.isEmpty, let material = waterMaterial(band: 0),
                   let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true, receives: true)]) else { return }
-            let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+            let entity = ModelEntity(mesh: resource, materials: [material])
             entity.components.set(DynamicLightShadowComponent(castsShadow: false))          // (it would darken its own bed)
             sceneryRoot.addChild(entity)
             waterEntities[k] = entity
-            registerHaze(entity, kind: .palette)
+            registerHaze(entity, kind: .water)
             chunkTriangles[-1 - k] = result.mesh.triangleCount
         }
     }
@@ -2570,6 +2638,7 @@ final class PlaygroundScene {
         Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
+        Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on") : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)

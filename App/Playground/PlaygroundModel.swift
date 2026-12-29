@@ -23,6 +23,8 @@ final class PlaygroundModel {
         var plantDensity = 1.0
         /// Test: trees, houses and the rider cast shadows on the ground and the road (`PlaygroundScene.groundMaterial`).
         var sunShadows = false
+        /// Test: the sky is mirrored in lakes, rivers and the wet road (`ReflectionGraph`).
+        var reflections = false
         /// Texture orientation switch for testing (RealityKit's texture origin is to be confirmed on the device).
         var flipV = true
     }

@@ -97,7 +97,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | Map data | `LiveOSM` | `OverpassQuery` (query text), `OverpassParser`, `OSMData` and its element types, `LandCoverMap`, `OSMWindows`, `OSMDetails`, `BuildingColours` |
 | Map objects | `BuildingMesh`, `WallTexture`, `StreetMesh`, `JunctionMesh`, `SidewalkMesh`, `BridgeMesh`, `TunnelMesh`, `LevelCrossingMesh`, `PierMesh`, `WaterMesh`, `BarrierMesh`, `TrafficSignMesh`, `FurnitureMesh`, `LandmarkMesh`, `WireMesh`, `CliffMesh`, `CropMesh` | One builder per kind of object |
 | Figures | `RiderMesh`, `RunnerMesh`, `CockpitMesh`, `RiderMotion` | Cyclist, runner, first-person parts, pose and lean |
-| Picture | `PictureShader` | Metal code and parameters of the effects on the finished picture |
+| Picture | `PictureShader`, `ReflectionGraph` | Metal code and parameters of the effects on the finished picture; the node graph of the sky mirror |
 | Weather | `Precipitation`, `Thunderstorm` | Rain/snow tile, strikes, flash, bolt, thunder and rain sound samples |
 | Cache and prefetch | `CachePolicy`, `CoursePrefetch` | Size limit, LRU trimming, which tiles a course needs |
 
@@ -198,6 +198,7 @@ Determinism: positions, kinds, colours, storeys, shutters, chimneys all come fro
 - **Wall textures:** `WallTexture.bake` makes 128 x 128 seamless tiles (plaster, brick, stone, wood, concrete, glass), 4 m per tile, mipmaps; the building mesh sends wall quads to one mesh per wall colour with tile uvs; the rest of the house stays in the palette mesh. Detail is a few percent brightness around the palette colour. No normal maps (unlit).
 
 - **Picture effects (test, switch off by default):** `PictureEffect` (`PostProcessEffect`) runs the passes of `PictureShader` (Kit, Metal code as text, compiled at run time): contact shadows at half size, sun rays at quarter size, then both on the picture with own edge smoothing, contrast and colour. Restriction: RealityKit gives the depth only with `antialiasing = .none` (otherwise it is all 0). Set only when the switch changes (`applyEffects`), because a new effect compiles again. No `.metal` file: the Metal compiler is a separate Xcode download. **(device: frame rate, heat, flicker of edges while riding)**
+- **Sky in water and wet roads (test, switch off by default):** `mirrorMaterial` sets the values of a `ShaderGraphMaterial` made from the USD text of `ReflectionGraph` (Kit): line of sight mirrored per pixel, looked up in the sky and cloud textures, Schlick share, noise ripples and puddles, fog as a value. Water has a haze kind of its own (`HazeKind.water`). Restriction: only the sky is in the mirror. **(device: frame rate, look)**
 
 ## 10. Sky and weather
 
@@ -205,7 +206,7 @@ Determinism: positions, kinds, colours, storeys, shutters, chimneys all come fro
 - **Weather** (`WeatherChoice`): clear, few clouds (22 %), partly cloudy (50 %, default), overcast, fog, rain, snowfall, thunderstorm; `SkyConditions` gives sun visibility, greyness and haze per ring.
 - **Rain and snow:** no particle system; one tile 16 x 10 x 16 m with 650 streaks or 1,000 flakes, 12 entities (2 x 3 x 2 tiles) on a world grid around the camera, shifted by fall speed x time; about 31,000 triangles for rain, 48,000 for snow; road tint wet/white.
 - **Thunderstorm:** a strike every about 14 s at 600 to 6,000 m from a seed (repeatable), flash of 2 to 4 flickers (sky texture swap, sun light, screen veil up to 50 %), a jagged bolt ribbon from 1.9 km, thunder after distance / 343 s synthesised as mono samples, rain loop; sound follows Me > Workout sounds. Restrictions: mono thunder (no direction), every strike has bolt and thunder, no effect on fog and clouds, no rain surfaces, no splashes, no snow settling, no wind.
-- Not done: stars, moon, sun shafts, reflections, shore foam, a smooth fog gradient inside a band.
+- Not done: stars, moon, shore foam, a smooth fog gradient inside a band.
 
 ## 11. Map objects (everything the detail query brings)
 
@@ -287,7 +288,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 
 **Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
 **Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
-**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps, no reflections); no roof textures, lane arrows, traffic lights; only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
+**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps; the sky in water and wet roads only with the test switch); no roof textures, lane arrows, traffic lights; only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
 **Weather:** mono thunder, no rain splashes, no snow settling, no wind, no stars or moon.
 **Platform:** RealityKit's texture origin and the cloud alpha channel are unverified (device); settings are not stored between launches.
 **Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
