@@ -212,9 +212,15 @@ public enum SignKind: Sendable, Equatable {
 public struct OSMSign: Sendable, Equatable {
     public var position: SIMD2<Double>
     public var kind: SignKind
-    public init(position: SIMD2<Double>, kind: SignKind) {
+    /// The name on a town sign.
+    public var name: String?
+    /// A town sign as in Germany (yellow); others are white with a blue edge, as in Austria.
+    public var isYellow: Bool
+    public init(position: SIMD2<Double>, kind: SignKind, name: String? = nil, isYellow: Bool = false) {
         self.position = position
         self.kind = kind
+        self.name = name
+        self.isYellow = isYellow
     }
 }
 
@@ -269,9 +275,12 @@ public enum FurnitureKind: Sendable, Equatable {
 public struct OSMFurniture: Sendable, Equatable {
     public var position: SIMD2<Double>
     public var kind: FurnitureKind
-    public init(position: SIMD2<Double>, kind: FurnitureKind) {
+    /// What a guidepost says, where the map knows it.
+    public var plates: [GuidePlate]
+    public init(position: SIMD2<Double>, kind: FurnitureKind, plates: [GuidePlate] = []) {
         self.position = position
         self.kind = kind
+        self.plates = plates
     }
 }
 
@@ -314,6 +323,7 @@ public struct OSMData: Sendable, Equatable {
     public var furniture: [OSMFurniture] = []
     public var landmarks: [OSMLandmark] = []
     public var piers: [OSMPier] = []
+    public var destinations: [OSMDestination] = []
     /// Only read from the answer to `stairQuery` (the land window brings some of them too, those with a surface).
     public var stairs: [OSMStairs] = []
     public init() {}
@@ -453,6 +463,7 @@ public enum OverpassParser {
                 } else if tags["natural"] == "cliff" {
                     if points.count >= 2 { result.cliffs.append(OSMCliff(points: points)) }
                 } else if let highway = tags["highway"] {
+                    result.destinations += OSMDestination.make(tags: tags, points: points)
                     if let stairs = OSMStairs.make(tags: tags, points: points) { result.stairs.append(stairs) }
                     let surface = tags["surface"].flatMap { roadSurface(for: $0) }
                     if let way = RideWay.make(tags: tags, points: points) { result.rideWays.append(way) }
@@ -492,9 +503,11 @@ public enum OverpassParser {
                         result.landmarks.append(OSMLandmark(position: frame.local(latitude: latitude, longitude: longitude), kind: kind,
                                                             height: number(tags["height"])))
                     } else if let kind = furnitureKind(tags: tags) {
-                        result.furniture.append(OSMFurniture(position: frame.local(latitude: latitude, longitude: longitude), kind: kind))
+                        result.furniture.append(OSMFurniture(position: frame.local(latitude: latitude, longitude: longitude), kind: kind,
+                                                             plates: kind == .guidepost ? GuidePlate.plates(tags: tags) : []))
                     } else if let kind = signKind(tags: tags) {
-                        result.signs.append(OSMSign(position: frame.local(latitude: latitude, longitude: longitude), kind: kind))
+                        result.signs.append(OSMSign(position: frame.local(latitude: latitude, longitude: longitude), kind: kind, name: kind == .cityLimit ? tags["name"] : nil,
+                                                    isYellow: (tags["traffic_sign"] ?? "").uppercased().contains("DE:")))
                     }
                     continue
                 }

@@ -16,6 +16,8 @@ public enum FurnitureMesh {
         /// Things left out because the terrain height there is not loaded yet.
         public var skipped = 0
         public var count = 0
+        /// What stands on the guideposts.
+        public var labels: [SignLabel] = []
     }
 
     public static let lampHeight: Float = 6
@@ -144,7 +146,14 @@ public enum FurnitureMesh {
             guard result.count < limit,
                   let place = TrafficSignMesh.placement(of: item.position, route: route, reach: reach, minimumDistance: 3.0) else { continue }
             guard let h = heightAt(place.position.x, place.position.y) else { result.skipped += 1; continue }
-            build(into: &result.mesh, base: SIMD3(Float(place.position.x), Float(h) - 0.05, Float(-place.position.y)), facing: place.facing,
+            let base = SIMD3(Float(place.position.x), Float(h) - 0.05, Float(-place.position.y))
+            if !item.plates.isEmpty {
+                let height = DirectionSignMesh.addPlates(item.plates, base: base, into: &result.mesh, labels: &result.labels)
+                result.mesh.addPost(base: base, height: height, halfWidth: 0.06, paletteIndex: ObjectPalette.Index.wallWood)
+                result.count += 1
+                continue
+            }
+            build(into: &result.mesh, base: base, facing: place.facing,
                   toRoad: place.toRoad, kind: item.kind)
             result.count += 1
         }

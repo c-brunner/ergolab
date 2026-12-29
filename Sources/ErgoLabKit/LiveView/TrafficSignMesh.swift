@@ -12,6 +12,8 @@ public enum TrafficSignMesh {
         /// Signs left out because the terrain height there is not loaded yet.
         public var skipped = 0
         public var count = 0
+        /// The names on the town signs.
+        public var labels: [SignLabel] = []
     }
 
     /// Height of the post; the face sits on top of it.
@@ -151,11 +153,41 @@ public enum TrafficSignMesh {
             let key = [Int((sign.position.x * 2).rounded()), Int((sign.position.y * 2).rounded()), Self.code(sign.kind)]
             guard seen.insert(key).inserted else { continue }
             guard let h = heightAt(place.position.x, place.position.y) else { result.skipped += 1; continue }
+            if sign.kind == .cityLimit, let name = sign.name, !name.isEmpty {
+                addTownSign(name, isYellow: sign.isYellow, base: SIMD3(Float(place.position.x), Float(h) - 0.05, Float(-place.position.y)), facing: place.facing, into: &result)
+                result.count += 1
+                continue
+            }
             build(into: &result.mesh, base: SIMD3(Float(place.position.x), Float(h) - 0.05, Float(-place.position.y)), facing: place.facing,
                   kind: sign.kind)
             result.count += 1
         }
         return result
+    }
+
+    /// A town sign with its name: a board on two posts.
+    private static func addTownSign(_ name: String, isYellow: Bool, base: SIMD3<Float>, facing: SIMD2<Float>, into result: inout Result) {
+        let forward = SIMD3<Float>(facing.x, 0, facing.y), right = SIMD3<Float>(facing.y, 0, -facing.x)
+        // Long names take two lines.
+        let lines = townLines(name), letters = lines.map(\.count).max() ?? 0
+        let width = min(max(Float(letters) * 0.13 + 0.4, 1.4), 2.8), height: Float = lines.count == 1 ? 0.6 : 0.85, bottom: Float = 1.5
+        for side: Float in [-0.35, 0.35] {
+            result.mesh.addOrientedBox(base: base + right * (side * width), right: right, forward: forward, halfRight: 0.03, halfForward: 0.03, height: bottom + height - 0.1,
+                                       paletteIndex: ObjectPalette.Index.metal)
+        }
+        result.mesh.addOrientedBox(base: base + forward * 0.05 + SIMD3(0, bottom, 0), right: right, forward: forward, halfRight: width / 2, halfForward: 0.015, height: height,
+                                   paletteIndex: ObjectPalette.Index.metal)
+        result.labels.append(SignLabel(style: isYellow ? .townYellow : .town, lines: lines.map { SignLine($0) },
+                                       corner: base + forward * 0.07 + SIMD3(0, bottom, 0) - right * (width / 2), right: right, size: SIMD2(width, height)))
+    }
+
+    /// The name of a town in one line, or in two of about the same length when it is long and has several words.
+    static func townLines(_ name: String) -> [String] {
+        let words = name.split(separator: " ").map(String.init)
+        guard name.count > 14, words.count > 1 else { return [name] }
+        let cuts = (1..<words.count).map { (words[..<$0].joined(separator: " "), words[$0...].joined(separator: " ")) }
+        let best = cuts.min { max($0.0.count, $0.1.count) < max($1.0.count, $1.1.count) } ?? (name, "")
+        return [best.0, best.1]
     }
 
     private static func code(_ kind: SignKind) -> Int {

@@ -383,7 +383,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 
 **Built on 20 Dec (untested on a device):** traffic signs from the map (speed limits, stop, give way, priority road, town signs; `TrafficSignMesh`), fences, hedges and walls (`BarrierMesh`), a smooth shore (trapezoid strips in `WaterMesh.addRows`), houses cut out of rivers and slope water too, power lines and lifts (`WireMesh`), cliffs and single rocks (`CliffMesh`), street furniture (`FurnitureMesh`; lamps, benches, bus stops, signals, picnic tables, shelters, fountains, bollards, gates, guideposts, boards, waste baskets, bicycle racks), vineyard and orchard rows (`CropMesh`), landmarks (`LandmarkMesh`; crosses, shrines, towers, chimneys, water towers, wind turbines, lighthouses, windmills), tunnels (`TunnelMesh`), cabins and chairs on lifts, pavements beside the ride's road and other streets, level crossings, railway bridges and tunnels, piers; street lamps only from the map.
 
-**Not done yet (in the order I suggest):** look at the new map objects on a device (they compile and pass their unit tests, but nobody has seen them); a Release build measured on the iPhone 15 for 30 minutes (decides the engine question), the frame cap (the automatic quality by thermal state was dropped on 20 Dec), more traffic signs (direction boards, signs the map only has on the way, the Austrian priority road sign), lane arrows, scenery lab screen, the HUD. The running surfaces of section 4.6: paths, tracks, earth, forest, rocky trails and boardwalks are built (28 Dec); contact effects (dust, spray, snow) and sound by surface too; stairs, sand, mud, scree and shingle are not.
+**Not done yet (in the order I suggest):** look at the new map objects on a device (they compile and pass their unit tests, but nobody has seen them); a Release build measured on the iPhone 15 for 30 minutes (decides the engine question), the frame cap (the automatic quality by thermal state was dropped on 20 Dec), more traffic signs (signs the map only has on the way, the Austrian priority road sign), lane arrows, scenery lab screen, the HUD. The running surfaces of section 4.6: paths, tracks, earth, forest, rocky trails and boardwalks are built (28 Dec); contact effects (dust, spray, snow) and sound by surface too; stairs, sand, mud, scree and shingle are not.
 
 ## 10. Risks
 
@@ -412,7 +412,7 @@ Settled: spike course (Grossglockner), reference pictures, running priorities, s
 3. **Public release of the map data:** one request per window and a cache are in place; a wide release needs an own extract or tile server (section 3).
 4. **Running scenery order after the mountain and woods surfaces** (built 28 Dec, with the boardwalk): stairs (built 29 Dec, with a small question of their own, so nothing is loaded again), sand, heath, water edge, in that order unless you say otherwise.
 5. **Flip texture rows:** keep the switch until the ground textures are compared on a device with it on and off (20 Dec: "keep the toggle for now").
-6. **Next map details:** direction boards (lift cabins move and houses have balconies and dormers since 28 Dec). Waiting for the first look on a device.
+6. **Next map details:** lane arrows (`turn:lanes` is in the downloaded details). Lift cabins move and houses have balconies and dormers since 28 Dec, direction boards and guidepost texts are built since 29 Dec. Waiting for the first look on a device.
 
 ## Sources
 - Apple developer forums on MapKit realistic elevation and overlays: https://developer.apple.com/forums/thread/825523

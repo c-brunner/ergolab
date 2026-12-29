@@ -4930,3 +4930,101 @@ struct HouseDetailTests {
         #expect(StairMesh.build(stairs: [OSMStairs(points: [SIMD2(1100, -2), SIMD2(1100, 2)])], route: Self.route, surfaces: Self.surfaces, heightAt: ground).climbs.isEmpty)
     }
 }
+
+@Suite struct DirectionSignTests {
+    private static let frame = LocalFrame(origin: GeoPoint(latitude: 47, longitude: 13))
+    /// 2 km to the east.
+    private static let route: LocalRoute = {
+        let points = stride(from: 0.0, through: 2000, by: 50).map { d -> GeoPoint in
+            let g = frame.geo(east: d, north: 0)
+            return GeoPoint(latitude: g.latitude, longitude: g.longitude)
+        }
+        return LocalRoute(points: points, frame: frame, spacing: 3, smoothing: 0)
+    }()
+
+    @Test func aGuidepostSaysWhatTheMapSays() {
+        func line(_ s: String) -> SignLine? { GuidePlate.line(s) }
+        #expect(line("Gerlitzen-Gipfel 45min 7/73") == SignLine("Gerlitzen-Gipfel", trailing: "45 min  7/73"))
+        #expect(line(" Seppl Hütte 1h15min 7") == SignLine("Seppl Hütte", trailing: "1:15 h  7"))
+        #expect(line("Kanzelhöhe 1h") == SignLine("Kanzelhöhe", trailing: "1:00 h"))
+        #expect(line("Prefelnig 35 min 1/2A") == SignLine("Prefelnig", trailing: "35 min  1/2A"))
+        #expect(line("Golk 41") == SignLine("Golk", trailing: "41"))
+        #expect(line("Gerlitzen (Via Alpina) 5h10min 41") == SignLine("Gerlitzen (Via Alpina)", trailing: "5:10 h  41"))
+        #expect(line("Kreuzköpfl 4½h 1a,1d") == SignLine("Kreuzköpfl", trailing: "4½ h  1a,1d") && line("Sonnblick 8-9h 102") == SignLine("Sonnblick", trailing: "8-9 h  102"))
+        #expect(line("Fusch ?") == SignLine("Fusch") && line("?") == nil)
+        #expect(line("St. Urban") == SignLine("St. Urban") && line("41") == SignLine("41") && line(" ") == nil)
+        let plates = GuidePlate.plates(tags: ["direction_east": "A 5min; B; C; D; E", "direction_northwest": "F", "direction_up": "G", "information": "guidepost"])
+        #expect(plates.count == 2 && plates[0].lines.map(\.text) == ["A", "B", "C", "D"])
+        #expect(simd_distance(plates[0].direction, SIMD2(1, 0)) < 1e-9 && simd_distance(plates[1].direction, SIMD2(-1, 1) / 2.0.squareRoot()) < 1e-9)
+    }
+
+    @Test func platesPointWhereTheyLeadAndCanBeReadFromBothSides() {
+        let post = OSMFurniture(position: SIMD2(100, 5), kind: .guidepost, plates: [GuidePlate(direction: SIMD2(1, 0), lines: [SignLine("Ossiach")])])
+        let built = FurnitureMesh.build(furniture: [post], route: Self.route) { _, _ in 100 }
+        #expect(built.count == 1 && built.labels.count == 2)
+        #expect(built.mesh.positions.map(\.x).max()! > 100.8 && built.mesh.positions.map(\.x).min()! > 99.9)
+        for label in built.labels {
+            // The reader stands where (right x up) looks to: the text lies on that side of the plate, and inside its length.
+            let out = simd_cross(label.right, label.up), end = label.corner + label.right * label.size.x
+            #expect(simd_dot(label.corner - SIMD3(100, label.corner.y, -5), out) > 0.01)
+            #expect(min(label.corner.x, end.x) > 100.08 && max(label.corner.x, end.x) < 101.6)
+        }
+        #expect(built.labels[0].right == -built.labels[1].right)
+        // A post without texts keeps its two bare plates.
+        let bare = FurnitureMesh.build(furniture: [OSMFurniture(position: SIMD2(100, 5), kind: .guidepost)], route: Self.route) { _, _ in 100 }
+        #expect(bare.count == 1 && bare.labels.isEmpty && !bare.mesh.isEmpty)
+    }
+
+    @Test func destinationsAreReadInTheirDirection() {
+        let way = [SIMD2(0.0, 0.0), SIMD2(10, 0)]
+        let one = OSMDestination.make(tags: ["highway": "primary", "destination": "Villach;Wörthersee Nord", "destination:colour": ";green", "destination:ref": "B83"], points: way)
+        #expect(one == [OSMDestination(points: way, lines: [SignLine("Villach"), SignLine("Wörthersee Nord", isLocal: true)], ref: "B83")])
+        let both = OSMDestination.make(tags: ["highway": "tertiary", "destination:forward": "A", "destination:backward": "B"], points: way)
+        #expect(both.map { $0.lines[0].text } == ["A", "B"] && both[1].points == way.reversed())
+        #expect(OSMDestination.make(tags: ["highway": "motorway_link", "destination": "Wien"], points: way).isEmpty)
+        #expect(OSMDestination.make(tags: ["highway": "primary"], points: way).isEmpty)
+    }
+
+    @Test func boardsStandBeforeTheJunctionAndPointIntoTheWay() {
+        func way(_ from: SIMD2<Double>, _ to: SIMD2<Double>, _ text: String) -> OSMDestination { OSMDestination(points: [from, to], lines: [SignLine(text)]) }
+        let boards = DirectionSignMesh.boards([
+            way(SIMD2(500, 0), SIMD2(500, -80), "Right"), way(SIMD2(500, 0), SIMD2(500, 80), "Left"), way(SIMD2(1000, 1), SIMD2(1080, 1), "Ahead"),
+            way(SIMD2(1080, 1), SIMD2(1160, 1), "Ahead"),              // the same road, cut by the map
+            way(SIMD2(1500, 0), SIMD2(1400, 5), "Back"), way(SIMD2(700, 60), SIMD2(700, 0), "Not from here")
+        ], route: Self.route)
+        #expect(boards.map { $0.lines[0].text } == ["Right", "Left", "Ahead"])
+        #expect(abs(boards[0].arrow - .pi / 2) < 0.01 && abs(boards[1].arrow + .pi / 2) < 0.01 && boards[2].arrow == 0)
+        #expect(boards.allSatisfy { $0.place < $0.junction - 20 } && abs(boards[0].place - boards[1].place) >= DirectionSignMesh.boardSpacing)
+        let surfaces = RouteSurfaces(fallback: .asphalt)
+        let built = DirectionSignMesh.build(boards: boards, in: 0..<1000, route: Self.route, surfaces: surfaces) { _, _ in 100 }
+        #expect(built.count == 3 && built.labels.count == 3)
+        // On the right (south, +z), clear of the road, facing the rider who comes from the west.
+        #expect(built.mesh.positions.allSatisfy { Double($0.z) > surfaces.width(at: 500) / 2 + 0.5 })
+        for label in built.labels { #expect(simd_cross(label.right, label.up).x < -0.9) }
+        #expect(DirectionSignMesh.build(boards: boards, in: 1000..<2000, route: Self.route, surfaces: surfaces) { _, _ in 100 }.count == 0)
+    }
+
+    @Test func townSignsCarryTheirName() {
+        #expect(TrafficSignMesh.townLines("Reifnitz") == ["Reifnitz"])
+        #expect(TrafficSignMesh.townLines("Klagenfurt am Wörthersee") == ["Klagenfurt", "am Wörthersee"])
+        let named = TrafficSignMesh.build(signs: [OSMSign(position: SIMD2(100, 5), kind: .cityLimit, name: "Reifnitz"), OSMSign(position: SIMD2(300, 5), kind: .cityLimit)],
+                                          route: Self.route) { _, _ in 100 }
+        #expect(named.count == 2 && named.labels.map { $0.lines[0].text } == ["Reifnitz"] && named.labels[0].style == .town)
+    }
+
+    @Test func labelsThatLookAlikeShareTheirPlace() {
+        func label(_ text: String, width: Float = 1) -> SignLabel {
+            SignLabel(style: .hiking, lines: [SignLine(text)], corner: .zero, right: SIMD3(1, 0, 0), size: SIMD2(width, 0.1))
+        }
+        let atlas = SignAtlas([label("A"), label("B"), label("A"), label("C", width: 1.5)])
+        #expect(atlas.cells.map(\.label) == [0, 1, 3] && atlas.mesh.triangleCount == 8)
+        for (i, a) in atlas.cells.enumerated() {
+            #expect(a.x + a.width <= SignAtlas.width && a.y + a.height <= atlas.height)
+            for b in atlas.cells.dropFirst(i + 1) { #expect(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y) }
+        }
+        #expect(atlas.mesh.uvs.allSatisfy { $0.x >= 0 && $0.x <= 1 && $0.y >= 0 && $0.y <= 1 })
+        #expect(SignAtlas([]).cells.isEmpty && SignAtlas([]).mesh.isEmpty)
+        // More than fits: the rest stays without lettering.
+        #expect(SignAtlas((0..<800).map { label("\($0)", width: 2.5) }).height <= SignAtlas.maxHeight)
+    }
+}

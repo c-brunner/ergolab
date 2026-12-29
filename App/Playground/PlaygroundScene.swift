@@ -246,6 +246,8 @@ final class PlaygroundScene {
     private var pieceStairs: [Int: [OSMStairs]] = [:]
     /// Stairs that the ride climbs, by detail piece: the rider stands on their steps.
     private var detailClimbs: [Int: [StairMesh.Climb]] = [:]
+    /// The lettering on the signs of a detail piece (shown near the rider only: nobody can read it from further away, and it has no fog bands).
+    private var detailLabels: [Int: ModelEntity] = [:]
     private var farEntities: [Int: ModelEntity] = [:]
     private var farComplete: [Int: Bool] = [:]
     private var farBuilding: Set<Int> = []
@@ -568,6 +570,8 @@ final class PlaygroundScene {
         detailRotors = [:]
         detailLifts = [:]
         detailClimbs = [:]
+        for entity in detailLabels.values { entity.removeFromParent() }
+        detailLabels = [:]
         assembleLifts()
         liftMeshes = [:]            // (their texture coordinates and normals follow the settings)
         detailComplete = [:]
@@ -1646,6 +1650,7 @@ final class PlaygroundScene {
                     keep.furniture = parsed.furniture
                     keep.landmarks = parsed.landmarks
                     keep.piers = parsed.piers
+                    keep.destinations = parsed.destinations
                     keep.polygons = parsed.polygons.filter { $0.crop != nil }
                     return (map, keep)
                 }.value
@@ -1671,6 +1676,10 @@ final class PlaygroundScene {
         osmDetailStatus[j] = .loaded
         detailWays[j] = data?.rideWays ?? []
         matchWays(pieces: [j - 1, j, j + 1])
+        if data?.destinations.isEmpty == false {          // a board for a junction at its start may stand on the piece before
+            detailComplete[j - 1] = nil
+            detailTileCount[j - 1] = nil
+        }
         // Road chunks of this piece built before its trees and land use were known are built again.
         let start = Double(j) * OSMDetails.length - 100, end = Double(j + 1) * OSMDetails.length + 100
         for (index, entities) in Array(chunks) {
@@ -1876,7 +1885,7 @@ final class PlaygroundScene {
         guard detailBuilding.isEmpty else { return }
         for j in OSMDetails.indices(route: route, from: distance - 600, to: distance + 2500) {
             guard let data = osmDetailData[j], !(data.buildings.isEmpty && data.streets.isEmpty && data.railways.isEmpty && data.bridges.isEmpty
-                                                 && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty && pieceStairs[j] == nil) else { continue }
+                                                 && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty && data.destinations.isEmpty && pieceStairs[j] == nil) else { continue }
             if detailComplete[j] == true { continue }
             if let seen = detailTileCount[j], seen == sampler.tiles.count { continue }
             detailTileCount[j] = sampler.tiles.count
@@ -1887,6 +1896,9 @@ final class PlaygroundScene {
             // (The roads of the ride. Paths are narrower, but the streets that meet them are treated separately.)
             let roadWidth = Double((model.settings.surface.isPath ? .asphalt : model.settings.surface).width)
             let way = surfaces
+            // (A junction just behind the end of the piece has its board on it.)
+            let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
+            let tint = Self.labelTint(environment)
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 let heightAt: (Double, Double) -> Double? = { east, north in snapshot.height(east: east, north: north) }
@@ -1917,9 +1929,14 @@ final class PlaygroundScene {
                 mesh.append(piers.mesh)
                 let stairs = StairMesh.build(stairs: flights, route: route, surfaces: way, snowLine: snowLine, heightAt: heightAt)
                 mesh.append(stairs.mesh)
+                let start = Double(j) * OSMDetails.length
+                let boards = DirectionSignMesh.build(boards: DirectionSignMesh.boards(destinations, route: route), in: start..<(start + OSMDetails.length), route: route,
+                                                     surfaces: way, heightAt: heightAt)
+                mesh.append(boards.mesh)
+                let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
-                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped
-                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, flights, way, skippedParts,
+                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped
+                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -1934,12 +1951,13 @@ final class PlaygroundScene {
         for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
         detailRotors[j] = nil
         detailClimbs[j] = nil
+        detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
         chunkTriangles[-10_000 - j] = nil
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -1987,12 +2005,29 @@ final class PlaygroundScene {
             }
             detailRotors[j] = spinning
             if !climbs.isEmpty { detailClimbs[j] = climbs }
+            if let lettering { addLettering(lettering, j) }
             if !lifts.isEmpty {
                 detailLifts[j] = lifts
                 assembleLifts()
             }
             if triangles > 0 { chunkTriangles[-10_000 - j] = triangles } else { chunkTriangles[-10_000 - j] = nil }
         }
+    }
+
+    /// How bright the lettering is: as the boards it stands on.
+    private static func labelTint(_ environment: LiveEnvironment?) -> Double {
+        environment.map { Double(SunLight.unlitFactor(elevation: $0.sunElevation)) } ?? 1
+    }
+
+    private func addLettering(_ lettering: SignPainter.Lettering, _ j: Int) {
+        let options = TextureResource.CreateOptions(semantic: .color, mipmapsMode: .allocateAndGenerateAll)
+        guard let texture = try? TextureResource(image: lettering.image, withName: nil, options: options),
+              let mesh = try? MeshResource.generate(from: [descriptor(lettering.mesh, name: "signs \(j)")]) else { return }
+        var material = UnlitMaterial()
+        material.color = .init(tint: .white, texture: .init(texture))
+        let entity = ModelEntity(mesh: mesh, materials: [material])
+        sceneryRoot.addChild(entity)
+        detailLabels[j] = entity
     }
 
     /// Marks the finest terrain tiles inside a window as out of date and removes the road chunks there, so that they are built again with
