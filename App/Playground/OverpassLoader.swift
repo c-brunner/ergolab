@@ -72,6 +72,17 @@ actor OverpassLoader {
         return await fetch(key: key, query: OverpassQuery.roadQuery(corridor: corridor), latitude: corridor.first?.latitude ?? 0, longitude: corridor.first?.longitude ?? 0)
     }
 
+    /// The stairs near a 20 km piece of the route.
+    func loadStairs(key: String, corridor: [GeoPoint]) async -> Data? {
+        if let data = cached(key) { return data }
+        return await fetch(key: key, query: OverpassQuery.stairQuery(corridor: corridor), latitude: corridor.first?.latitude ?? 0, longitude: corridor.first?.longitude ?? 0)
+    }
+
+    func prefetchStairs(key: String, corridor: [GeoPoint]) async -> Bool {
+        if hasCached(key) { return true }
+        return await loadStairs(key: key, corridor: corridor) != nil
+    }
+
     /// The paths, tracks and streets of an area for the course builder's trail routing (kept in the same disk cache).
     func loadTrails(key: String, query: String, latitude: Double, longitude: Double) async -> Data? {
         if let data = cached(key) { return data }

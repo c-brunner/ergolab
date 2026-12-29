@@ -128,13 +128,14 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 
 ### 6.2 OpenStreetMap through Overpass
 
-Three kinds of request, all keyless, one at a time, in this order: land window under the rider, details under the rider, details up to 2.5 km ahead, land windows up to 6 km ahead; roads (third kind) after that.
+Four kinds of request, all keyless, one at a time, in this order: land window under the rider, details under the rider, details up to 2.5 km ahead, land windows up to 6 km ahead; roads (third kind) and stairs (fourth) after that.
 
 | Request | Cut | Content | Cache key |
 |---|---|---|---|
 | Land window | 4 km along the route, 1.5 km padding | land use, water, waterways, roads that have a `surface` tag | `-w<k>-v6` |
 | Detail piece | 1 km, corridor point every 100 m | buildings (250 m), trees and tree rows, streets, railways, platforms (300 m), built-up and open areas touching the strip, plus all map objects of section 11 | `-d<j>-v6` |
 | Road window | 4 km, point every 150 m, `around:1500` | the usual road classes only (no footways, paths, service) | `-r<k>-v1` |
+| Stairs | 20 km, point every 60 m, `around:120` | `highway=steps` | `-s<k>-v1` |
 
 - **Servers** (in this order; for Europe first `ovp.dresel.systems`, then `overpass.private.coffee`, `overpass.kumi.systems`): 4 queries at a time per address; HTTP 429 pauses a server for 10 minutes, a busy or error page for 2 minutes; a second round after 4 s on 429/502/503/504. `overpass-api.de` is not used (rights review). Request header `OverpassLoader.userAgent` names the app and the repository.
 - **Fallback:** if the full query fails on every server, a light query without buildings is asked (`...-light`); the failure text shows the server's remark, not its HTML.
@@ -212,7 +213,8 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 | Windows, doors, trim | generated | | `BuildingMesh` | At most 40 windows per house; 10 triangles per window; doors from 2.4 m walls; shutters on every other house under 9 m |
 | Balconies, dormers | generated, homes only (28 Dec) | | `HouseDetail` | Balcony on the longest wall that does not look north, with 2.5 m of air in front; dormers only on gabled roofs at least 3.4 m wide per side |
 | Churches | area from 60 m² | | `BuildingMesh` | Square tower with spire at one end |
-| Streets, paths | `highway` (width by class: motorway 10 m ... paths 1.6 m) | 300 m (+280 m for far classes) | `StreetMesh` | Flat ribbons 0.35 m above terrain, 6 m pieces; left out where they run along the route (angle under 37 degrees, closer than 9 m); ends snap onto the route within 12 m; steps not drawn |
+| Streets, paths | `highway` (width by class: motorway 10 m ... paths 1.6 m) | 300 m (+280 m for far classes) | `StreetMesh` | Flat ribbons 0.35 m above terrain, 6 m pieces; left out where they run along the route (angle under 37 degrees, closer than 9 m); ends snap onto the route within 12 m |
+| Stairs | `highway=steps`; `surface`, `step_count`, `width`, `handrail*` | 120 m | `StairMesh` | Rise from the terrain; none indoors, in tunnels or underground; on the ride's own way only where that is a path **(simulator)** |
 | Junctions, roundabouts | shared nodes (three or more arms), `junction=roundabout/circular` | | `JunctionMesh`, `StreetMesh` | Patch 0.38 m above ground; rounded corners only for gaps of 50 to 160 degrees; stop line and zebra from 5 m width; roundabout 4 to 60 m radius, island with grass; patches are straight, they do not follow a curved road; no mini roundabouts |
 | Pavements (other streets) | `sidewalk` tags | as the streets | `StreetMesh` | 1.8 m flat strip, no kerb, may overlap at junctions |
 | Other roads in the distance | usual classes | 1.5 km | `StreetMesh(minimumDistance: 285)` | 12 m pieces, heights only from the finest terrain, built as far as heights exist; no bridges, junction shapes or markings |
@@ -290,4 +292,4 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
-4. Then, in the order of the plan: frame cap, instancing, direction boards and the Austrian priority-road sign, running surfaces that are left (stairs, sand, mud), scenery lab screen, the HUD.
+4. Then, in the order of the plan: frame cap, instancing, direction boards and the Austrian priority-road sign, running surfaces that are left (sand, mud), scenery lab screen, the HUD.

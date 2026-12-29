@@ -4801,3 +4801,132 @@ struct HouseDetailTests {
         #expect(OverpassParser.building(tags: ["building": "yes"], ring: ring.map { $0 / 2 })?.isHome == false)       // a shed
     }
 }
+
+@Suite struct StairTests {
+    /// 3 km to the east, with a path from 1000 to 1200 m.
+    private static let route: LocalRoute = {
+        let origin = GeoPoint(latitude: 47, longitude: 13), frame = LocalFrame(origin: origin)
+        let points = stride(from: 0.0, through: 3000, by: 50).map { d -> GeoPoint in
+            let g = frame.geo(east: d, north: 0)
+            return GeoPoint(latitude: g.latitude, longitude: g.longitude)
+        }
+        return LocalRoute(points: points, frame: frame, spacing: 3, smoothing: 0)
+    }()
+    private static let surfaces = RouteSurfaces(fallback: .asphalt, runs: [.init(start: 1000, end: 1200, surface: .trail, width: 1.4)])
+
+    /// The heights of the level faces, lowest first (1 cm).
+    private func treads(_ mesh: MeshData) -> [Int] {
+        var levels = Set<Int>()
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let y = (0..<3).map { mesh.positions[Int(mesh.indices[t + $0])].y }
+            if y.max()! - y.min()! < 1e-4 { levels.insert(Int((y[0] * 100).rounded())) }
+        }
+        return levels.sorted()
+    }
+
+    @Test func theQuestionAsksOnlyForStairs() {
+        let query = OverpassQuery.stairQuery(corridor: [GeoPoint(latitude: 47, longitude: 13)])
+        #expect(query.contains("way[\"highway\"=\"steps\"](around:120,47.00000,13.00000);") && query.contains("out geom;"))
+    }
+
+    @Test func tagsSayWhatTheStairsAreLike() {
+        let line = [SIMD2(0.0, 0.0), SIMD2(5, 0)]
+        func make(_ tags: [String: String]) -> OSMStairs? { OSMStairs.make(tags: tags.merging(["highway": "steps"]) { a, _ in a }, points: line) }
+        #expect(make(["surface": "sett", "step_count": "16", "handrail": "yes"]) == OSMStairs(points: line, material: .stone, count: 16, railRight: true))
+        #expect(make(["handrail:right": "yes", "handrail": "yes"]).map { !$0.railLeft && $0.railRight } == true)
+        #expect(make(["handrail:left": "yes", "handrail:right": "no"]).map { $0.railLeft && !$0.railRight } == true)
+        #expect(make(["handrail": "no"])?.railRight == false)
+        #expect(make(["sac_scale": "mountain_hiking"])?.material == .earth)
+        #expect(make(["width": "2.5 m"])?.width == 2.5)
+        // Underpasses, stations and buildings.
+        for tags in [["level": "-1;0"], ["layer": "-1"], ["tunnel": "yes"], ["indoor": "yes"]] { #expect(make(tags) == nil) }
+        #expect(OSMStairs.make(tags: ["highway": "path"], points: line) == nil)
+    }
+
+    @Test func theAnswerIsRead() throws {
+        let json = #"{"elements":[{"type":"way","id":1,"tags":{"highway":"steps","step_count":"6"},"geometry":[{"lat":47,"lon":13},{"lat":47.0001,"lon":13}]}]}"#
+        let data = try #require(OverpassParser.parse(Data(json.utf8), frame: LocalFrame(origin: GeoPoint(latitude: 47, longitude: 13))))
+        #expect(data.stairs.count == 1 && data.stairs[0].count == 6)
+        // They are no streets: nothing draws a ribbon there and the route does not follow them as a way.
+        #expect(data.streets.isEmpty && data.rideWays.isEmpty)
+    }
+
+    @Test func aFlightBelongsToOnePieceOfOneAnswer() {
+        let flight = OSMStairs(points: [SIMD2(1990, 40), SIMD2(2010, 50)]), far = OSMStairs(points: [SIMD2(500, 300), SIMD2(500, 310)])
+        #expect(OSMStairWindows.byPiece([flight, far], route: Self.route, window: 0) == [1: [flight]])
+        #expect(OSMStairWindows.byPiece([flight], route: Self.route, window: 1).isEmpty)
+        let corridor = OSMStairWindows.corridor(route: Self.route, index: 0, frame: LocalFrame(origin: GeoPoint(latitude: 47, longitude: 13)))
+        #expect(corridor.count == 51)
+    }
+
+    @Test func stepsClimbFromTheGroundAtOneEndToTheOther() {
+        // 6 m to the north, rising 1.2 m.
+        func ground(_ e: Double, _ n: Double) -> Double? { 100 + (n - 40) * 0.2 }
+        let built = StairMesh.build(stairs: [OSMStairs(points: [SIMD2(500, 40), SIMD2(500, 46)])], route: Self.route, surfaces: Self.surfaces, heightAt: ground)
+        #expect(built.count == 1 && built.treads == 7 && built.climbs.isEmpty && built.skipped == 0)
+        let levels = treads(built.mesh)
+        #expect(levels.count == 7 && levels.last == 10155 && levels.first == 10052)
+        // Every body reaches under the ground.
+        #expect(built.mesh.positions.map(\.y).min()! < 99.6)
+        // The mapped number counts where it fits the rise, and not where it does not.
+        func count(_ steps: Int) -> Int {
+            StairMesh.build(stairs: [OSMStairs(points: [SIMD2(500, 40), SIMD2(500, 46)], count: steps)], route: Self.route, surfaces: Self.surfaces, heightAt: ground).treads
+        }
+        #expect(count(10) == 10 && count(40) == 7)
+    }
+
+    @Test func levelGroundAndMissingHeights() {
+        let flight = OSMStairs(points: [SIMD2(500, 40), SIMD2(500, 46)], railRight: true)
+        let level = StairMesh.build(stairs: [flight], route: Self.route, surfaces: Self.surfaces, heightAt: { _, _ in 100 })
+        #expect(level.treads == 6 && level.mesh.positions.allSatisfy { $0.y.isFinite })
+        // The rail is on the right of the way: to the north that is the east.
+        let rail = level.mesh.positions.filter { $0.y > 101.2 }
+        #expect(!rail.isEmpty && rail.allSatisfy { $0.x > 500.5 })
+        let blind = StairMesh.build(stairs: [flight], route: Self.route, surfaces: Self.surfaces, heightAt: { _, _ in nil })
+        #expect(blind.skipped == 1 && blind.mesh.isEmpty)
+    }
+
+    @Test func snowLiesOnTheStepsAboveTheSnowLine() {
+        func hasSnow(_ material: OSMStairs.Material, _ snowLine: Double) -> Bool {
+            let snow = ObjectPalette.uv(ObjectPalette.Index.snow)
+            return StairMesh.build(stairs: [OSMStairs(points: [SIMD2(500, 40), SIMD2(500, 46)], material: material)], route: Self.route, surfaces: Self.surfaces,
+                                   snowLine: snowLine, heightAt: { _, _ in 1000 }).mesh.uvs.contains(snow)
+        }
+        #expect(hasSnow(.stone, 900) && !hasSnow(.stone, 1100) && !hasSnow(.metal, 900))
+    }
+
+    @Test func stairsAtTheRoadEndAtItsEdge() {
+        let built = StairMesh.build(stairs: [OSMStairs(points: [SIMD2(500, -1), SIMD2(500, 12)]), OSMStairs(points: [SIMD2(600, 1), SIMD2(606, 1)])],
+                                    route: Self.route, surfaces: Self.surfaces, heightAt: { _, _ in 100 })
+        // The second one lies on an asphalt road: nothing is built there.
+        #expect(built.count == 1 && built.climbs.isEmpty)
+        #expect(built.mesh.positions.allSatisfy { Double(-$0.z) > Self.surfaces.width(at: 500) / 2 })
+    }
+
+    @Test func theRideClimbsTheStairsOnItsPath() throws {
+        func ground(_ e: Double, _ n: Double) -> Double? { 100 + (e - 1100) * 0.2 }
+        for ends in [[1100.0, 1108], [1108, 1100]] {
+            let built = StairMesh.build(stairs: [OSMStairs(points: ends.map { SIMD2($0, 0.4) })], route: Self.route, surfaces: Self.surfaces, heightAt: ground)
+            let climb = try #require(built.climbs.first)
+            #expect(built.climbs.count == 1 && abs(climb.range.lowerBound - 1100) < 0.1 && abs(climb.range.upperBound - 1108) < 0.1)
+            // As wide as the path, in the middle of it, though the map has them 40 cm beside it.
+            #expect(abs(built.mesh.positions.map(\.z).max()! - 0.7) < 0.01 && abs(built.mesh.positions.map(\.z).min()! + 0.7) < 0.01)
+            // Feet and steps: never more than half a riser apart.
+            let levels = treads(built.mesh).map { Double($0) / 100 }
+            for (i, level) in levels.enumerated() {
+                let d = 1100 + (Double(i) + 0.5) * 8 / Double(levels.count)
+                let feet = ground(d, 0)! + Self.surfaces.lift(at: d) + climb.lift(at: d)
+                #expect(abs(feet - level) < 0.03)
+            }
+            #expect(climb.lift(at: 1098.5) == 0 && climb.lift(at: 1099.5) == climb.lift / 2)
+        }
+        // On a path that leans with the slope the steps lean too: their left edge lies as high over the path as the right one.
+        let leaning = StairMesh.build(stairs: [OSMStairs(points: [SIMD2(1100, 0), SIMD2(1108, 0)])], route: Self.route, surfaces: Self.surfaces) { e, n in
+            ground(e, n)! + n * 0.2
+        }
+        let left = leaning.mesh.positions.filter { $0.z < 0 }.map(\.y).max()!, right = leaning.mesh.positions.filter { $0.z > 0 }.map(\.y).max()!
+        #expect(abs(left - right - 0.28) < 0.001)
+        // A flight across the path is not climbed.
+        #expect(StairMesh.build(stairs: [OSMStairs(points: [SIMD2(1100, -2), SIMD2(1100, 2)])], route: Self.route, surfaces: Self.surfaces, heightAt: ground).climbs.isEmpty)
+    }
+}

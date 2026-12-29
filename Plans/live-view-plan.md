@@ -368,7 +368,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 | Terrain from free Terrarium tiles, rings z14 / z12 / z10, disk cache | Done | Persistent cache with size limit, the whole course is fetched ahead in the background; fine grid near the road by default, coarser further away (28 Dec); terrain triangles and the height lookup agree (nothing floats) |
 | Procedural ground by altitude, slope, season and sun; sky; time of day; season Auto or forced | Done | Ground colour from OpenStreetMap land cover (forest, meadow, scree, rock, glacier, water, urban) |
 | Road ribbon, surfaces, guard rails, marker posts, junctions, roundabouts, bridges | Done, not all seen on a device | Surface from the map, streets with stop lines and crossings, bridges (levelled road, slab, piers), kilometre signs |
-| Running surfaces (phase 3: mountain, woods, rock roads) | Built 28 Dec, seen in the simulator | Seven kinds of path from the map, stones, roots, ferns, marks; sound by surface, dust and spray since 28 Dec; stairs, sand and mud are open |
+| Running surfaces (phase 3: mountain, woods, rock roads) | Built 28 Dec, seen in the simulator | Seven kinds of path from the map, stones, roots, ferns, marks; sound by surface, dust and spray since 28 Dec; stairs since 29 Dec; sand and mud are open |
 | Trees, bushes, flowers, rocks | Done | Kinds by altitude; the density follows the quality setting |
 | Water (lakes, rivers) | Done, being refined | Flat lakes, draped slopes, big lakes in rows, houses cut out of the surface; never on hillsides |
 | Buildings | Done (phase 5 started early) | Storeys, roofs with overhangs, windows, doors, wall textures, churches, street lamps |
@@ -410,7 +410,7 @@ Settled: spike course (Grossglockner), reference pictures, running priorities, s
 1. **Engine measurement:** a Release build on the iPhone 15, 30 minutes, "Copy report" (criteria in 9.1). Open until the numbers are in.
 2. **HUD:** postponed; decide after the render engine.
 3. **Public release of the map data:** one request per window and a cache are in place; a wide release needs an own extract or tile server (section 3).
-4. **Running scenery order after the mountain and woods surfaces** (built 28 Dec, with the boardwalk): stairs (needs a new map query, so every course loads its details again), sand, heath, water edge, in that order unless you say otherwise.
+4. **Running scenery order after the mountain and woods surfaces** (built 28 Dec, with the boardwalk): stairs (built 29 Dec, with a small question of their own, so nothing is loaded again), sand, heath, water edge, in that order unless you say otherwise.
 5. **Flip texture rows:** keep the switch until the ground textures are compared on a device with it on and off (20 Dec: "keep the toggle for now").
 6. **Next map details:** direction boards (lift cabins move and houses have balconies and dormers since 28 Dec). Waiting for the first look on a device.
 

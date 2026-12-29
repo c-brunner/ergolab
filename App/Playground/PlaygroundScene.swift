@@ -194,7 +194,7 @@ final class PlaygroundScene {
         let position: Double
         let kind: Kind
         let index: Int
-        enum Kind { case window, detail, roads }
+        enum Kind { case window, detail, roads, stairs }
     }
     private var prefetchTask: Task<Void, Never>?
     private var terrainPrefetchComplete = false
@@ -241,6 +241,11 @@ final class PlaygroundScene {
     // The other roads in the distance (every usual class within 1.5 km of a 4 km window)
     private var osmFarStatus: [Int: OSMStatus] = [:]
     private var osmFarStreets: [Int: [OSMStreet]] = [:]
+    // The stairs near the route: the state of every 20 km question, and the stairs by detail piece (they are built with its mesh).
+    private var osmStairStatus: [Int: OSMStatus] = [:]
+    private var pieceStairs: [Int: [OSMStairs]] = [:]
+    /// Stairs that the ride climbs, by detail piece: the rider stands on their steps.
+    private var detailClimbs: [Int: [StairMesh.Climb]] = [:]
     private var farEntities: [Int: ModelEntity] = [:]
     private var farComplete: [Int: Bool] = [:]
     private var farBuilding: Set<Int> = []
@@ -346,6 +351,8 @@ final class PlaygroundScene {
         osmDetailData = [:]
         osmFarStatus = [:]
         osmFarStreets = [:]
+        osmStairStatus = [:]
+        pieceStairs = [:]
         resetLandCover()
         // The height sampler belongs to the frame of the course: a new course has a new origin, and the old sampler would look up
         // heights at the wrong place (the first course worked, every later one never found terrain under its road).
@@ -416,6 +423,9 @@ final class PlaygroundScene {
         for j in 0..<OSMDetails.count(route: route) {
             items.append(PrefetchItem(key: "\(courseKey)-d\(j)-v6", position: Double(j) * OSMDetails.length, kind: .detail, index: j))
         }
+        for k in 0..<OSMStairWindows.count(route: route) {
+            items.append(PrefetchItem(key: "\(courseKey)-s\(k)-v1", position: Double(k) * OSMStairWindows.length, kind: .stairs, index: k))
+        }
         osmPrefetchItems = items
         startTerrainPrefetch()
     }
@@ -468,6 +478,7 @@ final class PlaygroundScene {
             case .window: status = osmStatus[item.index]
             case .detail: status = osmDetailStatus[item.index]
             case .roads: status = osmFarStatus[item.index]
+            case .stairs: status = osmStairStatus[item.index]
             }
             if case .loaded? = status {
                 osmPrefetchDone.insert(item.key)
@@ -495,6 +506,9 @@ final class PlaygroundScene {
             case .roads:
                 let corridor = OSMWindows.corridor(route: route, index: item.index, frame: frame)
                 ok = await OverpassLoader.shared.prefetchRoads(key: item.key, corridor: corridor)
+            case .stairs:
+                let corridor = OSMStairWindows.corridor(route: route, index: item.index, frame: frame)
+                ok = await OverpassLoader.shared.prefetchStairs(key: item.key, corridor: corridor)
             }
             guard serial == prefetchSerial else { return }
             osmPrefetching = false
@@ -518,6 +532,8 @@ final class PlaygroundScene {
         osmDetailData = [:]
         osmFarStatus = [:]
         osmFarStreets = [:]
+        osmStairStatus = [:]
+        pieceStairs = [:]
         resetLandCover()
     }
 
@@ -551,6 +567,7 @@ final class PlaygroundScene {
         for rotors in detailRotors.values { for rotor in rotors { rotor.entity.removeFromParent() } }
         detailRotors = [:]
         detailLifts = [:]
+        detailClimbs = [:]
         assembleLifts()
         liftMeshes = [:]            // (their texture coordinates and normals follow the settings)
         detailComplete = [:]
@@ -1248,7 +1265,8 @@ final class PlaygroundScene {
     /// The height of the road at a place and its distance along the route: the ground, or the levelled road on a bridge or in a tunnel.
     private func roadHeight(east: Double, north: Double, at distanceAlong: Double) -> Double {
         let ground = groundHeight(east: east, north: north)
-        return roadLevels.resolve(at: distanceAlong, ground: ground).height
+        let steps = detailClimbs.isEmpty ? 0 : detailClimbs.values.joined().map { $0.lift(at: distanceAlong) }.max() ?? 0
+        return roadLevels.resolve(at: distanceAlong, ground: ground).height + steps
     }
 
     /// The first-person view shows the handlebar with the hands (cycling) or the swinging arms (running) on the camera itself.
@@ -1415,7 +1433,7 @@ final class PlaygroundScene {
         return Date().timeIntervalSince(started) < waitLimit
     }
 
-    private enum OSMJob { case land(Int), detail(Int), roads(Int) }
+    private enum OSMJob { case land(Int), detail(Int), roads(Int), stairs(Int) }
 
     /// Fetches the map data around the rider, one request at a time: the land cover window under the rider, the details (buildings, trees,
     /// streets, railways) of the piece under the rider, the next pieces ahead, then the land cover windows ahead.
@@ -1423,11 +1441,13 @@ final class PlaygroundScene {
         guard let route, landCover != nil else { return }
         for status in osmStatus.values { if case .loading = status { return } }
         for status in osmDetailStatus.values { if case .loading = status { return } }
+        for status in osmStairStatus.values { if case .loading = status { return } }
         let now = Date()
         var jobs: [OSMJob] = [.land(OSMWindows.index(atDistance: distance, route: route)), .detail(OSMDetails.index(atDistance: distance, route: route))]
         for j in OSMDetails.indices(route: route, from: distance, to: distance + 2500) { jobs.append(.detail(j)) }
         for k in OSMWindows.indices(route: route, from: distance - 500, to: distance + 6000) { jobs.append(.land(k)) }
         for k in OSMWindows.indices(route: route, from: distance - 500, to: distance + 4000) { jobs.append(.roads(k)) }
+        for k in OSMStairWindows.indices(route: route, from: distance - 500, to: distance + 4000) { jobs.append(.stairs(k)) }
         var nearFailed = false
         for job in jobs {
             switch job {
@@ -1464,6 +1484,19 @@ final class PlaygroundScene {
                     return
                 case .failed(let when)? where now.timeIntervalSince(when) > 45:
                     startFar(k)
+                    return
+                case .failed?:
+                    nearFailed = true
+                default:
+                    continue
+                }
+            case .stairs(let k):
+                switch osmStairStatus[k] {
+                case nil:
+                    startStairs(k)
+                    return
+                case .failed(let when)? where now.timeIntervalSince(when) > 45:
+                    startStairs(k)
                     return
                 case .failed?:
                     nearFailed = true
@@ -1744,6 +1777,37 @@ final class PlaygroundScene {
         osmFarStatus[k] = .loaded
     }
 
+    // MARK: Stairs
+
+    private func startStairs(_ k: Int) {
+        guard let route, let frame else { return }
+        osmStairStatus[k] = .loading
+        let serial = courseSerial
+        let corridor = OSMStairWindows.corridor(route: route, index: k, frame: frame)
+        let key = "\(courseKey)-s\(k)-v1"
+        Task {
+            let data = await OverpassLoader.shared.loadStairs(key: key, corridor: corridor)
+            var pieces: [Int: [OSMStairs]]?
+            if let data {
+                pieces = await Task.detached(priority: .utility) { () -> [Int: [OSMStairs]]? in
+                    OverpassParser.parse(data, frame: frame).map { OSMStairWindows.byPiece($0.stairs, route: route, window: k) }
+                }.value
+            }
+            guard serial == self.courseSerial else { return }
+            guard let pieces else {
+                self.osmStairStatus[k] = .failed(Date())
+                return
+            }
+            self.osmStairStatus[k] = .loaded
+            // The details of these pieces are built again, with their stairs.
+            for (j, stairs) in pieces {
+                self.pieceStairs[j] = stairs
+                self.detailComplete[j] = nil
+                self.detailTileCount[j] = nil
+            }
+        }
+    }
+
     /// Builds the roads of the distance (beyond the 280 m of the detail pieces) of the windows near the rider, as far as the finest terrain
     /// heights are loaded, and again when more tiles have arrived; windows far behind or ahead are taken down again.
     private func updateFarMeshes() {
@@ -1812,7 +1876,7 @@ final class PlaygroundScene {
         guard detailBuilding.isEmpty else { return }
         for j in OSMDetails.indices(route: route, from: distance - 600, to: distance + 2500) {
             guard let data = osmDetailData[j], !(data.buildings.isEmpty && data.streets.isEmpty && data.railways.isEmpty && data.bridges.isEmpty
-                                                 && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty) else { continue }
+                                                 && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty && pieceStairs[j] == nil) else { continue }
             if detailComplete[j] == true { continue }
             if let seen = detailTileCount[j], seen == sampler.tiles.count { continue }
             detailTileCount[j] = sampler.tiles.count
@@ -1823,6 +1887,7 @@ final class PlaygroundScene {
             // (The roads of the ride. Paths are narrower, but the streets that meet them are treated separately.)
             let roadWidth = Double((model.settings.surface.isPath ? .asphalt : model.settings.surface).width)
             let way = surfaces
+            let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 let heightAt: (Double, Double) -> Double? = { east, north in snapshot.height(east: east, north: north) }
                 var mesh = MeshData()
@@ -1850,9 +1915,12 @@ final class PlaygroundScene {
                 mesh.append(crossings.mesh)
                 let piers = PierMesh.build(piers: data.piers, heightAt: heightAt)
                 mesh.append(piers.mesh)
+                let stairs = StairMesh.build(stairs: flights, route: route, surfaces: way, snowLine: snowLine, heightAt: heightAt)
+                mesh.append(stairs.mesh)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
-                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped
-                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, skippedParts, started, serial)
+                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped
+                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, flights, way, skippedParts,
+                                            started, serial)
             }
             return
         }
@@ -1865,16 +1933,23 @@ final class PlaygroundScene {
         detailWallEntities[j] = nil
         for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
         detailRotors[j] = nil
+        detailClimbs[j] = nil
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
         chunkTriangles[-10_000 - j] = nil
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
             detailComplete[j] = skipped == 0
+            // Stairs or the kind of the way became known while this was being built: it is built once more.
+            let start = Double(j) * OSMDetails.length
+            if flights != pieceStairs[j] ?? [] || surfaces.differs(from: way, from: start, to: start + OSMDetails.length) {
+                detailComplete[j] = nil
+                detailTileCount[j] = nil
+            }
             removeDetailMesh(j)
             var triangles = 0
             if !mesh.isEmpty, let objectMaterial,
@@ -1911,6 +1986,7 @@ final class PlaygroundScene {
                 }
             }
             detailRotors[j] = spinning
+            if !climbs.isEmpty { detailClimbs[j] = climbs }
             if !lifts.isEmpty {
                 detailLifts[j] = lifts
                 assembleLifts()

@@ -314,6 +314,8 @@ public struct OSMData: Sendable, Equatable {
     public var furniture: [OSMFurniture] = []
     public var landmarks: [OSMLandmark] = []
     public var piers: [OSMPier] = []
+    /// Only read from the answer to `stairQuery` (the land window brings some of them too, those with a surface).
+    public var stairs: [OSMStairs] = []
     public init() {}
 }
 
@@ -361,6 +363,17 @@ public enum OverpassQuery {
         (
           way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified|living_street|road|track)$"](around:\(Int(radius)),\(points));
         );
+        out geom;
+        """
+    }
+
+    /// The stairs near a stretch of the route (a question of their own, so that the details on the disk stay valid).
+    public static func stairQuery(corridor: [GeoPoint], radius: Double = OSMStairWindows.reach) -> String {
+        guard !corridor.isEmpty else { return "[out:json];out;" }
+        let points = corridor.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ",")
+        return """
+        [out:json][timeout:60];
+        way["highway"="steps"](around:\(Int(radius)),\(points));
         out geom;
         """
     }
@@ -440,6 +453,7 @@ public enum OverpassParser {
                 } else if tags["natural"] == "cliff" {
                     if points.count >= 2 { result.cliffs.append(OSMCliff(points: points)) }
                 } else if let highway = tags["highway"] {
+                    if let stairs = OSMStairs.make(tags: tags, points: points) { result.stairs.append(stairs) }
                     let surface = tags["surface"].flatMap { roadSurface(for: $0) }
                     if let way = RideWay.make(tags: tags, points: points) { result.rideWays.append(way) }
                     if let surface, points.count >= 2 { result.roads.append(OSMRoad(surface: surface, points: points)) }
