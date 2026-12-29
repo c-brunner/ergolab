@@ -863,7 +863,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         let result = WaterMesh.build(data) { _, _ in 800 }
         #expect(result.skipped == 0)
         // Two triangles for the lake and four for the two river pieces; the forest is not water.
-        #expect(result.mesh.triangleCount == 2 + 4)
+        #expect(result.mesh.triangleCount == 2 && result.streams.triangleCount == 4)
         let lakeHeights = result.mesh.positions.filter { $0.x >= 0 && $0.x <= 100 }.map(\.y)
         #expect(lakeHeights.allSatisfy { abs($0 - 800.25) < 0.01 })
         for triangle in 0..<result.mesh.triangleCount {
@@ -873,7 +873,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
             #expect(simd_cross(b - a, c - a).y > 0)         // facing up
         }
         let unknownTerrain = WaterMesh.build(data) { _, _ in nil }
-        #expect(unknownTerrain.mesh.isEmpty && unknownTerrain.skipped == 2)
+        #expect(unknownTerrain.mesh.isEmpty && unknownTerrain.streams.isEmpty && unknownTerrain.skipped == 2)
     }
 }
 
@@ -3820,13 +3820,13 @@ struct LiveBuildingColourTests {
         let house = square(50, 0, 6)
         let plain = WaterMesh.build(data) { _, _ in 300 }
         let cut = WaterMesh.build(data, buildings: [house]) { _, _ in 300 }
-        #expect(plain.mesh.triangleCount == 2)
-        #expect(cut.mesh.triangleCount > 2)
-        let plainArea = area(plain.mesh), cutArea = area(cut.mesh)
+        #expect(plain.streams.triangleCount == 2)
+        #expect(cut.streams.triangleCount > 2)
+        let plainArea = area(plain.streams), cutArea = area(cut.streams)
         #expect(cutArea < plainArea - 20)
-        for t in 0..<cut.mesh.triangleCount {
-            let a = cut.mesh.positions[Int(cut.mesh.indices[t * 3])], b = cut.mesh.positions[Int(cut.mesh.indices[t * 3 + 1])]
-            let c = cut.mesh.positions[Int(cut.mesh.indices[t * 3 + 2])]
+        for t in 0..<cut.streams.triangleCount {
+            let a = cut.streams.positions[Int(cut.streams.indices[t * 3])], b = cut.streams.positions[Int(cut.streams.indices[t * 3 + 1])]
+            let c = cut.streams.positions[Int(cut.streams.indices[t * 3 + 2])]
             let middle = (a + b + c) / 3
             #expect(!(middle.x > 50.5 && middle.x < 59.5 && abs(middle.z) < 6))
         }

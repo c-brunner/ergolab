@@ -176,7 +176,7 @@ final class PlaygroundScene {
         return nil
     }
     // Fog on scenery: one colour table (and road texture) per distance band, see SkyConditions.hazeBandEdges.
-    private enum HazeKind { case road(RoadLook), palette, wall(Int), water }
+    private enum HazeKind { case road(RoadLook), palette, wall(Int), water, stream }
     private struct HazeTarget { let entity: ModelEntity; let kind: HazeKind; var band: Int = -1 }
     private var hazeTargets: [ObjectIdentifier: HazeTarget] = [:]
     private var hazeObjectMaterials: [UnlitMaterial] = []
@@ -228,6 +228,10 @@ final class PlaygroundScene {
     private var waterEntities: [Int: ModelEntity] = [:]
     private var waterComplete: [Int: Bool] = [:]
     /// Where the ride goes through open water, by window.
+    /// Rivers and streams by window, their materials by fog band, and how long the water has been running.
+    private var streamEntities: [Int: ModelEntity] = [:]
+    private var streamMaterials: [Int: any Material] = [:]
+    private var streamClock = 0.0
     private var waterFords: [Int: [ClosedRange<Double>]] = [:]
     private var waterBuilding: Set<Int> = []
     private var waterTileCount: [Int: Int] = [:]
@@ -590,6 +594,8 @@ final class PlaygroundScene {
         for entity in terrainEntities.values { entity.removeFromParent() }
         for entity in waterEntities.values { entity.removeFromParent() }
         waterEntities = [:]
+        for entity in streamEntities.values { entity.removeFromParent() }
+        streamEntities = [:]
         waterFords = [:]
         waterComplete = [:]
         waterBuilding = []
@@ -656,6 +662,7 @@ final class PlaygroundScene {
         skyFlashing = false
         mirrorSky = nil
         waterMaterials = [:]
+        streamMaterials = [:]
         if settings.reflections { loadMirror() }
         if surfacesLit, let image = try? makeImage(rgba: SkyBaker.surroundings(sky: skyPixels, width: 1024, height: 384), width: 256, height: 128, alpha: false),
            let resource = try? EnvironmentResource(equirectangular: image, options: .init()) {
@@ -862,6 +869,41 @@ final class PlaygroundScene {
         return material
     }
 
+    /// Running water for a fog band; with the reflections on, the sky in its streaks (they stand still then, the ripples of the mirror move).
+    private func streamMaterial(band: Int) -> (any Material)? {
+        guard let environment else { return nil }
+        let isFogged = environment.sky.hasObjectHaze && band < hazeAmounts.count, key = isFogged ? band : 0
+        if let cached = streamMaterials[key] { return cached }
+        let light = SunLight.unlitFactor(elevation: environment.sunElevation), pixels = StreamTexture.bake(season: environment.season)
+        func texture(_ pixels: [UInt8]) -> TextureResource? {
+            try? makeTexture(rgba: pixels, width: StreamTexture.width, height: StreamTexture.height, mipmaps: true)
+        }
+        var material: (any Material)?
+        if model.settings.reflections, let plain = texture(pixels) { material = mirrorMaterial(.water, base: plain, light: SunLight.linear(light), band: key) }
+        if material == nil, let texture = texture(isFogged ? HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) : pixels) {
+            material = groundMaterial(tint: light, texture: .init(texture))
+        }
+        streamMaterials[key] = material
+        return material
+    }
+
+    /// Lets the rivers and streams run (not in winter: they are frozen).
+    private func updateStreams(dt: Double) {
+        guard !streamEntities.isEmpty, let environment, environment.season != .winter, isShown else { return }
+        streamClock += dt
+        let flow = MaterialParameterTypes.TextureCoordinateTransform(offset: SIMD2(0, StreamTexture.offset(seconds: streamClock)))
+        for entity in streamEntities.values {
+            guard let material = entity.model?.materials.first else { continue }
+            if var plain = material as? UnlitMaterial {
+                plain.textureCoordinateTransform = flow
+                entity.model?.materials = [plain]
+            } else if var lit = material as? PhysicallyBasedMaterial {
+                lit.textureCoordinateTransform = flow
+                entity.model?.materials = [lit]
+            }
+        }
+    }
+
     /// The material of the ride's way for a fog band. Paths have ragged edges: the transparent part of the texture is cut out (no blending, so
     /// that nothing has to be sorted).
     private func roadMaterial(_ look: RoadLook, band: Int) -> (any Material)? {
@@ -945,6 +987,8 @@ final class PlaygroundScene {
             if band < hazeObjectMaterials.count { target.entity.model?.materials = [hazeObjectMaterials[band]] }
         case .water:
             if let material = waterMaterial(band: band) { target.entity.model?.materials = [material] }
+        case .stream:
+            if let material = streamMaterial(band: band) { target.entity.model?.materials = [material] }
         case .road(let look):
             if let material = roadMaterial(look, band: band) { target.entity.model?.materials = [material] }
         case .wall(let index):
@@ -1288,6 +1332,7 @@ final class PlaygroundScene {
         updateStorm(dt: dt)
         updateClouds(dt: dt)
         updateRotors(dt: dt)
+        updateStreams(dt: dt)
         updateLights()
         updatePicture()
         updateLifts(dt: dt)
@@ -1720,6 +1765,8 @@ final class PlaygroundScene {
                                     of: here) { continue }
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
+            streamEntities[k]?.removeFromParent()
+            streamEntities[k] = nil
             waterFords[k] = nil
             waterComplete[k] = nil
             waterTileCount[k] = nil
@@ -1761,19 +1808,29 @@ final class PlaygroundScene {
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
             waterFords[k] = result.fords
-            guard !result.mesh.isEmpty, let material = waterMaterial(band: 0),
-                  let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true, receives: true)]) else { return }
-            let entity = ModelEntity(mesh: resource, materials: [material])
-            entity.components.set(DynamicLightShadowComponent(castsShadow: false))          // (it would darken its own bed)
-            sceneryRoot.addChild(entity)
-            waterEntities[k] = entity
-            registerHaze(entity, kind: .water)
-            chunkTriangles[-1 - k] = result.mesh.triangleCount + result.objects.triangleCount
-            if !result.objects.isEmpty, let objectMaterial,
-               let stones = try? MeshResource.generate(from: [descriptor(result.objects, name: "pipes \(k)", shaded: true, receives: true)]) {
-                let mouths = ModelEntity(mesh: stones, materials: [objectMaterial])
-                entity.addChild(mouths)
-                registerHaze(mouths, kind: .palette)
+            streamEntities[k]?.removeFromParent()
+            streamEntities[k] = nil
+            chunkTriangles[-1 - k] = result.mesh.triangleCount + result.streams.triangleCount + result.objects.triangleCount
+            @MainActor func add(_ mesh: MeshData, _ name: String, _ material: (any Material)?, haze: HazeKind) -> ModelEntity? {
+                var isTable = true
+                if case .stream = haze { isTable = false }
+                guard !mesh.isEmpty, let material, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "\(name) \(k)", shaded: isTable,
+                                                                                                              facesSun: !isTable, receives: isTable)]) else { return nil }
+                let entity = ModelEntity(mesh: resource, materials: [material])
+                registerHaze(entity, kind: haze)
+                return entity
+            }
+            // (Water would darken its own bed.)
+            if let lakes = add(result.mesh, "water", waterMaterial(band: 0), haze: .water) {
+                lakes.components.set(DynamicLightShadowComponent(castsShadow: false))
+                sceneryRoot.addChild(lakes)
+                waterEntities[k] = lakes
+            }
+            if let streams = add(result.streams, "streams", streamMaterial(band: 0), haze: .stream) {
+                receiveShadows(streams)
+                sceneryRoot.addChild(streams)
+                streamEntities[k] = streams
+                if let mouths = add(result.objects, "pipes", objectMaterial, haze: .palette) { streams.addChild(mouths) }
             }
         }
     }
@@ -2583,7 +2640,7 @@ final class PlaygroundScene {
             var isPalette = false
             switch haze {
             case .palette, .water: isPalette = true
-            case .road, .wall: break
+            case .road, .wall, .stream: break
             }
             guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette, receives: isPalette)])
             else { return }

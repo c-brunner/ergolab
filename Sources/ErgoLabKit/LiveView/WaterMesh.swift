@@ -79,7 +79,10 @@ public enum PolygonTriangulator {
 /// Flat water surfaces for lakes and ribbons for rivers, as meshes in scene units (x east, y up, z south).
 public enum WaterMesh {
     public struct Result: Sendable {
+        /// Lakes and other water areas (colour table).
         public var mesh = MeshData()
+        /// Rivers and streams, with coordinates for `StreamTexture`.
+        public var streams = MeshData()
         /// Lakes and rivers left out because the terrain heights there are not loaded yet.
         public var skipped = 0
         /// Triangles of a water area on a slope that were left out because the ground there is too steep for water (a mapped outline that

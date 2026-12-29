@@ -35,17 +35,17 @@ import simd
 
     @Test func aStreamRunsUnderARoadThroughAPipe() {
         let road = build([across], on: .asphalt)
-        #expect(gap(road.mesh) > 3 && gap(road.mesh) < 5)
+        #expect(gap(road.streams) > 3 && gap(road.streams) < 5)
         #expect(!road.objects.isEmpty && road.fords.isEmpty)
         // One mouth on each side, beside the road and not on it.
         #expect(road.objects.positions.contains { $0.z > 3 } && road.objects.positions.contains { $0.z < -3 })
         #expect(road.objects.positions.allSatisfy { abs($0.z) > 3 && abs($0.z) < 5 && abs($0.x - 100) < 2 })
-        #expect(gap(build([across], on: .track).mesh) > 1.5)
+        #expect(gap(build([across], on: .track).streams) > 1.5)
     }
 
     @Test func aNarrowTrailIsWaded() throws {
         let trail = build([across], on: .rocky)
-        #expect(gap(trail.mesh) == 0)
+        #expect(gap(trail.streams) == 0)
         let ford = try #require(trail.fords.first)
         #expect(trail.fords.count == 1 && ford.contains(100) && ford.upperBound - ford.lowerBound < 4)
         // Stones beside the line of the runner, never on it.
@@ -54,7 +54,7 @@ import simd
 
     @Test func waterStaysUnderABridge() {
         let result = build([across], on: .asphalt, bridge: true)
-        #expect(gap(result.mesh) == 0 && result.objects.isEmpty)
+        #expect(gap(result.streams) == 0 && result.objects.isEmpty)
     }
 
     @Test func pipesOfTheMapAreNotDrawnButTheirMouths() {
@@ -62,32 +62,60 @@ import simd
                      OSMWaterway(width: 2, points: [SIMD2(100, 9), SIMD2(100, -12)], isCovered: true),
                      OSMWaterway(width: 2, points: [SIMD2(100, -12), SIMD2(100, -60)])]
         let result = build(parts, on: .rocky)
-        #expect(abs(gap(result.mesh) - 9) < 0.1 && result.fords.isEmpty)
+        #expect(abs(gap(result.streams) - 9) < 0.1 && result.fords.isEmpty)
         #expect(result.objects.positions.contains { abs($0.z + 9) < 0.5 } && result.objects.positions.contains { abs($0.z - 12) < 0.5 })
     }
 
     @Test func aStreamBesideTheRideHasNoMouths() {
         let result = build([OSMWaterway(width: 2, points: [SIMD2(20, 30), SIMD2(60, 2), SIMD2(200, 1), SIMD2(240, 30)])], on: .asphalt)
-        #expect(!result.mesh.isEmpty && gap(result.mesh) > 2 && result.objects.isEmpty)
+        #expect(!result.streams.isEmpty && gap(result.streams) > 2 && result.objects.isEmpty)
     }
 
     @Test func streamsFollowTheGround() {
         // A hump between two mapped points 100 m apart: the water goes over it instead of through it.
         func ground(_ east: Double, _ north: Double) -> Double? { 500 + 6 * exp(-pow((north - 250) / 20, 2)) }
         let line = OSMWaterway(width: 2, points: [SIMD2(300, 200), SIMD2(300, 300)])
-        let mesh = build([line], on: .asphalt, heightAt: ground).mesh
+        let mesh = build([line], on: .asphalt, heightAt: ground).streams
         for p in mesh.positions { #expect(abs(Double(p.y) - (ground(0, Double(-p.z)) ?? 0) - 0.15) < 0.01) }
         #expect((mesh.positions.map(\.y).max() ?? 0) > 505.5)
-        #expect(mesh.triangleCount > 8 && build([line], on: .asphalt).mesh.triangleCount == 2)
+        #expect(mesh.triangleCount > 8 && build([line], on: .asphalt).streams.triangleCount == 2)
     }
 
     @Test func waterThatFallsIsWhite() {
         let line = OSMWaterway(width: 2, points: [SIMD2(300, 200), SIMD2(300, 300)])
-        func colours(_ rise: Double) -> Set<Int> {
-            Set(build([line], on: .asphalt, heightAt: { _, north in 500 + max(north - 250, 0) * rise }).mesh.uvs.map { Int($0.x * Float(ObjectPalette.count)) })
+        func looks(_ rise: Double) -> Set<Int> {
+            Set(build([line], on: .asphalt, heightAt: { _, north in 500 + max(north - 250, 0) * rise }).streams.uvs.map { Int($0.x * Float(StreamLook.allCases.count)) })
         }
-        #expect(colours(0.2) == [ObjectPalette.Index.water] && colours(1.2).isSuperset(of: [ObjectPalette.Index.water, ObjectPalette.Index.snow]))
-        #expect(colours(0.4).contains(ObjectPalette.Index.wallGlass) && !colours(0.4).contains(ObjectPalette.Index.snow))
+        #expect(looks(0.2) == [StreamLook.calm.rawValue] && looks(1.2).isSuperset(of: [StreamLook.calm.rawValue, StreamLook.falls.rawValue]))
+        #expect(looks(0.4).contains(StreamLook.rapid.rawValue) && !looks(0.4).contains(StreamLook.falls.rawValue))
+    }
+
+    @Test func waterRunsDownstreamAndFasterWhereItIsSteep() {
+        // Down to the south, first gently, then steeply.
+        let line = OSMWaterway(width: 2, points: [SIMD2(300, 300), SIMD2(300, 200), SIMD2(300, 100)])
+        let mesh = build([line], on: .asphalt, heightAt: { _, north in 500 + (north > 200 ? (north - 200) * 0.05 : (north - 200)) }).streams
+        let far = mesh.positions.indices.sorted { mesh.positions[$0].z < mesh.positions[$1].z }
+        #expect(zip(far, far.dropFirst()).allSatisfy { mesh.uvs[$0].y <= mesh.uvs[$1].y + 1e-4 })
+        func growth(_ from: Float, _ to: Float) -> Float {
+            let v = { (z: Float) in mesh.uvs[mesh.positions.indices.min { abs(mesh.positions[$0].z - z) < abs(mesh.positions[$1].z - z) }!].y }
+            return v(to) - v(from)
+        }
+        // Per metre the picture is stretched, so with the same offset it moves faster.
+        #expect(growth(-200, -100) < growth(-300, -200) / 2)
+        #expect(StreamTexture.offset(seconds: 0.5) > StreamTexture.offset(seconds: 0.1) && (0...1).contains(StreamTexture.offset(seconds: 12345.6)))
+    }
+
+    @Test func theTextureRepeatsWithoutASeam() {
+        let pixels = StreamTexture.bake(season: .summer), width = StreamTexture.width, height = StreamTexture.height
+        #expect(pixels.count == width * height * 4)
+        func difference(_ a: Int, _ b: Int) -> Int { (0..<(width * 4)).reduce(0) { $0 + abs(Int(pixels[a * width * 4 + $1]) - Int(pixels[b * width * 4 + $1])) } }
+        #expect(difference(0, height - 1) < 3 * (difference(100, 101) + difference(300, 301)))
+        func brightness(_ look: StreamLook) -> Int {
+            let x = look.rawValue * width / 4 + width / 8
+            return (0..<height).reduce(0) { $0 + Int(pixels[($1 * width + x) * 4]) }
+        }
+        #expect(brightness(.falls) > brightness(.rapid) && brightness(.rapid) > brightness(.calm))
+        #expect(StreamTexture.bake(season: .winter) != pixels)
     }
 
     @Test func pipesAndDamsAreRead() throws {

@@ -66,7 +66,7 @@ public enum StreamMesh {
                 defer { i = j + 1 }
                 guard j > i else { continue }
                 let run = Self.simplified(Array(samples[i...j]))
-                Self.addRibbon(run, width: way.width, lift: lift, heightAt: heightAt, into: &result.mesh)
+                Self.addRibbon(run, width: way.width, lift: lift, heightAt: heightAt, into: &result.streams)
                 guard let crossings else { continue }
                 Self.addFords(samples[i...j], width: way.width, crossings: crossings, heightAt: heightAt, into: &result)
                 // The mouths of the pipes at both ends of the open water.
@@ -151,8 +151,6 @@ public enum StreamMesh {
     private static func scene(_ p: SIMD2<Double>, _ height: Double) -> SIMD3<Float> { SIMD3(Float(p.x), Float(height), Float(-p.y)) }
 
     private static func addRibbon(_ run: [Sample], width: Double, lift: Double, heightAt: (_ east: Double, _ north: Double) -> Double?, into mesh: inout MeshData) {
-        let water = ObjectPalette.uv(ObjectPalette.Index.water), foam = ObjectPalette.uv(ObjectPalette.Index.snow)
-        let rapid = ObjectPalette.uv(ObjectPalette.Index.wallGlass)
         /// The slope of the piece that starts at a point.
         func slope(_ i: Int) -> Double {
             guard i >= 0, i + 1 < run.count else { return 0 }
@@ -173,9 +171,16 @@ public enum StreamMesh {
             }
             edges.append((corner(run[i].p + side), corner(run[i].p - side)))
         }
+        // (The map draws waterways in the direction of the flow.)
+        var along = 0.0
         for i in 0..<(edges.count - 1) {
             let a = edges[i], b = edges[i + 1]
-            mesh.addFlatQuad(a.left, a.right, b.right, b.left, uv: slope(i) > falls ? foam : (slope(i) > rapids ? rapid : water), awayFrom: (a.left + b.right) / 2 - SIMD3<Float>(0, 5, 0))
+            let look: StreamLook = slope(i) > falls ? .falls : (slope(i) > rapids ? .rapid : (width > 3 ? .river : .calm))
+            let next = along + Double(simd_distance(scene(run[i].p, run[i].height), scene(run[i + 1].p, run[i + 1].height))) * StreamTexture.perMetre(look)
+            let left = StreamTexture.u(look, across: 0), right = StreamTexture.u(look, across: 1), v0 = Float(along), v1 = Float(next)
+            mesh.addTexturedQuad(a.left, a.right, b.right, b.left, uvA: SIMD2(left, v0), uvB: SIMD2(right, v0), uvC: SIMD2(right, v1), uvD: SIMD2(left, v1),
+                                 awayFrom: (a.left + b.right) / 2 - SIMD3<Float>(0, 5, 0))
+            along = next
         }
     }
 
