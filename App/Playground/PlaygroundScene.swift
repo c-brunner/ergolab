@@ -137,7 +137,13 @@ final class PlaygroundScene {
 
     // Materials
     /// How a stretch of the ride's way is drawn.
-    private struct RoadLook: Hashable { var surface: RoadSurface; var snowy: Bool }
+    private struct RoadLook: Hashable {
+        var surface: RoadSurface
+        var snowy: Bool
+        /// The other streets of the map: all their looks are in one texture (`StreetTexture`).
+        var isStreets = false
+        static let streets = RoadLook(surface: .asphalt, snowy: false, isStreets: true)
+    }
     /// The materials of the ride's way for each fog band (0 = none), made when they are needed: the textures are baked on the CPU.
     private struct RoadKey: Hashable { var look: RoadLook; var band: Int }
     private var roadMaterials: [RoadKey: any Material] = [:]
@@ -854,18 +860,19 @@ final class PlaygroundScene {
         if let cached = roadMaterials[key] { return cached }
         // Wet in rain, whitened in snowfall.
         let wet = model.settings.weather.precipitation.roadTint
-        let height = look.surface.isPath ? 512 : 256
-        var pixels = RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, autumn: environment.season == .autumn)
+        let width = look.isStreets ? StreetTexture.width : 128, height = look.isStreets ? StreetTexture.height : (look.surface.isPath ? 512 : 256)
+        var pixels = look.isStreets ? StreetTexture.pixels
+            : RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, autumn: environment.season == .autumn)
         pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
         if model.settings.weather.precipitation == .rain, !look.surface.isNatural,
-           let texture = try? makeTexture(rgba: pixels, width: 128, height: height, mipmaps: true),
+           let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true),
            let material = mirrorMaterial(.wetRoad, base: texture, light: SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)), band: key.band) {
             roadMaterials[key] = material
             return material
         }
         if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
         let ragged = look.surface.isNatural
-        guard let texture = try? makeTexture(rgba: pixels, width: 128, height: height, mipmaps: true, alpha: ragged) else { return nil }
+        guard let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true, alpha: ragged) else { return nil }
         var material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture))
         if ragged, var plain = material as? UnlitMaterial {
             plain.blending = .transparent(opacity: .init(floatLiteral: 1))          // (the alpha comes with the colour)
@@ -2011,12 +2018,13 @@ final class PlaygroundScene {
             farBuilding.insert(k)
             let snapshot = sampler
             let started = generation
-            let serial = courseSerial
+            let serial = courseSerial, snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
+                _ = StreetTexture.pixels          // (baked here once and not on the main thread)
                 let heightAt: (Double, Double) -> Double? = { east, north in snapshot.nearHeight(east: east, north: north) }
                 let result = StreetMesh.build(streets: streets, railways: [], heightAt: heightAt, avoiding: route, reach: 0, limit: 2500,
-                                              minimumDistance: 285, spacing: 12, drawsWhatIsKnown: true)
-                await self.finishFarMesh(k, result.mesh, result.skipped, started, serial)
+                                              minimumDistance: 285, spacing: 12, drawsWhatIsKnown: true, textured: true, snowLine: snowLine)
+                await self.finishFarMesh(k, result.roads, result.skipped, started, serial)
             }
             return
         }
@@ -2029,15 +2037,21 @@ final class PlaygroundScene {
             farComplete[k] = skipped == 0
             farEntities[k]?.removeFromParent()
             farEntities[k] = nil
-            guard !mesh.isEmpty, let objectMaterial,
-                  let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "roads \(k)", shaded: true, receives: true)]) else { return }
-            let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
-            entity.components.set(DynamicLightShadowComponent(castsShadow: false))
-            sceneryRoot.addChild(entity)
+            guard let entity = streetEntity(mesh, name: "roads \(k)") else { return }
             farEntities[k] = entity
-            registerHaze(entity, kind: .palette)
             chunkTriangles[-20_000 - k] = mesh.triangleCount
         }
+    }
+
+    /// The surfaces of streets from the map in the scene.
+    private func streetEntity(_ mesh: MeshData, name: String) -> ModelEntity? {
+        guard !mesh.isEmpty, let material = roadMaterial(.streets, band: 0),
+              let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, facesSun: true)]) else { return nil }
+        let entity = ModelEntity(mesh: resource, materials: [material])
+        receiveShadows(entity)
+        sceneryRoot.addChild(entity)
+        registerHaze(entity, kind: .road(.streets))
+        return entity
     }
 
     /// Builds the houses, streets, railways and platforms of the pieces near the rider (again when terrain heights have arrived since
@@ -2082,11 +2096,12 @@ final class PlaygroundScene {
                     coarse += 1
                     return snapshot.height(east: east, north: north)
                 }
+                _ = StreetTexture.pixels          // (baked here once and not on the main thread)
                 var mesh = MeshData()
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
                 let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
-                                               bridges: data.bridges, surfaces: way)
+                                               bridges: data.bridges, surfaces: way, textured: true, snowLine: snowLine)
                 mesh.append(streets.mesh)
                 let barriers = BarrierMesh.build(barriers: data.barriers, heightAt: heightAt, avoiding: route, roadClearance: roadWidth / 2 + 0.6)
                 mesh.append(barriers.mesh)
@@ -2116,7 +2131,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -2137,7 +2152,7 @@ final class PlaygroundScene {
         chunkTriangles[-10_000 - j] = nil
     }
 
-    private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
+    private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
                                   _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
@@ -2169,6 +2184,11 @@ final class PlaygroundScene {
                 wallEntities.append(entity)
                 registerHaze(entity, kind: .wall(index))
                 triangles += wallMesh.triangleCount
+            }
+            // (Taken down together with the walls.)
+            if let entity = streetEntity(streets, name: "streets \(j)") {
+                wallEntities.append(entity)
+                triangles += streets.triangleCount
             }
             detailWallEntities[j] = wallEntities
             // Turning blades: a mesh around the hub in an entity of its own, placed at the hub and turned about the axis of the rotor in `updateRotors`.

@@ -96,6 +96,13 @@ public enum BridgeMesh {
     @discardableResult
     public static func addDeck(_ bridge: OSMBridge, width: Double, palette: Int, lift: Double, heightAt: (Double, Double) -> Double?,
                                into mesh: inout MeshData) -> Bool {
+        var none = MeshData()
+        return addDeck(bridge, width: width, palette: palette, lift: lift, look: nil, snowLine: .infinity, heightAt: heightAt, into: &mesh, surface: &none)
+    }
+
+    /// With a `look` the surface of the deck goes into `surface`, with its place in `StreetTexture`.
+    static func addDeck(_ bridge: OSMBridge, width: Double, palette: Int, lift: Double, look: StreetLook?, snowLine: Double,
+                        heightAt: (Double, Double) -> Double?, into mesh: inout MeshData, surface: inout MeshData) -> Bool {
         guard let first = bridge.points.first, let last = bridge.points.last, bridge.points.count >= 2,
               let startGround = heightAt(first.x, first.y), let endGround = heightAt(last.x, last.y) else { return false }
         // Resample every 5 m.
@@ -137,7 +144,11 @@ public enum BridgeMesh {
             let yA = level(i), yB = level(i + 1)
             // Surface.
             let sa = scene(edge(i, -1, 0), yA), sb = scene(edge(i, 1, 0), yA), sc = scene(edge(i + 1, 1, 0), yB), sd = scene(edge(i + 1, -1, 0), yB)
-            mesh.addFlatQuad(sa, sb, sc, sd, uv: uv, awayFrom: (sa + sc) / 2 - up)
+            if let look {
+                surface.addStreetQuad(sa, sb, sc, sd, look: yA > snowLine ? look.snowy : look, from: cumulative[i], to: cumulative[i + 1])
+            } else {
+                mesh.addFlatQuad(sa, sb, sc, sd, uv: uv, awayFrom: (sa + sc) / 2 - up)
+            }
             // Slab under it.
             let from = scene(points[i], yA - 0.05 - Double(slab) / 2), to = scene(points[i + 1], yB - 0.05 - Double(slab) / 2)
             mesh.addBeam(from: from, to: to, width: Float(width) + 0.5, height: slab, paletteIndex: ObjectPalette.Index.wallConcrete)

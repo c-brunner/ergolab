@@ -7,11 +7,11 @@ import simd
 // Textures of the live view, computed on the CPU from heights and rules: the ground of a terrain tile, the sky, the
 // road and the colour table of the plants. Output is plain RGBA bytes; the app turns them into textures.
 
-private func rgb(_ r: Float, _ g: Float, _ b: Float) -> SIMD3<Float> { SIMD3(r, g, b) / 255 }
+func rgb(_ r: Float, _ g: Float, _ b: Float) -> SIMD3<Float> { SIMD3(r, g, b) / 255 }
 
-private func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
+func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
 
-private func bytes(_ c: SIMD3<Float>) -> [UInt8] {
+func bytes(_ c: SIMD3<Float>) -> [UInt8] {
     [UInt8(min(max(c.x, 0), 1) * 255), UInt8(min(max(c.y, 0), 1) * 255), UInt8(min(max(c.z, 0), 1) * 255), 255]
 }
 

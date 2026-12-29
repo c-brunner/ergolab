@@ -98,6 +98,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | Map objects | `BuildingMesh`, `WallTexture`, `StreetMesh`, `JunctionMesh`, `SidewalkMesh`, `BridgeMesh`, `TunnelMesh`, `LevelCrossingMesh`, `PierMesh`, `WaterMesh`, `BarrierMesh`, `TrafficSignMesh`, `FurnitureMesh`, `LandmarkMesh`, `WireMesh`, `CliffMesh`, `CropMesh` | One builder per kind of object |
 | Figures | `RiderMesh`, `RunnerMesh`, `CockpitMesh`, `RiderMotion` | Cyclist, runner, first-person parts, pose and lean |
 | Junctions | `LaneArrows` (`OSMTurnLanes`, `TrafficLight`) | Arrows on the ride's lane, traffic lights that change |
+| Other roads | `StreetTexture` (`StreetLook`), `StreetMesh.Result.roads` | One texture with all road looks side by side (lines, asphalt, gravel, footpath, each also with snow); one mesh and one material per piece of the map |
 | Finish | `FinishGate`, `FinishConfetti` | Banner and line; confetti as a function of time |
 | Picture | `PictureShader`, `ReflectionGraph` | Metal code and parameters of the effects on the finished picture; the node graph of the sky mirror |
 | Weather | `Precipitation`, `Thunderstorm` | Rain/snow tile, strikes, flash, bolt, thunder and rain sound samples |

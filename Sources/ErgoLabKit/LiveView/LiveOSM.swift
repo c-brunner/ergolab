@@ -142,12 +142,23 @@ public struct OSMStreet: Sendable, Equatable {
     public var isRoundabout: Bool
     /// The pavements beside the street, from its `sidewalk` tags.
     public var sidewalks: SidewalkSides
-    public init(kind: StreetKind, surface: RoadSurface? = nil, points: [SIMD2<Double>], isRoundabout: Bool = false, sidewalks: SidewalkSides = .none) {
+    /// A main road has a centre line unless the map says that there are no lane markings or only one lane.
+    public var hasCentreLine: Bool
+    public init(kind: StreetKind, surface: RoadSurface? = nil, points: [SIMD2<Double>], isRoundabout: Bool = false, sidewalks: SidewalkSides = .none,
+                hasCentreLine: Bool = true) {
         self.kind = kind
         self.surface = surface
         self.points = points
         self.isRoundabout = isRoundabout
         self.sidewalks = sidewalks
+        self.hasCentreLine = hasCentreLine
+    }
+
+    static func hasCentreLine(tags: [String: String]) -> Bool {
+        if tags["lane_markings"] == "no" { return false }
+        if let lanes = tags["lanes"].flatMap({ Int($0) }) { return lanes > 1 }
+        // (A motorway without a number of lanes has two in each direction.)
+        return tags["oneway"] != "yes" || ["motorway", "trunk"].contains(tags["highway"])
     }
 }
 
@@ -481,7 +492,8 @@ public enum OverpassParser {
                     if let kind = StreetKind.kind(highway: highway), points.count >= 2, !isRaised(tags) {
                         result.streets.append(OSMStreet(kind: kind, surface: surface, points: points,
                                                     isRoundabout: tags["junction"] == "roundabout" || tags["junction"] == "circular",
-                                                    sidewalks: [.primary, .secondary, .minor].contains(kind) ? SidewalkSides.parse(tags) : .none))
+                                                    sidewalks: [.primary, .secondary, .minor].contains(kind) ? SidewalkSides.parse(tags) : .none,
+                                                    hasCentreLine: OSMStreet.hasCentreLine(tags: tags)))
                     }
                 } else if let railway = tags["railway"] {
                     let isPlatform = railway == "platform"

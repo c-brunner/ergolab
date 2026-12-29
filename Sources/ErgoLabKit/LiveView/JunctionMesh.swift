@@ -98,6 +98,28 @@ public enum JunctionMesh {
     @discardableResult
     public static func add(center: SIMD2<Double>, arms: [Arm], palette: Int, heightAt: (_ east: Double, _ north: Double) -> Double?,
                            into mesh: inout MeshData) -> Bool {
+        add(center: center, arms: arms, heightAt: heightAt, into: &mesh) { mesh, middle, a, b in
+            mesh.addFlatTriangle(middle, a, b, uv: ObjectPalette.uv(palette), awayFrom: (middle + a + b) / 3 - SIMD3<Float>(0, 1, 0))
+        }
+    }
+
+    /// The same with the patch in `StreetTexture` (into `surface`; the markings go into `mesh`), with remains of snow above `snowLine`.
+    static func add(center: SIMD2<Double>, arms: [Arm], snowLine: Double, heightAt: (Double, Double) -> Double?, into mesh: inout MeshData,
+                    surface: inout MeshData) -> Bool {
+        var patch = MeshData()
+        let done = add(center: center, arms: arms, heightAt: heightAt, into: &mesh) { _, middle, a, b in
+            let look: StreetLook = Double(middle.y) > snowLine ? .junctionSnow : .side
+            // (Laid on from above, 24 m wide: more than a junction has.)
+            patch.addStreetTriangle([middle, a, b].map { p in
+                (p, StreetTexture.uv(look, across: 0.5 + Double(p.x - middle.x) / 24, along: Double(p.z - middle.z)))
+            })
+        }
+        surface.append(patch)
+        return done
+    }
+
+    private static func add(center: SIMD2<Double>, arms: [Arm], heightAt: (Double, Double) -> Double?, into mesh: inout MeshData,
+                            face: (inout MeshData, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) -> Void) -> Bool {
         guard let outline = Self.shape(arms: arms), let centreHeight = heightAt(center.x, center.y) else { return false }
         var corners: [SIMD3<Float>] = []
         for offset in outline.polygon {
@@ -106,10 +128,9 @@ public enum JunctionMesh {
             corners.append(SIMD3(Float(p.x), Float(h + patchLift), Float(-p.y)))
         }
         let middle = SIMD3(Float(center.x), Float(centreHeight + patchLift), Float(-center.y))
-        let uv = ObjectPalette.uv(palette)
         for i in corners.indices {
             let a = corners[i], b = corners[(i + 1) % corners.count]
-            mesh.addFlatTriangle(middle, a, b, uv: uv, awayFrom: (middle + a + b) / 3 - SIMD3<Float>(0, 1, 0))
+            face(&mesh, middle, a, b)
         }
         for (index, arm) in arms.enumerated() where arm.yields {
             markings(center: center, arm: arm, reach: outline.reach[index], heightAt: heightAt, fallback: centreHeight, into: &mesh)

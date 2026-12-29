@@ -10,6 +10,8 @@ import simd
 public enum StreetMesh {
     public struct Result: Sendable {
         public var mesh = MeshData()
+        /// The surfaces of the streets with places in `StreetTexture` (only when built `textured`, otherwise they are in `mesh`).
+        public var roads = MeshData()
         /// Streets left out because the terrain heights there are not loaded yet.
         public var skipped = 0
     }
@@ -22,11 +24,11 @@ public enum StreetMesh {
 
     /// `roadWidth` is the width of the ride's own road (its junctions with the streets get the corner patches). The streets near the route
     /// (no `minimumDistance`) reach up to the edge of the ride's road and get patches, markings and roundabout islands; the roads of the
-    /// distance (`minimumDistance`) stay simple ribbons.
+    /// distance (`minimumDistance`) stay simple ribbons. `textured`: the surfaces go into `roads`, with snow above `snowLine`.
     public static func build(streets: [OSMStreet], railways: [OSMRailway], heightAt: (_ east: Double, _ north: Double) -> Double?,
                              avoiding route: LocalRoute? = nil, reach: Double = 280, limit: Int = 1500, minimumDistance: Double? = nil,
                              spacing: Double = 6, drawsWhatIsKnown: Bool = false, roadWidth: Double = 6, bridges: [OSMBridge] = [],
-                             surfaces: RouteSurfaces? = nil) -> Result {
+                             surfaces: RouteSurfaces? = nil, textured: Bool = false, snowLine: Double = .infinity) -> Result {
         var result = Result()
         var drawn = 0
         let detailed = minimumDistance == nil
@@ -63,7 +65,12 @@ public enum StreetMesh {
                 if drawsWhatIsKnown, pieces.count != 1 || pieces[0].count != run.count { result.skipped += 1 }
                 for piece in pieces {
                     guard let heights = heights(piece, heightAt) else { result.skipped += 1; continue }
-                    ribbon(piece, heights: heights, width: width, offset: 0, lift: streetLift, palette: colour, heightAt: heightAt, into: &result.mesh)
+                    if textured {
+                        surface(piece, heights: heights, width: width, look: StreetLook.look(of: street, isRing: circle != nil), snowLine: snowLine,
+                                heightAt: heightAt, into: &result.roads)
+                    } else {
+                        ribbon(piece, heights: heights, width: width, offset: 0, lift: streetLift, palette: colour, heightAt: heightAt, into: &result.mesh)
+                    }
                     // Pavements of the other streets (the ride's own road gets its pavement in `SceneryChunk`): a strip beside each tagged side.
                     if detailed, street.sidewalks.any, circle == nil {
                         let offset = width / 2 + pavementWidth / 2
@@ -83,15 +90,19 @@ public enum StreetMesh {
             }
         }
         if detailed {
-            junctions(of: shown, contacts: contacts, route: route, roadWidth: roadWidth, heightAt: heightAt, into: &result)
+            junctions(of: shown, contacts: contacts, route: route, roadWidth: roadWidth, textured: textured, snowLine: snowLine, heightAt: heightAt, into: &result)
             // Bridges of the other roads (the ride's own bridge is built with its road chunks).
             for bridge in bridges {
                 if reach > 0, let route, !isNear(bridge.points, route: route, reach: reach) { continue }
                 if let route, BridgeMesh.routeRunsAlong(bridge, route: route) { continue }
                 let street = OSMStreet(kind: bridge.kind, points: bridge.points)
-                if !BridgeMesh.addDeck(bridge, width: bridge.kind.width, palette: paletteIndex(for: street), lift: streetLift, heightAt: heightAt, into: &result.mesh) {
+                var deck = MeshData()
+                let look = textured ? StreetLook.look(of: street) : nil
+                if !BridgeMesh.addDeck(bridge, width: bridge.kind.width, palette: paletteIndex(for: street), lift: streetLift, look: look, snowLine: snowLine,
+                                       heightAt: heightAt, into: &result.mesh, surface: &deck) {
                     result.skipped += 1
                 }
+                result.roads.append(deck)
             }
         }
         for line in railways {
@@ -403,8 +414,15 @@ public enum StreetMesh {
 
     /// Patches for all places where three or more roads meet: the points that several streets (or one street twice) share, and the places
     /// where a street ends at the ride's road.
-    static func junctions(of streets: [OSMStreet], contacts: [RouteContact], route: LocalRoute?, roadWidth: Double,
+    static func junctions(of streets: [OSMStreet], contacts: [RouteContact], route: LocalRoute?, roadWidth: Double, textured: Bool = false,
+                          snowLine: Double = .infinity,
                           heightAt: (Double, Double) -> Double?, into result: inout Result) {
+        func addPatch(_ center: SIMD2<Double>, _ arms: [JunctionMesh.Arm]) -> Bool {
+            guard textured else {
+                return JunctionMesh.add(center: center, arms: arms, palette: ObjectPalette.Index.asphalt, heightAt: heightAt, into: &result.mesh)
+            }
+            return JunctionMesh.add(center: center, arms: arms, snowLine: snowLine, heightAt: heightAt, into: &result.mesh, surface: &result.roads)
+        }
         struct Key: Hashable { var x: Int, y: Int }
         struct Node { var center: SIMD2<Double>; var arms: [JunctionMesh.Arm] = []; var paths = 0 }
         var nodes: [Key: Node] = [:]
@@ -428,7 +446,7 @@ public enum StreetMesh {
             if let route, route.distanceToRoute(east: node.center.x, north: node.center.y, limit: 12) < 12 { continue }
             var arms = node.arms
             giveWay(&arms)
-            if !JunctionMesh.add(center: node.center, arms: arms, palette: ObjectPalette.Index.asphalt, heightAt: heightAt, into: &result.mesh) {
+            if !addPatch(node.center, arms) {
                 result.skipped += 1
             }
         }
@@ -449,7 +467,7 @@ public enum StreetMesh {
             }
             guard arms.count >= 3 else { continue }
             let centre = group.reduce(SIMD2<Double>(0, 0)) { $0 + $1.point } / Double(group.count)
-            if !JunctionMesh.add(center: centre, arms: arms, palette: ObjectPalette.Index.asphalt, heightAt: heightAt, into: &result.mesh) {
+            if !addPatch(centre, arms) {
                 result.skipped += 1
             }
         }
@@ -549,6 +567,24 @@ public enum StreetMesh {
         let normal = SIMD2(-d.y, d.x)
         let centre = points[i] + normal * offset
         return (centre + normal * (width / 2), centre - normal * (width / 2))
+    }
+
+    /// The surface of a street in `StreetTexture`, with snow where it lies above `snowLine`.
+    static func surface(_ points: [SIMD2<Double>], heights: [Double], width: Double, look: StreetLook, snowLine: Double,
+                        heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) {
+        guard points.count >= 2 else { return }
+        var before: (left: SIMD3<Float>, right: SIMD3<Float>, along: Double)?
+        for i in points.indices {
+            let e = edges(points, i, width: width, offset: 0)
+            let left = SIMD3(Float(e.left.x), Float((heightAt(e.left.x, e.left.y) ?? heights[i]) + streetLift), Float(-e.left.y))
+            let right = SIMD3(Float(e.right.x), Float((heightAt(e.right.x, e.right.y) ?? heights[i]) + streetLift), Float(-e.right.y))
+            var along = 0.0
+            if let before {
+                along = before.along + simd_distance(points[i - 1], points[i])
+                mesh.addStreetQuad(before.left, before.right, right, left, look: heights[i] > snowLine ? look.snowy : look, from: before.along, to: along)
+            }
+            before = (left, right, along)
+        }
     }
 
     static func ribbon(_ points: [SIMD2<Double>], heights: [Double], width: Double, offset: Double, lift: Double, palette: Int,
