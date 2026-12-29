@@ -277,7 +277,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Technique | Verdict | Reason |
 |---|---|---|
 | Level of detail, occlusion culling | Built | Terrain detail by distance to the route and simpler plants beyond 200 m (28 Dec). `OcclusionCullingComponent`: Playground switch "Skip hidden things (test)", off; 0 to 7 % less graphics time in the simulator, within the noise (29 Dec) |
-| Shadow map | Test built (28 Dec) | Playground switch "Sun shadows (test)", off: ground and road receive, 120 m, colours unchanged in the simulator; to be judged on the device (frame rate, heat, flicker) |
+| Shadow map | Test built (28 Dec) | Playground switch "Sun shadows (test)", off: ground and road receive, 120 m, colours unchanged in the simulator; 4 to 5 ms more graphics time a frame in the simulator (Mac graphics chip: Wörthersee km 23.5 5.0 to 9.4 ms, Bruck about 7 to 12 ms), the dearest of all switches; to be judged on the device (frame rate, heat, flicker) |
 | PBR | Test built (29 Dec), no clear gain | Playground switch "Lit surfaces, with sun shadows (test)", off: looks almost like the shadow test; `ToneMappingComponent` changed nothing visible. You decide on the device whether it stays |
 | Instancing | Measured (29 Dec), not built in | 8,000 trees in the simulator: same graphics time, 127 MB less memory, 4 to 25 ms instead of about 315 ms to build. With today's number of plants that is only a few MB; to be used when forests become denser |
 | Bloom, contact shadows, light grading | Test built (29 Dec) | `BloomComponent` had no effect in the simulator, but an own effect on the finished picture works: Playground switch "Picture effects (test)", off; to be judged on the device (frame rate, heat, edges) |

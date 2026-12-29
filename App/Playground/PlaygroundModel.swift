@@ -25,7 +25,7 @@ final class PlaygroundModel {
         var sunShadows = false
         /// Test: the sky is mirrored in lakes, rivers and the wet road (`ReflectionGraph`).
         var reflections = false
-        /// Test, only together with `sunShadows`: houses, plants, map objects and the figure take their light from the sun and the sky (PBR).
+        /// Test, only together with `sunShadows`: houses, plants and map objects take their light from the sun and the sky (PBR).
         var litSurfaces = false
         /// Test: RealityKit leaves out what is hidden behind other things.
         var occlusionCulling = false

@@ -47,6 +47,8 @@ struct PlaygroundView: View {
         ZStack {
             RealityView { content in
                 content.camera = .virtual
+                scene.pictureEffectsShown = false          // (a new view starts without them)
+                applyEffects(&content)
                 scene.install()
                 content.add(scene.root)
                 scene.subscription = content.subscribe(to: SceneEvents.Update.self) { event in

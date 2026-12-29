@@ -264,7 +264,8 @@ final class PlaygroundScene {
     private var mirrorProblem: String?
     private var mirrorSky: (sky: TextureResource, clouds: TextureResource?)?
     private var waterMaterials: [Int: any Material] = [:]
-    private var objectTexture: TextureResource?
+    /// The full colours of the table alone (one row): the meshes point at other rows when shadows are on.
+    private var mirrorColours: TextureResource?
     /// Whether the view has them switched on (set only on a change: a new effect compiles its shader again).
     var pictureEffectsShown = false
     private var farEntities: [Int: ModelEntity] = [:]
@@ -693,7 +694,8 @@ final class PlaygroundScene {
         let objectFactor = SunLight.unlitFactor(elevation: environment.sunElevation)
         if let texture = try? makeTexture(rgba: ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor),
                                           width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
-            objectTexture = texture
+            mirrorColours = settings.reflections ? try? makeTexture(rgba: Array(ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor).prefix(ObjectPalette.count * 4)),
+                                                                       width: ObjectPalette.count, height: 1, mipmaps: false) : nil
             objectMaterial = objectTableMaterial(environment, factor: objectFactor) ?? objectSurface(texture: texture)
             if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
                 // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
@@ -834,7 +836,7 @@ final class PlaygroundScene {
     private func waterMaterial(band: Int) -> (any Material)? {
         if let cached = waterMaterials[band] { return cached }
         let plain = environment?.sky.hasObjectHaze == true && band < hazeObjectMaterials.count ? hazeObjectMaterials[band] : objectMaterial
-        let material = objectTexture.flatMap { mirrorMaterial(.water, base: $0, light: 1, band: band) } ?? plain
+        let material = mirrorColours.flatMap { mirrorMaterial(.water, base: $0, light: 1, band: band) } ?? plain
         waterMaterials[band] = material
         return material
     }
