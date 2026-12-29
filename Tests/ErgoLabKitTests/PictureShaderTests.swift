@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+
+#if canImport(Metal)
+import Testing
+import Foundation
+import Metal
+import simd
+@testable import ErgoLabKit
+
+/// Runs the passes of the picture effects on small made-up pictures. (A machine without a graphics device skips what needs one.)
+@Suite struct PictureShaderTests {
+    private static let size = 128
+
+    private struct Bench {
+        let device: any MTLDevice, queue: any MTLCommandQueue, library: any MTLLibrary
+
+        init?() throws {
+            guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory, let queue = device.makeCommandQueue() else { return nil }
+            self.device = device
+            self.queue = queue
+            library = try device.makeLibrary(source: PictureShader.source, options: nil)
+        }
+
+        func texture(_ format: MTLPixelFormat, size: Int, usage: MTLTextureUsage = .shaderRead) throws -> any MTLTexture {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size, height: size, mipmapped: false)
+            descriptor.usage = usage
+            descriptor.storageMode = .shared
+            return try #require(device.makeTexture(descriptor: descriptor))
+        }
+
+        func depth(_ value: (Int, Int) -> Float) throws -> any MTLTexture {
+            let n = PictureShaderTests.size, texture = try texture(.depth32Float, size: n)
+            let values = (0..<n * n).map { value($0 % n, $0 / n) }
+            values.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
+            return texture
+        }
+
+        func picture(_ value: (Int, Int) -> SIMD4<UInt8>) throws -> any MTLTexture {
+            let n = PictureShaderTests.size, texture = try texture(.rgba8Unorm, size: n)
+            let values = (0..<n * n).map { value($0 % n, $0 / n) }
+            values.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
+            return texture
+        }
+
+        func run(_ name: String, _ params: PictureShader.Params, size: Int, _ textures: [any MTLTexture]) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
+            let target = try texture(.rgba8Unorm, size: size, usage: [.renderTarget, .shaderRead])
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
+            descriptor.fragmentFunction = library.makeFunction(name: name)
+            descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
+            let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            let buffer = try #require(queue.makeCommandBuffer()), encoder = try #require(buffer.makeRenderCommandEncoder(descriptor: pass))
+            var params = params
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setFragmentBytes(&params, length: MemoryLayout<PictureShader.Params>.stride, index: 0)
+            for (index, texture) in textures.enumerated() { encoder.setFragmentTexture(texture, index: index) }
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            #expect(buffer.error == nil)
+            var out = [SIMD4<UInt8>](repeating: .zero, count: size * size)
+            out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: size * 4, from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0) }
+            return (target, out)
+        }
+    }
+
+    private var plain: PictureShader.Params {
+        var p = PictureShader.Params()
+        p.look = SIMD4(1, 160, 0, 1)
+        return p
+    }
+
+    @Test func layoutIsThatOfTheShader() {
+        #expect(MemoryLayout<PictureShader.Params>.stride == 64)
+        var p = PictureShader.Params()
+        p.setProjection(simd_float4x4(columns: (SIMD4(1.5, 0, 0, 0), SIMD4(0, 2, 0, 0), SIMD4(0, 0, 0.001, -1), SIMD4(0, 0, 0.3, 0))))
+        #expect(p.projection == SIMD4(1.5, 2, 0.001, 0.3))
+    }
+
+    @Test func raysOnlyTowardsALowClearSun() {
+        func rays(_ elevation: Double, _ visibility: Float, _ toward: Float) -> Float {
+            PictureShader.Params.rays(sunElevation: elevation, visibility: visibility, towardSun: toward)
+        }
+        #expect(rays(10, 1, 1) > rays(60, 1, 1))
+        #expect(rays(60, 1, 1) > 0)
+        #expect(rays(10, 1, -0.5) == 0)
+        #expect(rays(-5, 1, 1) == 0)
+        #expect(rays(10, 0.2, 1) == 0)
+    }
+
+    @Test func contactShadowsLieInCornersOnly() throws {
+        guard let bench = try Bench() else { return }
+        // A floor 1.5 m below the eye that meets a wall 6 m away; then the floor alone; then nothing but sky.
+        let n = Self.size
+        func floor(_ y: Int) -> Float { let ndc = 1 - (Float(y) + 0.5) / Float(n) * 2; return ndc < 0 ? 1.5 / -ndc : .infinity }
+        let corner = try bench.depth { _, y in 0.3 / min(floor(y), 6) }
+        let (_, dark) = try bench.run("pictureContact", plain, size: n / 2, [corner])
+        let (_, open) = try bench.run("pictureContact", plain, size: n / 2, [try bench.depth { _, y in 0.3 / min(floor(y), 1e7) }])
+        let (_, sky) = try bench.run("pictureContact", plain, size: n / 2, [try bench.depth { _, _ in 0 }])
+        func row(_ pixels: [SIMD4<UInt8>], _ y: Int) -> Int { (16..<48).reduce(0) { $0 + Int(pixels[y * n / 2 + $1].x) } / 32 }
+        // The wall meets the floor at ndc -0.25: row 40 of 64.
+        #expect(row(dark, 40) < 190)
+        #expect(row(dark, 8) > 250)
+        #expect(row(open, 40) > 245)
+        #expect(sky.allSatisfy { $0.x == 255 })
+    }
+
+    @Test func raysComeFromTheOpenSkyAroundTheSun() throws {
+        guard let bench = try Bench() else { return }
+        var p = plain
+        p.sun = SIMD4(0, 0, -1, 0.5)
+        let white = try bench.picture { _, _ in SIMD4(255, 255, 255, 255) }
+        let open = try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0 }, white]).1
+        let hidden = try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0.01 }, white]).1
+        #expect(open[16 * 32 + 16].x > 60)
+        #expect(open[16 * 32 + 16].x > open[0].x)
+        #expect(hidden.allSatisfy { $0.x == 0 })
+        p.sun = SIMD4(0, 0, 1, 0.5)
+        #expect(try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0 }, white]).1.allSatisfy { $0.x == 0 })
+    }
+
+    @Test func finishKeepsFlatColoursAndSoftensStairs() throws {
+        guard let bench = try Bench() else { return }
+        let n = Self.size, sky = try bench.depth { _, _ in 0 }
+        let one = try bench.picture { _, _ in SIMD4(255, 255, 255, 255) }, none = try bench.picture { _, _ in SIMD4(0, 0, 0, 255) }
+        let flat = try bench.run("pictureFinish", plain, size: n, [sky, try bench.picture { _, _ in SIMD4(90, 140, 200, 255) }, one, none]).1
+        #expect(flat.allSatisfy { $0 == SIMD4(90, 140, 200, 255) })
+        // A slanting edge between black and white: only its pixels get values in between.
+        let edge = try bench.run("pictureFinish", plain, size: n, [sky, try bench.picture { x, y in x * 3 > y + n ? SIMD4(255, 255, 255, 255) : SIMD4(0, 0, 0, 255) }, one, none]).1
+        let between = edge.filter { $0.x > 20 && $0.x < 235 }.count
+        #expect(between > n / 2 && between < n * 4)
+        // Upright: the top row of the picture stays on top.
+        let halves = try bench.run("pictureFinish", plain, size: n, [sky, try bench.picture { _, y in y < n / 2 ? SIMD4(255, 0, 0, 255) : SIMD4(0, 0, 255, 255) }, one, none]).1
+        #expect(halves[0].x == 255 && halves[n * n - 1].z == 255)
+    }
+}
+#endif

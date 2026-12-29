@@ -248,6 +248,10 @@ final class PlaygroundScene {
     private var detailClimbs: [Int: [StairMesh.Climb]] = [:]
     /// The lettering on the signs of a detail piece (shown near the rider only: nobody can read it from further away, and it has no fog bands).
     private var detailLabels: [Int: ModelEntity] = [:]
+    /// What the effects on the finished picture need to know.
+    let picture = PictureState()
+    /// Whether the view has them switched on (set only on a change: a new effect compiles its shader again).
+    var pictureEffectsShown = false
     private var farEntities: [Int: ModelEntity] = [:]
     private var farComplete: [Int: Bool] = [:]
     private var farBuilding: Set<Int> = []
@@ -959,6 +963,19 @@ final class PlaygroundScene {
         cloudSky.orientation = simd_quatf(angle: Float(cloudAngle), axis: SIMD3<Float>(0, 1, 0))
     }
 
+    /// Tells the picture effects where the sun is and how far one can see.
+    private func updatePicture() {
+        guard model.pictureEffects, let environment else { return }
+        var params = PictureShader.Params()
+        let toSun = camera.orientation(relativeTo: nil).inverse.act(environment.sunDirection)
+        let rays = PictureShader.Params.rays(sunElevation: environment.sunElevation, visibility: environment.sky.sunVisibility, towardSun: -toSun.z)
+        params.sun = SIMD4(toSun, rays * Float(1 - tunnelDark))
+        params.sunColour = SIMD4(environment.sunElevation < 12 ? SIMD3(1, 0.78, 0.5) : SIMD3(1, 0.94, 0.8), 0)
+        // Fog covers the shadows of things further away.
+        params.look.y = Float(160 - 110 * environment.sky.fog)
+        picture.params = params
+    }
+
     /// Turns the blades of wind turbines and windmills (a few entities at most, so every frame is fine); the angle is reduced to one turn so that it stays exact.
     private func updateRotors(dt: Double) {
         guard !detailRotors.isEmpty else { return }
@@ -1156,6 +1173,7 @@ final class PlaygroundScene {
         updateStorm(dt: dt)
         updateClouds(dt: dt)
         updateRotors(dt: dt)
+        updatePicture()
         updateLifts(dt: dt)
 
         metricsClock += dt
@@ -2552,6 +2570,7 @@ final class PlaygroundScene {
         Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
+        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on") : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB

@@ -37,6 +37,8 @@ final class PlaygroundModel {
     var isPlaying = true
     /// Tyres, footsteps and wind (the workout sound switch in Me > Sounds turns them off too).
     var rideSounds = true
+    /// Test: contact shadows, sun rays and own edge smoothing on the finished picture (`PictureEffect`).
+    var pictureEffects = false
     /// Brightness of the lightning flash right now (0 ... 1); the screen draws a white veil with it.
     var flash = 0.0
     var courseTitle = "No course"

@@ -97,6 +97,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | Map data | `LiveOSM` | `OverpassQuery` (query text), `OverpassParser`, `OSMData` and its element types, `LandCoverMap`, `OSMWindows`, `OSMDetails`, `BuildingColours` |
 | Map objects | `BuildingMesh`, `WallTexture`, `StreetMesh`, `JunctionMesh`, `SidewalkMesh`, `BridgeMesh`, `TunnelMesh`, `LevelCrossingMesh`, `PierMesh`, `WaterMesh`, `BarrierMesh`, `TrafficSignMesh`, `FurnitureMesh`, `LandmarkMesh`, `WireMesh`, `CliffMesh`, `CropMesh` | One builder per kind of object |
 | Figures | `RiderMesh`, `RunnerMesh`, `CockpitMesh`, `RiderMotion` | Cyclist, runner, first-person parts, pose and lean |
+| Picture | `PictureShader` | Metal code and parameters of the effects on the finished picture |
 | Weather | `Precipitation`, `Thunderstorm` | Rain/snow tile, strikes, flash, bolt, thunder and rain sound samples |
 | Cache and prefetch | `CachePolicy`, `CoursePrefetch` | Size limit, LRU trimming, which tiles a course needs |
 
@@ -108,6 +109,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | `PlaygroundView` | Screen, controls, side map, status box, flash veil |
 | `PlaygroundModel` | `Settings`, speed, cadence, camera mode, sport, live metrics |
 | `TerrainTileLoader`, `OverpassLoader`, `LiveDataCache` | Network and disk (actors/async), server list, retries, cache |
+| `PictureEffect` | Passes on the finished picture (test) |
 | `LiveSound`, `AudioSessionControl` | Thunder, rain, tyres, footsteps and wind (the only audio engine of the live view), audio session on its own serial queue |
 
 ## 5. Frames, route and heights
@@ -194,6 +196,8 @@ Determinism: positions, kinds, colours, storeys, shutters, chimneys all come fro
 - **Sun disc:** an emissive sphere (intensity 6, radius 0.6 degrees) at 119.5 km, between sky and cloud dome. `BloomComponent` was tried on the disc and on the whole scene (all scopes, intensity up to 100): no visible effect in the simulator, left out.
 - **Fog bands:** `SkyConditions.hazeBandEdges` 120 / 250 / 450 / 800 m, distance from the rider to the nearest point of the entity's bounds, re-sorted every 0.5 s; each band has its own palette table, road texture (cached per band and surface) and wall materials (`HazeTint`); amount `fog x (1 - exp(-d / (900 - 600 x fog)))`, at most 0.95. Clear days create no extra materials. Restriction: a mesh crossing a band edge changes colour in one step (fine enough for 250 m chunks, to be judged on a device).
 - **Wall textures:** `WallTexture.bake` makes 128 x 128 seamless tiles (plaster, brick, stone, wood, concrete, glass), 4 m per tile, mipmaps; the building mesh sends wall quads to one mesh per wall colour with tile uvs; the rest of the house stays in the palette mesh. Detail is a few percent brightness around the palette colour. No normal maps (unlit).
+
+- **Picture effects (test, switch off by default):** `PictureEffect` (`PostProcessEffect`) runs the passes of `PictureShader` (Kit, Metal code as text, compiled at run time): contact shadows at half size, sun rays at quarter size, then both on the picture with own edge smoothing, contrast and colour. Restriction: RealityKit gives the depth only with `antialiasing = .none` (otherwise it is all 0). Set only when the switch changes (`applyEffects`), because a new effect compiles again. No `.metal` file: the Metal compiler is a separate Xcode download. **(device: frame rate, heat, flicker of edges while riding)**
 
 ## 10. Sky and weather
 

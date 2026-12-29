@@ -280,7 +280,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Shadow map | Test built (28 Dec) | Playground switch "Sun shadows (test)", off: ground and road receive, 120 m, colours unchanged in the simulator; to be judged on the device (frame rate, heat, flicker) |
 | PBR | Test with the shadow map | Matte, on road, near ground, figure and houses only; `ToneMappingComponent` (iOS 27) against the washed-out look of 19 Dec |
 | Instancing | Yes | `MeshInstancesComponent` for trees, posts, lamps, furniture: less memory and shorter uploads, not fewer triangles; one batch per material (fog band, season) |
-| Bloom | Tried, left out (28 Dec) | `BloomComponent` had no visible effect in the simulator with any scope; the sun got a bright disc instead. Could be tried once more on the device |
+| Bloom, contact shadows, light grading | Test built (29 Dec) | `BloomComponent` had no effect in the simulator, but an own effect on the finished picture works: Playground switch "Picture effects (test)", off; to be judged on the device (frame rate, heat, edges) |
 | Normal maps | Later | Only if PBR stays; road, walls, water |
 | Particles | Dust, spray and snow built 28 Dec without a particle system (`GroundPuffs`) | Confetti at the finish is open; rain and snow work without |
 | Blender | Optional | A tool for assets, not a render stage: figure, bike, a few landmarks; scenery stays generated from the map |
@@ -289,6 +289,8 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Volumetric clouds | No | Too much heat for a sky seen from the road; improve the cloud dome |
 
 **Order:** (1) terrain triangles and level of detail for the plants: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat: the shadow part is built (28 Dec, before (2) and (3), because it does not depend on them), PBR surfaces are not; (5) normal maps if the lit look wins (bloom: tried and left out). If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
+
+**Order since 29 Dec** (you asked for the rest of the table): picture effects (built), sky reflection on water and wet roads, `OcclusionCullingComponent`, confetti at the finish, PBR test, instancing as a measured try. **Frame cap: blocked**, `RealityView` has no public setting for the frame rate.
 
 ## 8. Fit with the app
 

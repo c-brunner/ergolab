@@ -35,6 +35,14 @@ struct PlaygroundView: View {
         _scene = State(initialValue: PlaygroundScene(model: model))
     }
 
+    /// The effects read the depth of the picture, which RealityKit has only without its own edge smoothing; they smooth the edges themselves.
+    private func applyEffects(_ content: inout RealityViewCameraContent) {
+        guard model.pictureEffects != scene.pictureEffectsShown else { return }
+        scene.pictureEffectsShown = model.pictureEffects
+        content.renderingEffects.antialiasing = model.pictureEffects ? .none : .multisample4X
+        content.renderingEffects.customPostProcessing = model.pictureEffects ? .effect(PictureEffect(state: scene.picture)) : .none
+    }
+
     var body: some View {
         ZStack {
             RealityView { content in
@@ -45,6 +53,8 @@ struct PlaygroundView: View {
                     let seconds = event.deltaTime
                     MainActor.assumeIsolated { scene.step(deltaTime: seconds) }
                 }
+            } update: { content in
+                applyEffects(&content)
             }
             .ignoresSafeArea()
 
@@ -227,6 +237,7 @@ struct PlaygroundView: View {
                     get: { model.settings.nearStep == 1 }, set: { model.settings.nearStep = $0 ? 1 : 2 }))
                 Toggle("Ride sounds (tyres, steps, wind)", isOn: $model.rideSounds)
                 Toggle("Sun shadows (test)", isOn: $model.settings.sunShadows)
+                Toggle("Picture effects (test)", isOn: $model.pictureEffects)
                 Toggle("Map beside the view", isOn: $showsMap)
                 HStack {
                     Text("Plants").font(.caption)
