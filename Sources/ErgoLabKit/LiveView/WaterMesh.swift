@@ -85,6 +85,9 @@ public enum WaterMesh {
         /// Triangles of a water area on a slope that were left out because the ground there is too steep for water (a mapped outline that
         /// reaches up a hillside would otherwise cover it with a pale sheet).
         public var steepLeftOut = 0
+        /// The mouths of pipes and stepping stones (colour table of the objects), and the stretches of the ride that go through open water.
+        public var objects = MeshData()
+        public var fords: [ClosedRange<Double>] = []
     }
 
     /// Steepest ground (rise over run, 0.35 = 19 degrees) on which a draped water triangle is still drawn.
@@ -97,7 +100,7 @@ public enum WaterMesh {
     /// `clip` (local metres) is the part of the world that is drawn: a lake with a long outline (more than `detailedOutlinePoints` points) is
     /// filled in rows over its whole mapped outline, but only inside this box.
     public static func build(_ data: OSMData, clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)? = nil,
-                             buildings: [[SIMD2<Double>]] = [], buildingMargin: Double = 3,
+                             buildings: [[SIMD2<Double>]] = [], buildingMargin: Double = 3, crossings: StreamMesh.Crossings? = nil,
                              heightAt: (_ east: Double, _ north: Double) -> Double?, lakeLift: Double = 0.25,
                              riverLift: Double = 0.15, drapeLift: Double = 0.35) -> Result {
         var result = Result()
@@ -168,32 +171,9 @@ public enum WaterMesh {
             }
         }
 
-        for waterway in data.waterways where waterway.points.count >= 2 {
-            var complete = true
-            // Houses beside the river are cut out of it: the segments are cut into pieces of about 5 m and the pieces whose middle lies
-            // inside a (grown) house outline are left out.
-            let houses = Self.buildings(near: waterway.points, clip: clip, in: buildings, margin: buildingMargin)
-            for i in 0..<(waterway.points.count - 1) {
-                let a = waterway.points[i], b = waterway.points[i + 1]
-                let d = b - a
-                let length = hypot(d.x, d.y)
-                guard length > 0.5 else { continue }
-                guard let ha = heightAt(a.x, a.y), let hb = heightAt(b.x, b.y) else { complete = false; continue }
-                let side = SIMD2<Double>(-d.y, d.x) / length * (waterway.width / 2)
-                func corner(_ p: SIMD2<Double>, _ h: Double) -> SIMD3<Float> { SIMD3(Float(p.x), Float(h + riverLift), Float(-p.y)) }
-                let pieces = houses.isEmpty ? 1 : max(1, Int((length / 5).rounded(.up)))
-                for piece in 0..<pieces {
-                    let t0 = Double(piece) / Double(pieces), t1 = Double(piece + 1) / Double(pieces)
-                    let m = a + d * ((t0 + t1) / 2)
-                    if !houses.isEmpty, houses.contains(where: { PolygonTriangulator.contains($0, m) }) { continue }
-                    let s0 = a + d * t0, s1 = a + d * t1
-                    let h0 = ha + (hb - ha) * t0, h1 = ha + (hb - ha) * t1
-                    let p0 = corner(s0 + side, h0), p1 = corner(s0 - side, h0), p2 = corner(s1 - side, h1), p3 = corner(s1 + side, h1)
-                    result.mesh.addFlatQuad(p0, p1, p2, p3, uv: uv, awayFrom: (p0 + p2) / 2 - up)
-                }
-            }
-            if !complete { result.skipped += 1 }
-        }
+        // Houses beside the river are cut out of it.
+        StreamMesh.add(data.waterways, clip: clip, crossings: crossings, lift: riverLift,
+                       houses: { Self.buildings(near: $0.points, clip: clip, in: buildings, margin: buildingMargin) }, heightAt: heightAt, into: &result)
         return result
     }
 

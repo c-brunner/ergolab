@@ -73,9 +73,12 @@ public struct OSMPolygon: Sendable, Equatable {
 public struct OSMWaterway: Sendable, Equatable {
     public var width: Double
     public var points: [SIMD2<Double>]
-    public init(width: Double, points: [SIMD2<Double>]) {
+    /// Runs in a pipe or under a cover (`tunnel`, `covered`): not to be seen.
+    public var isCovered: Bool
+    public init(width: Double, points: [SIMD2<Double>], isCovered: Bool = false) {
         self.width = width
         self.points = points
+        self.isCovered = isCovered
     }
 }
 
@@ -460,9 +463,12 @@ public enum OverpassParser {
             case "way":
                 let points = readPoints(element["geometry"], frame: frame)
                 if let waterway = tags["waterway"] {
-                    guard points.count >= 2 else { continue }
-                    let width: Double = waterway == "river" ? 8 : (waterway == "canal" ? 6 : 2)
-                    result.waterways.append(OSMWaterway(width: width, points: points))
+                    // (Dams and weirs carry the tag too.)
+                    guard points.count >= 2, ["river", "stream", "canal"].contains(waterway) else { continue }
+                    // A stream that is dry at times is narrower.
+                    let width: Double = waterway == "river" ? 8 : (waterway == "canal" ? 6 : (tags["intermittent"] == "yes" ? 1.2 : 2))
+                    result.waterways.append(OSMWaterway(width: width, points: points,
+                                                        isCovered: (tags["tunnel"] ?? "no") != "no" || (tags["covered"] ?? "no") != "no"))
                 } else if tags["building"] != nil {
                     if let parsed = building(tags: tags, ring: points) { result.buildings.append(parsed) }
                 } else if let barrier = tags["barrier"], let kind = BarrierKind.kind(barrier: barrier) {

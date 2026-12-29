@@ -227,6 +227,8 @@ final class PlaygroundScene {
     private var surfaces = RouteSurfaces(fallback: .asphalt)
     private var waterEntities: [Int: ModelEntity] = [:]
     private var waterComplete: [Int: Bool] = [:]
+    /// Where the ride goes through open water, by window.
+    private var waterFords: [Int: [ClosedRange<Double>]] = [:]
     private var waterBuilding: Set<Int> = []
     private var waterTileCount: [Int: Int] = [:]
     private var waterPieceCount: [Int: Int] = [:]
@@ -588,6 +590,7 @@ final class PlaygroundScene {
         for entity in terrainEntities.values { entity.removeFromParent() }
         for entity in waterEntities.values { entity.removeFromParent() }
         waterEntities = [:]
+        waterFords = [:]
         waterComplete = [:]
         waterBuilding = []
         waterTileCount = [:]
@@ -1305,12 +1308,14 @@ final class PlaygroundScene {
         let surface = surfaces.surface(at: distance), sport = model.sport
         let inTunnel = tunnelDark > 0.5
         let snowy = SceneryRules.isSnowy(surface, altitude: lastGround, snowLine: environment.snowLine, inTunnel: inTunnel)
-        let ground = GroundContact.on(surface, snowy: snowy, wet: precipitationKind == .rain && !inTunnel)
+        // (Frozen in winter.)
+        let isWading = environment.season != .winter && waterFords.values.contains { $0.contains { $0.contains(distance) } }
+        let ground: GroundContact = isWading ? .wetAsphalt : GroundContact.on(surface, snowy: snowy, wet: precipitationKind == .rain && !inTunnel)
         let speed = model.speedKmh / 3.6
         let mix = RideSoundMix.make(ground: ground, sport: sport, metersPerSecond: speed, moving: moving && model.rideSounds)
         sound.ride(mix)
 
-        let kind = GroundPuffKind.on(surface, snowy: snowy, precipitation: precipitationKind, season: environment.season, inTunnel: inTunnel)
+        let kind: GroundPuffKind? = isWading ? .spray : .on(surface, snowy: snowy, precipitation: precipitationKind, season: environment.season, inTunnel: inTunnel)
         puffs.advance(dt)
         if moving {
             let forward = rider.orientation.act(SIMD3<Float>(0, 0, -1))
@@ -1715,6 +1720,7 @@ final class PlaygroundScene {
                                     of: here) { continue }
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
+            waterFords[k] = nil
             waterComplete[k] = nil
             waterTileCount[k] = nil
             waterPieceCount[k] = nil
@@ -1736,8 +1742,11 @@ final class PlaygroundScene {
             let serial = courseSerial
             let clip = OSMWindows.bounds(route: route, index: k, padding: 800)
             let houses = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.buildings.map { $0.ring } }
+            let way = surfaces, land = landCover
+            let start = Double(k) * OSMWindows.length
             Task.detached(priority: .utility) {
-                let result = WaterMesh.build(data, clip: clip, buildings: houses) { east, north in snapshot.height(east: east, north: north) }
+                let levels = RoadLevels.make(route: route, landCover: land, from: start - 800, to: start + OSMWindows.length + 800) { snapshot.height(east: $0, north: $1) }
+                let result = WaterMesh.build(data, clip: clip, buildings: houses, crossings: .init(route: route, surfaces: way, levels: levels)) { east, north in snapshot.height(east: east, north: north) }
                 await self.finishWater(k, result, started, serial)
             }
             return
@@ -1751,6 +1760,7 @@ final class PlaygroundScene {
             waterComplete[k] = result.skipped == 0
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
+            waterFords[k] = result.fords
             guard !result.mesh.isEmpty, let material = waterMaterial(band: 0),
                   let resource = try? MeshResource.generate(from: [descriptor(result.mesh, name: "water \(k)", shaded: true, receives: true)]) else { return }
             let entity = ModelEntity(mesh: resource, materials: [material])
@@ -1758,7 +1768,13 @@ final class PlaygroundScene {
             sceneryRoot.addChild(entity)
             waterEntities[k] = entity
             registerHaze(entity, kind: .water)
-            chunkTriangles[-1 - k] = result.mesh.triangleCount
+            chunkTriangles[-1 - k] = result.mesh.triangleCount + result.objects.triangleCount
+            if !result.objects.isEmpty, let objectMaterial,
+               let stones = try? MeshResource.generate(from: [descriptor(result.objects, name: "pipes \(k)", shaded: true, receives: true)]) {
+                let mouths = ModelEntity(mesh: stones, materials: [objectMaterial])
+                entity.addChild(mouths)
+                registerHaze(mouths, kind: .palette)
+            }
         }
     }
 
@@ -1943,6 +1959,9 @@ final class PlaygroundScene {
                 detailComplete[j] = nil
                 detailTileCount[j] = nil
             }
+            // Where a stream crosses the way, it may be waded now, or not any more.
+            for k in Array(waterPieceCount.keys) where range.upperBound > Double(k) * OSMWindows.length - 800
+                && range.lowerBound < Double(k + 1) * OSMWindows.length + 800 { waterPieceCount[k] = nil }
         }
     }
 
