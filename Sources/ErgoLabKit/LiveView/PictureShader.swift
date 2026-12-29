@@ -95,7 +95,7 @@ public enum PictureShader {
             shade += max(dot(v, n) / max(d, 1e-4) - 0.1, 0.0) * saturate(1 - close * close);
         }
         float fade = 1 - smoothstep(p.look.y * 0.45, p.look.y, far);
-        return 1 - saturate(shade / count * 5.0) * fade;
+        return 1 - min(shade / count * 5.0, 0.6) * fade;          // (never black: some light gets everywhere)
     }
 
     // Quarter size: the bright sky between a pixel and the sun.

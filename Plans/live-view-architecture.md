@@ -301,4 +301,5 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 1. Look at every **(device)** item on a device (tunnels, bridges and rider height, level crossings, piers, lifts, signs, furniture, pavements, shore houses).
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
-4. Then, in the order of the plan: frame cap, instancing, the Austrian priority-road sign, running surfaces that are left (sand, mud), scenery lab screen, the HUD.
+4. Judge the test switches on the device: sun shadows, lit surfaces, picture effects, sky in water and wet roads, skip hidden things. (Frame cap: no public setting in `RealityView`; instancing: measured, only worth it with denser forests.)
+5. Then, in the order of the plan: the Austrian priority-road sign, running surfaces that are left (sand, mud), scenery lab screen, the HUD.
