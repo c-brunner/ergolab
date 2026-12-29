@@ -99,6 +99,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | Figures | `RiderMesh`, `RunnerMesh`, `CockpitMesh`, `RiderMotion` | Cyclist, runner, first-person parts, pose and lean |
 | Junctions | `LaneArrows` (`OSMTurnLanes`, `TrafficLight`) | Arrows on the ride's lane, traffic lights that change |
 | Other roads | `StreetTexture` (`StreetLook`), `StreetMesh.Result.roads` | One texture with all road looks side by side (lines, asphalt, gravel, footpath, each also with snow); one mesh and one material per piece of the map |
+| Bridges over the ride | `Overpass` | Decks that cross the ride are raised (4.6 m clear, or onto the roof of the ride's tunnel); tracks and streets climb to them on ramps |
 | Finish | `FinishGate`, `FinishConfetti` | Banner and line; confetti as a function of time |
 | Picture | `PictureShader`, `ReflectionGraph` | Metal code and parameters of the effects on the finished picture; the node graph of the sky mirror |
 | Weather | `Precipitation`, `Thunderstorm` | Rain/snow tile, strikes, flash, bolt, thunder and rain sound samples |

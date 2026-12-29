@@ -101,7 +101,7 @@ public enum BridgeMesh {
     }
 
     /// With a `look` the surface of the deck goes into `surface`, with its place in `StreetTexture`.
-    static func addDeck(_ bridge: OSMBridge, width: Double, palette: Int, lift: Double, look: StreetLook?, snowLine: Double,
+    static func addDeck(_ bridge: OSMBridge, width: Double, palette: Int, lift: Double, look: StreetLook?, snowLine: Double, raise: Double = 0, over route: LocalRoute? = nil,
                         heightAt: (Double, Double) -> Double?, into mesh: inout MeshData, surface: inout MeshData) -> Bool {
         guard let first = bridge.points.first, let last = bridge.points.last, bridge.points.count >= 2,
               let startGround = heightAt(first.x, first.y), let endGround = heightAt(last.x, last.y) else { return false }
@@ -125,7 +125,7 @@ public enum BridgeMesh {
         for i in 1..<points.count { cumulative.append(cumulative[i - 1] + simd_distance(points[i - 1], points[i])) }
         let total = cumulative[cumulative.count - 1]
         guard total >= 6, total <= 800 else { return true }
-        func level(_ i: Int) -> Double { startGround + (endGround - startGround) * cumulative[i] / total + lift }
+        func level(_ i: Int) -> Double { startGround + (endGround - startGround) * cumulative[i] / total + lift + raise }
         func tangent(_ i: Int) -> SIMD2<Double> {
             let a = points[max(i - 1, 0)], b = points[min(i + 1, points.count - 1)]
             let d = b - a
@@ -165,11 +165,22 @@ public enum BridgeMesh {
             guard let index = cumulative.firstIndex(where: { $0 >= distance }), let ground = heightAt(points[index].x, points[index].y) else { continue }
             let bottom = level(index) - 0.05 - Double(slab)
             guard bottom - ground > 2 else { continue }
+            // (Not on the ride's road.)
+            if let route, route.distanceToRoute(east: points[index].x, north: points[index].y, limit: 6) < 6 { continue }
             let t = tangent(index)
             let forward = SIMD3<Float>(Float(t.x), 0, Float(-t.y))
             let right = SIMD3<Float>(forward.z * -1, 0, forward.x)
             mesh.addOrientedBox(base: scene(points[index], ground - 0.3), right: right, forward: forward, halfRight: Float(half) * 0.8, halfForward: 0.55,
                                 height: Float(bottom - ground + 0.3), paletteIndex: ObjectPalette.Index.wallConcrete)
+        }
+        // A raised deck stands on a wall at each end.
+        if raise > 0 {
+            for index in [0, points.count - 1] {
+                guard let ground = heightAt(points[index].x, points[index].y) else { continue }
+                let t = tangent(index), forward = SIMD3<Float>(Float(t.x), 0, Float(-t.y))
+                mesh.addOrientedBox(base: scene(points[index], ground - 0.5), right: SIMD3(-forward.z, 0, forward.x), forward: forward, halfRight: Float(half) + 0.25,
+                                    halfForward: 0.4, height: Float(level(index) - 0.05 - ground + 0.5), paletteIndex: ObjectPalette.Index.wallConcrete)
+            }
         }
         return true
     }

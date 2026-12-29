@@ -632,6 +632,8 @@ final class PlaygroundScene {
 
         camera.components.set(OcclusionCullingComponent(isEnabled: settings.occlusionCulling))
         root.components.set(OcclusionCullingComponent(isEnabled: settings.occlusionCulling))
+        // (With it the body of the rider went missing: the figure is always drawn.)
+        rider.components.set(OcclusionCullingComponent(isEnabled: false))
         applyLookMaterials(environment)
         configurePrecipitation(settings.weather.precipitation)
         configureStorm(on: settings.weather.hasLightning)
@@ -1822,6 +1824,7 @@ final class PlaygroundScene {
                     keep.rideWays = parsed.rideWays
                     keep.railways = parsed.railways
                     keep.bridges = parsed.bridges
+                    keep.tunnels = parsed.tunnels
                     keep.barriers = parsed.barriers
                     keep.signs = parsed.signs
                     keep.wires = parsed.wires
@@ -2101,7 +2104,7 @@ final class PlaygroundScene {
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
                 let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
-                                               bridges: data.bridges, surfaces: way, textured: true, snowLine: snowLine)
+                                               bridges: data.bridges, tunnels: data.tunnels, surfaces: way, textured: true, snowLine: snowLine)
                 mesh.append(streets.mesh)
                 let barriers = BarrierMesh.build(barriers: data.barriers, heightAt: heightAt, avoiding: route, roadClearance: roadWidth / 2 + 0.6)
                 mesh.append(barriers.mesh)

@@ -28,10 +28,32 @@ public enum StreetMesh {
     public static func build(streets: [OSMStreet], railways: [OSMRailway], heightAt: (_ east: Double, _ north: Double) -> Double?,
                              avoiding route: LocalRoute? = nil, reach: Double = 280, limit: Int = 1500, minimumDistance: Double? = nil,
                              spacing: Double = 6, drawsWhatIsKnown: Bool = false, roadWidth: Double = 6, bridges: [OSMBridge] = [],
-                             surfaces: RouteSurfaces? = nil, textured: Bool = false, snowLine: Double = .infinity) -> Result {
+                             tunnels: [OSMTunnel] = [], surfaces: RouteSurfaces? = nil, textured: Bool = false, snowLine: Double = .infinity) -> Result {
         var result = Result()
         var drawn = 0
         let detailed = minimumDistance == nil
+        // The bridges that cross the ride, and the ways that climb up to them.
+        var raises: [Int: Double] = [:], railRaises: [Int: Double] = [:], ramps = Overpass.Ramps(), railRamps = Overpass.Ramps()
+        if detailed, let route {
+            let crossing = bridges.indices.filter { isNear(resample(bridges[$0].points, spacing: 2), route: route, reach: 4) && !BridgeMesh.routeRunsAlong(bridges[$0], route: route) }
+            let crossingRails = railways.indices.filter { railways[$0].isBridge && !railways[$0].isPlatform && isNear(resample(railways[$0].points, spacing: 2), route: route, reach: 4) }
+            if !(crossing.isEmpty && crossingRails.isEmpty) {
+                let inTunnel = TunnelMesh.routeIntervals(route: route, tunnels: tunnels, from: 0, to: route.totalMeters)
+                let onBridge = BridgeMesh.routeIntervals(route: route, bridges: bridges, from: 0, to: route.totalMeters)
+                func raise(_ points: [SIMD2<Double>], _ lift: Double) -> Double {
+                    guard let extra = Overpass.raise(of: points, lift: lift, route: route, tunnels: inTunnel, bridges: onBridge, heightAt: heightAt) else {
+                        result.skipped += 1
+                        return 0
+                    }
+                    return extra
+                }
+                for i in crossing { raises[i] = raise(bridges[i].points, streetLift) }
+                for i in crossingRails { railRaises[i] = raise(railways[i].points, 0.28) }
+                ramps = Overpass.Ramps(ways: streets.map(\.points), bridges: raises.map { (bridges[$0.key].points, $0.value) }, length: 60, route: route)
+                railRamps = Overpass.Ramps(ways: railways.filter { !$0.isPlatform && !$0.isTunnel && !$0.isBridge }.map(\.points),
+                                           bridges: railRaises.map { (railways[$0.key].points, $0.value) }, length: 120, route: nil)
+            }
+        }
         // The route comes from a routing service and can lie metres beside the road the map draws: the street ends that belong to it move
         // onto the route first, so that they meet the ride's road and get a patch.
         let placed: [OSMStreet]
@@ -65,21 +87,23 @@ public enum StreetMesh {
                 if drawsWhatIsKnown, pieces.count != 1 || pieces[0].count != run.count { result.skipped += 1 }
                 for piece in pieces {
                     guard let heights = heights(piece, heightAt) else { result.skipped += 1; continue }
+                    let raised = ramps.isEmpty ? [] : ramps.raises(piece, on: street.points)
+                    Overpass.walls(piece, heights: heights, raised: raised, width: width, lift: streetLift, heightAt: heightAt, into: &result.mesh)
                     if textured {
                         surface(piece, heights: heights, width: width, look: StreetLook.look(of: street, isRing: circle != nil), snowLine: snowLine,
-                                heightAt: heightAt, into: &result.roads)
+                                raised: raised, heightAt: heightAt, into: &result.roads)
                     } else {
-                        ribbon(piece, heights: heights, width: width, offset: 0, lift: streetLift, palette: colour, heightAt: heightAt, into: &result.mesh)
+                        ribbon(piece, heights: heights, width: width, offset: 0, lift: streetLift, palette: colour, raised: raised, heightAt: heightAt, into: &result.mesh)
                     }
                     // Pavements of the other streets (the ride's own road gets its pavement in `SceneryChunk`): a strip beside each tagged side.
                     if detailed, street.sidewalks.any, circle == nil {
                         let offset = width / 2 + pavementWidth / 2
                         if street.sidewalks.left {
-                            ribbon(piece, heights: heights, width: pavementWidth, offset: offset, lift: streetLift + 0.1, palette: ObjectPalette.Index.footpath,
+                            ribbon(piece, heights: heights, width: pavementWidth, offset: offset, lift: streetLift + 0.1, palette: ObjectPalette.Index.footpath, raised: raised,
                                    heightAt: heightAt, into: &result.mesh)
                         }
                         if street.sidewalks.right {
-                            ribbon(piece, heights: heights, width: pavementWidth, offset: -offset, lift: streetLift + 0.1, palette: ObjectPalette.Index.footpath,
+                            ribbon(piece, heights: heights, width: pavementWidth, offset: -offset, lift: streetLift + 0.1, palette: ObjectPalette.Index.footpath, raised: raised,
                                    heightAt: heightAt, into: &result.mesh)
                         }
                     }
@@ -90,22 +114,22 @@ public enum StreetMesh {
             }
         }
         if detailed {
-            junctions(of: shown, contacts: contacts, route: route, roadWidth: roadWidth, textured: textured, snowLine: snowLine, heightAt: heightAt, into: &result)
+            junctions(of: shown, contacts: contacts, route: route, roadWidth: roadWidth, textured: textured, snowLine: snowLine, ramps: ramps, heightAt: heightAt, into: &result)
             // Bridges of the other roads (the ride's own bridge is built with its road chunks).
-            for bridge in bridges {
+            for (index, bridge) in bridges.enumerated() {
                 if reach > 0, let route, !isNear(bridge.points, route: route, reach: reach) { continue }
                 if let route, BridgeMesh.routeRunsAlong(bridge, route: route) { continue }
                 let street = OSMStreet(kind: bridge.kind, points: bridge.points)
                 var deck = MeshData()
                 let look = textured ? StreetLook.look(of: street) : nil
                 if !BridgeMesh.addDeck(bridge, width: bridge.kind.width, palette: paletteIndex(for: street), lift: streetLift, look: look, snowLine: snowLine,
-                                       heightAt: heightAt, into: &result.mesh, surface: &deck) {
+                                       raise: raises[index] ?? 0, over: route, heightAt: heightAt, into: &result.mesh, surface: &deck) {
                     result.skipped += 1
                 }
                 result.roads.append(deck)
             }
         }
-        for line in railways {
+        for (index, line) in railways.enumerated() {
             guard drawn < limit * 2 else { break }
             if reach > 0, let route, !isNear(line.points, route: route, reach: reach) { continue }
             drawn += 1
@@ -114,7 +138,7 @@ public enum StreetMesh {
                 continue
             }
             if line.isBridge && !line.isPlatform {
-                switch railBridge(line, heightAt: heightAt, into: &result.mesh) {
+                switch railBridge(line, raise: railRaises[index] ?? 0, over: route, heightAt: heightAt, into: &result.mesh) {
                 case .drawn: continue
                 case .missingHeights: result.skipped += 1; continue
                 case .tooLong: break
@@ -125,9 +149,11 @@ public enum StreetMesh {
                 if line.isPlatform {
                     platform(run, heights: heights, heightAt: heightAt, into: &result.mesh)
                 } else {
-                    ribbon(run, heights: heights, width: 3.6, offset: 0, lift: 0.28, palette: ObjectPalette.Index.ballast, heightAt: heightAt, into: &result.mesh)
+                    let raised = railRamps.isEmpty ? [] : railRamps.raises(run, on: line.points)
+                    Overpass.walls(run, heights: heights, raised: raised, width: 3.6, lift: 0.28, heightAt: heightAt, into: &result.mesh)
+                    ribbon(run, heights: heights, width: 3.6, offset: 0, lift: 0.28, palette: ObjectPalette.Index.ballast, raised: raised, heightAt: heightAt, into: &result.mesh)
                     for side in [-0.72, 0.72] {
-                        ribbon(run, heights: heights, width: 0.12, offset: side, lift: 0.37, palette: ObjectPalette.Index.metal, heightAt: heightAt, into: &result.mesh)
+                        ribbon(run, heights: heights, width: 0.12, offset: side, lift: 0.37, palette: ObjectPalette.Index.metal, raised: raised, heightAt: heightAt, into: &result.mesh)
                     }
                 }
             }
@@ -174,7 +200,7 @@ public enum StreetMesh {
 
     /// A railway bridge: a level deck between the ground at both ends (concrete slab, parapets, piers where the ground is far below) with
     /// the ballast and rails on it. A bridge under 6 m or over 800 m long is drawn on the ground like any other track.
-    static func railBridge(_ line: OSMRailway, heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) -> RailBridgeResult {
+    static func railBridge(_ line: OSMRailway, raise: Double = 0, over route: LocalRoute? = nil, heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) -> RailBridgeResult {
         guard let first = line.points.first, let last = line.points.last, let startGround = heightAt(first.x, first.y),
               let endGround = heightAt(last.x, last.y) else { return .missingHeights }
         let points = resample(line.points, spacing: 5)
@@ -184,10 +210,12 @@ public enum StreetMesh {
         let total = cumulative[cumulative.count - 1]
         guard total >= 6, total <= 800 else { return .tooLong }
         let bridge = OSMBridge(kind: .service, points: line.points)
-        guard BridgeMesh.addDeck(bridge, width: 4.4, palette: ObjectPalette.Index.ballast, lift: 0.28, heightAt: heightAt, into: &mesh) else {
+        var none = MeshData()
+        guard BridgeMesh.addDeck(bridge, width: 4.4, palette: ObjectPalette.Index.ballast, lift: 0.28, look: nil, snowLine: .infinity, raise: raise, over: route,
+                                 heightAt: heightAt, into: &mesh, surface: &none) else {
             return .missingHeights
         }
-        let levels = cumulative.map { startGround + (endGround - startGround) * $0 / total }
+        let levels = cumulative.map { startGround + (endGround - startGround) * $0 / total + raise }
         for side in [-0.72, 0.72] {
             levelRibbon(points, heights: levels, width: 0.12, offset: side, lift: 0.37, palette: ObjectPalette.Index.metal, into: &mesh)
         }
@@ -415,9 +443,10 @@ public enum StreetMesh {
     /// Patches for all places where three or more roads meet: the points that several streets (or one street twice) share, and the places
     /// where a street ends at the ride's road.
     static func junctions(of streets: [OSMStreet], contacts: [RouteContact], route: LocalRoute?, roadWidth: Double, textured: Bool = false,
-                          snowLine: Double = .infinity,
+                          snowLine: Double = .infinity, ramps: Overpass.Ramps = Overpass.Ramps(),
                           heightAt: (Double, Double) -> Double?, into result: inout Result) {
         func addPatch(_ center: SIMD2<Double>, _ arms: [JunctionMesh.Arm]) -> Bool {
+            let up = ramps.isEmpty ? 0 : ramps.raise(at: center), heightAt = { (x: Double, y: Double) in heightAt(x, y).map { $0 + up } }
             guard textured else {
                 return JunctionMesh.add(center: center, arms: arms, palette: ObjectPalette.Index.asphalt, heightAt: heightAt, into: &result.mesh)
             }
@@ -570,14 +599,15 @@ public enum StreetMesh {
     }
 
     /// The surface of a street in `StreetTexture`, with snow where it lies above `snowLine`.
-    static func surface(_ points: [SIMD2<Double>], heights: [Double], width: Double, look: StreetLook, snowLine: Double,
+    static func surface(_ points: [SIMD2<Double>], heights: [Double], width: Double, look: StreetLook, snowLine: Double, raised: [Double] = [],
                         heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) {
         guard points.count >= 2 else { return }
         var before: (left: SIMD3<Float>, right: SIMD3<Float>, along: Double)?
         for i in points.indices {
             let e = edges(points, i, width: width, offset: 0)
-            let left = SIMD3(Float(e.left.x), Float((heightAt(e.left.x, e.left.y) ?? heights[i]) + streetLift), Float(-e.left.y))
-            let right = SIMD3(Float(e.right.x), Float((heightAt(e.right.x, e.right.y) ?? heights[i]) + streetLift), Float(-e.right.y))
+            let up = streetLift + (raised.count == points.count ? raised[i] : 0)
+            let left = SIMD3(Float(e.left.x), Float((heightAt(e.left.x, e.left.y) ?? heights[i]) + up), Float(-e.left.y))
+            let right = SIMD3(Float(e.right.x), Float((heightAt(e.right.x, e.right.y) ?? heights[i]) + up), Float(-e.right.y))
             var along = 0.0
             if let before {
                 along = before.along + simd_distance(points[i - 1], points[i])
@@ -587,7 +617,7 @@ public enum StreetMesh {
         }
     }
 
-    static func ribbon(_ points: [SIMD2<Double>], heights: [Double], width: Double, offset: Double, lift: Double, palette: Int,
+    static func ribbon(_ points: [SIMD2<Double>], heights: [Double], width: Double, offset: Double, lift: Double, palette: Int, raised: [Double] = [],
                        heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) {
         guard points.count >= 2 else { return }
         let uv = ObjectPalette.uv(palette)
@@ -595,8 +625,9 @@ public enum StreetMesh {
         for i in points.indices {
             let e = edges(points, i, width: width, offset: offset)
             let hl = heightAt(e.left.x, e.left.y) ?? heights[i], hr = heightAt(e.right.x, e.right.y) ?? heights[i]
-            left.append(SIMD3(Float(e.left.x), Float(hl + lift), Float(-e.left.y)))
-            right.append(SIMD3(Float(e.right.x), Float(hr + lift), Float(-e.right.y)))
+            let up = lift + (raised.count == points.count ? raised[i] : 0)
+            left.append(SIMD3(Float(e.left.x), Float(hl + up), Float(-e.left.y)))
+            right.append(SIMD3(Float(e.right.x), Float(hr + up), Float(-e.right.y)))
         }
         for i in 0..<(points.count - 1) {
             let centre = (left[i] + right[i] + left[i + 1] + right[i + 1]) / 4
