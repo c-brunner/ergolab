@@ -116,6 +116,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 27 Dec 2026 | **Apple Maps attribution in the course builder:** the bottom banner is a safe area inset now, so the logo and "Legal" link stay visible (fixes what the screenshot entry noted). | `App/Views/CourseBuilderView.swift`, `ARCHITECTURE.md` |
 | 27 Dec 2026 | **First TestFlight build and store page:** build uploaded by hand (version 1.0); privacy policy `docs/PRIVACY.md`; courses added to the store description. Fixed: `Info.plist` had fixed version 1.0 and build 1, so the version settings and the TestFlight workflow's numbers were ignored. | `project.yml`, `Config/Info.plist`, `docs/` |
 | 27 Dec 2026 | **App Store header and search results images:** original artwork from the icon and an interval workout, uploaded to the Asset Library and placed on version 1.0; goes to review with the version. | `Branding/`, `Tools/render-svg.swift`, `docs/APP_STORE.md` |
+| 29 Dec 2026 | **Six VO2 max running workouts:** Norwegian 4 x 4, 4 x 8 min, 30/30s, 5 x 1 km (by distance), 6 x 3 min and short hill reps (21 → 27 running workouts). Own intensities, warm-ups and texts. The description in App Store Connect still says 21 / 93 until a build with them is uploaded. | `RunningWorkouts.swift`, `TreadmillTests.swift`, `docs/APP_STORE_LISTING.md` |
 
 ## Open and unverified
 

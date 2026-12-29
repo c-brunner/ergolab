@@ -345,6 +345,19 @@ import Foundation
         }
     }
 
+    @Test func vo2SessionsHaveTheirRepeats() throws {
+        func hard(_ id: String, above percent: Double) throws -> [Segment] {
+            let w = try #require(BuiltInWorkouts.running.first { $0.id == id })
+            return w.segments.filter { $0.startIntensity >= percent }
+        }
+        #expect(try hard("run.norwegian4x4", above: 90).map(\.duration) == Array(repeating: 240, count: 4))
+        #expect(try hard("run.long4x8", above: 90).map(\.duration) == Array(repeating: 480, count: 4))
+        #expect(try hard("run.thirty30", above: 90).map(\.duration) == Array(repeating: 30, count: 20))
+        #expect(try hard("run.km5x1", above: 90).map(\.distanceMeters) == Array(repeating: 1000, count: 5))
+        #expect(try hard("run.six3", above: 90).map(\.duration) == Array(repeating: 180, count: 6))
+        #expect(try hard("run.hillreps43", above: 90).map(\.inclinePercent) == Array(repeating: 6, count: 8))
+    }
+
     @Test func everyRunningCategoryHasWorkouts() {
         for goal in BuiltInWorkouts.browsableGoals(for: .running) {
             #expect(!BuiltInWorkouts.workouts(for: goal, sport: .running).isEmpty, "\(goal.title)")

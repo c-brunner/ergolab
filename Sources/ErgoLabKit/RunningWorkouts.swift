@@ -14,6 +14,11 @@ extension BuiltInWorkouts {
         Segment(duration: seconds, startIntensity: pct, inclinePercent: incline)
     }
 
+    /// One kilometre, ending by distance. The nominal time (chart width, estimates) is that of the default threshold speed.
+    private static func kilometre(_ pct: Double) -> Segment {
+        run(0, pct).withDistance(1000, sport: .running, thresholdSpeedKmh: UserProfile().thresholdSpeedKmh)
+    }
+
     /// Staircase of `stepSeconds` slices from `from` to `to` percent.
     private static func rampRun(_ seconds: TimeInterval, from: Double, to: Double, incline: Double? = nil,
                                 stepSeconds: TimeInterval = 30) -> [Segment] {
@@ -208,6 +213,56 @@ extension BuiltInWorkouts {
             summary: "Six rounds of two minutes jogging and two minutes walking. A friendly way to build up running time.",
             goal: .fatBurning, difficulty: 1,
             segments: join([run(300, 45)], times(6, [run(120, 72), run(120, 45)]), [run(60, 40)]),
+            sport: .running),
+
+        // MARK: VO2 max sessions
+
+        Workout(
+            id: "run.norwegian4x4", title: "40-minute Norwegian 4 x 4",
+            summary: "Four hard 4-minute efforts with 3 minutes of jogging between them. A classic way to raise your VO2 max.",
+            goal: .hiit, difficulty: 4,
+            segments: join(rampRun(600, from: 55, to: 75), times(3, [run(240, 106), run(180, 62)]), [run(240, 106)],
+                           rampRun(300, from: 60, to: 45)),
+            sport: .running),
+
+        Workout(
+            id: "run.long4x8", title: "53-minute 4 x 8 Minutes",
+            summary: "Four long efforts just above threshold speed with 2 minutes of jogging between them. Pace the first one with care.",
+            goal: .hiit, difficulty: 5,
+            segments: join(rampRun(600, from: 55, to: 75), times(3, [run(480, 101), run(120, 62)]), [run(480, 101)],
+                           rampRun(300, from: 60, to: 45)),
+            sport: .running),
+
+        Workout(
+            id: "run.thirty30", title: "35-minute 30/30s",
+            summary: "Twenty rounds of 30 seconds fast and 30 seconds easy: a lot of hard running in short, manageable pieces.",
+            goal: .hiit, difficulty: 4,
+            segments: join(rampRun(600, from: 55, to: 75), times(20, [run(30, 115), run(30, 60)]),
+                           rampRun(300, from: 60, to: 45)),
+            sport: .running),
+
+        Workout(
+            id: "run.km5x1", title: "5 x 1 km Repeats",
+            summary: "Five kilometres at about your 5K race pace, with 2 minutes of jogging between them. Each repeat ends by distance.",
+            goal: .hiit, difficulty: 4,
+            segments: join(rampRun(600, from: 55, to: 75), times(4, [kilometre(106), run(120, 62)]), [kilometre(106)],
+                           rampRun(300, from: 60, to: 45)),
+            sport: .running),
+
+        Workout(
+            id: "run.six3", title: "43-minute 6 x 3 Minutes",
+            summary: "Six hard 3-minute efforts with 2 minutes of jogging between them.",
+            goal: .hiit, difficulty: 4,
+            segments: join(rampRun(600, from: 55, to: 75), times(5, [run(180, 108), run(120, 62)]), [run(180, 108)],
+                           rampRun(300, from: 60, to: 45)),
+            sport: .running),
+
+        Workout(
+            id: "run.hillreps43", title: "43-minute Short Hill Reps",
+            summary: "Eight 90-second climbs at 6 % incline. After each one, jog for 2 minutes on the flat, as if going back down.",
+            goal: .climbing, difficulty: 4,
+            segments: join(rampRun(600, from: 55, to: 75), times(8, [run(90, 95, incline: 6), run(120, 60)]),
+                           rampRun(300, from: 60, to: 45)),
             sport: .running),
     ]
 

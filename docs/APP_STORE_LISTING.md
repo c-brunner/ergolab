@@ -44,9 +44,9 @@ Turn your Bluetooth indoor bike or treadmill into a structured training partner.
 TWO SPORTS, ONE APP
 Cycling workouts target power as a percentage of your FTP. Running workouts target belt speed as a percentage of your threshold pace, with an optional incline. Each sport keeps its own workouts, favourites and history.
 
-93 BUILT-IN WORKOUTS
+99 BUILT-IN WORKOUTS
 - 72 cycling workouts: fat burning, endurance, threshold, climbing, HIIT, strength, cadence and recovery
-- 21 running workouts: fat burning, endurance, threshold, climbing, HIIT and recovery, including hill and hike sessions
+- 27 running workouts: fat burning, endurance, threshold, climbing, HIIT and recovery, including VO2 max intervals and hill sessions
 - Edit any built-in workout and reset it later
 - Star your favourites for quick access from Home
 
@@ -113,7 +113,7 @@ cycling,running,indoor,FTP,trainer,power,cadence,Bluetooth,FTMS,interval,zwo,FIT
 ```
 First public release.
 
-- 93 built-in workouts for cycling and running
+- 99 built-in workouts for cycling and running
 - Workout builder, .zwo workout import, FIT and TCX ride import
 - FTP tests and a running threshold speed test
 - Live ride screen with chart, heart rate and incline
@@ -136,7 +136,7 @@ iPhone 6.9" and iPad 13" are required; the others can be derived from them. Sugg
 
 1. Home with the weekly goal and suggestions. "Your training, one tap away"
 2. Workout library for cycling. "72 cycling workouts"
-3. Workout library for running with incline in the previews. "21 running workouts with incline"
+3. Workout library for running with incline in the previews. "27 running workouts with incline"
 4. Workout builder with the preview chart. "Build your own or import .zwo files"
 5. Ride screen, portrait, with the chart and heart rate. "Live power, heart rate and coaching"
 6. Ride screen, landscape on a treadmill. "Speed and incline, on schedule"
@@ -149,7 +149,7 @@ Use demo data (a fresh profile with a few rides) and avoid showing a real name, 
 
 The description only states what the app does today. Re-read it before each release, especially:
 
-- the workout counts (72 cycling, 21 running; they come from `BuiltInCatalog`),
+- the workout counts (72 cycling, 27 running; they come from `BuiltInCatalog`),
 - the tested hardware (R-Q002 and X16 with NordicFTMS), which is what has been verified on real machines,
 - "reads nothing from Health" (the app requests no read types),
 - the end-of-workout ease-down, which still needs a hardware check on both machines (see the open items in `README.md`).

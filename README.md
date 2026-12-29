@@ -19,7 +19,7 @@ editing built-ins, `.zwo` workout import, ride import, reports) works the same f
   until the next segment. Speed and incline limits are yours to set (Devices tab). Treadmills that cannot be
   started or stopped over Bluetooth (the X16 via NordicFTMS) show a notice, and at the end of a run the app slows the belt to
   its lowest speed and tells you to press stop on the treadmill, because the app cannot stop it.
-- **Workouts:** 72 cycling workouts and 21 running workouts (steady rides, ramps, long intervals, race simulations, climbs, cadence drills, hill and hike sessions), a workout builder, `.zwo` workout file import, and import of
+- **Workouts:** 72 cycling workouts and 27 running workouts (steady rides, ramps, long intervals, race simulations, climbs, cadence drills, hill and hike sessions), a workout builder, `.zwo` workout file import, and import of
   a ride recorded elsewhere (FIT or TCX file) as a custom workout. Built-in workouts can be edited and reset.
 - **Tests:** FTP tests (ramp and 20-minute) for cycling, and a 30-minute **threshold speed test** for running that sets your
   threshold pace from the result.

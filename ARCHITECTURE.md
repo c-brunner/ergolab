@@ -268,8 +268,8 @@ to be in the file; treadmill runs recorded with no altitude have none to give.
 Training load for runs (internal names `IF`, `TSS`, `NP`; not shown): `IF = smoothed speed / threshold speed`, `TSS = hours x IF^2 x 100` (the same 30 s rolling
 fourth-power average as NP). Summary and detail show average speed and pace, and the chart shows speed instead of power.
 
-**Catalogue and navigation.** `BuiltInWorkouts.running` has 21 workouts (ids `run.*`; the cycling catalogue `all` has 72) in six categories (fat burning,
-endurance, threshold, climbing, HIIT, recovery) plus `freeRun`; `BuiltInWorkouts.all` stays the cycling catalogue and
+**Catalogue and navigation.** `BuiltInWorkouts.running` has 27 workouts (ids `run.*`; the cycling catalogue `all` has 72) in six categories (fat burning,
+endurance, threshold, climbing, HIIT, recovery) plus `freeRun`; `run.km5x1` is the built-in with distance segments (1 km each, nominal time at the default threshold speed); `BuiltInWorkouts.all` stays the cycling catalogue and
 `everything` is both. Home, the Workout Library and the Course Library have a Cycling / Running switch (`@AppStorage(SettingsKey.sport)`); Home suggests only workouts
 of the chosen sport, Quick start offers Free run for treadmills, the FTP tests only for bikes. The workout editor has a sport
 choice for new workouts (fixed afterwards), speed (with km/h next to the percentage) and incline steppers for running, and
