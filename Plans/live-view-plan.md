@@ -257,7 +257,7 @@ Because the route is known, the app fetches **ahead of the rider in route order*
 
 Ranked by effect for cost:
 1. **Lighting and atmosphere**: sun angle, haze, soft shadows, bloom, colour grading. This changes the look more than geometry; in the stylised look it matters even more.
-2. **Well-made plant and rock variants** with wind motion.
+2. **Well-made plant and rock variants** with wind motion. *(Wind, leaves, needles and bark built 29 Dec: `PlantDetail`; the shapes are the old ones.)*
 3. **Ground detail**: blend ground textures near the camera so the ground never looks blurry.
 4. **Hero scenery on famous routes**: hand-tuned scenery for a few built-in courses.
 5. Later: photo ground (Natural style), photogrammetry captures.
@@ -371,7 +371,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 | Procedural ground by altitude, slope, season and sun, with grain, stones and rock layers from close by (29 Dec, not seen on a device); sky; time of day; season Auto or forced | Done | Ground colour from OpenStreetMap land cover (forest, meadow, scree, rock, glacier, water, urban) |
 | Road ribbon, surfaces, guard rails, marker posts, junctions, roundabouts, bridges | Done, not all seen on a device | Surface from the map, streets with stop lines and crossings, bridges (levelled road, slab, piers), kilometre signs |
 | Running surfaces (phase 3: mountain, woods, rock roads) | Built 28 Dec, seen in the simulator | Ten kinds of path from the map, stones, roots, ferns, marks; sound by surface, dust and spray since 28 Dec; stairs, grass tracks, sand, mud and puddles in rain since 29 Dec |
-| Trees, bushes, flowers, rocks, dense grass beside the way | Done | Dense grass since 29 Dec, not seen on a device; kinds by altitude; the density follows the quality setting |
+| Trees, bushes, flowers, rocks, dense grass beside the way | Done | Dense grass, and leaves, needles, bark and wind in the trees since 29 Dec, not seen on a device; kinds by altitude; the density follows the quality setting |
 | Water (lakes, rivers) | Done, being refined | Flat lakes, draped slopes, big lakes in rows, houses cut out of the surface; never on hillsides |
 | Buildings | Done (phase 5 started early) | Storeys, roofs with overhangs, windows, doors, wall textures, churches, street lamps |
 | Cyclist and runner figures | Done | Lofted, shaded limbs; about 8,000 / 5,500 triangles per pose mesh |

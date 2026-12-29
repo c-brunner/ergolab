@@ -176,10 +176,17 @@ final class PlaygroundScene {
         return nil
     }
     // Fog on scenery: one colour table (and road texture) per distance band, see SkyConditions.hazeBandEdges.
-    private enum HazeKind { case road(RoadLook), palette, wall(Int), water, stream }
+    private enum HazeKind { case road(RoadLook), palette, wall(Int), water, stream, plants }
     private struct HazeTarget { let entity: ModelEntity; let kind: HazeKind; var band: Int = -1 }
     private var hazeTargets: [ObjectIdentifier: HazeTarget] = [:]
     private var hazeObjectMaterials: [UnlitMaterial] = []
+    /// The material of the plants with leaves and wind (unlit, lit), its two fixed textures, loaded once, and the finished ones by fog band (-1: no fog).
+    /// What went wrong is in the report; the plants then have the material of all other things.
+    private var plantGraphs: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
+    private var plantTextures: (kinds: TextureResource, pattern: TextureResource)?
+    private var plantLoadingSince: Date?
+    private var plantProblem: String?
+    private var plantMaterials: [Int: any Material] = [:]
     /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
     private var wallMaterials: [Int: any Material] = [:]
     private var wallPixelCache: [Int: [UInt8]] = [:]
@@ -626,6 +633,8 @@ final class PlaygroundScene {
         grassRetryAfter = [:]
         groundPictures = [:]
         groundTextures = [:]
+        plantMaterials = [:]
+        if settings.treeDetail { loadPlantMaterials() }
         if settings.groundDetail { loadGroundMaterials() }
         waterFords = [:]
         waterComplete = [:]
@@ -839,6 +848,7 @@ final class PlaygroundScene {
         roadMaterials = [:]
         wallMaterials = [:]
         hazeObjectMaterials = []
+        plantMaterials = [:]
         guard environment.sky.hasObjectHaze else { return }
         let palette = colourTable(environment)
         for amount in hazeAmounts {
@@ -1016,6 +1026,8 @@ final class PlaygroundScene {
         switch target.kind {
         case .palette:
             if band < hazeObjectMaterials.count { target.entity.model?.materials = [hazeObjectMaterials[band]] }
+        case .plants:
+            if let material = plantMaterial(band: band) { target.entity.model?.materials = [material] }
         case .water:
             if let material = waterMaterial(band: band) { target.entity.model?.materials = [material] }
         case .stream:
@@ -2588,6 +2600,57 @@ final class PlaygroundScene {
         staleTerrain.remove(id)
     }
 
+    // MARK: Leaves and wind
+
+    private func loadPlantMaterials() {
+        guard plantGraphs == nil, plantLoadingSince == nil, plantProblem == nil else { return }
+        plantLoadingSince = Date()
+        Task {
+            do {
+                let pixels = await Task.detached { PlantDetail.pattern() }.value
+                let unlit = try await ShaderGraphMaterial(named: PlantGraph.materialPath, from: Data(PlantGraph.usda().utf8))
+                let lit = try await ShaderGraphMaterial(named: PlantGraph.materialPath, from: Data(PlantGraph.usda(lit: true).utf8))
+                plantTextures = (try makeTexture(rgba: PlantDetail.kinds(), width: ObjectPalette.count, height: 1, mipmaps: false, isData: true),
+                                 try makeTexture(rgba: pixels, width: PlantDetail.size, height: PlantDetail.size, mipmaps: true, isData: true))
+                plantGraphs = (unlit, lit)
+            } catch { plantProblem = String(describing: error) }
+            plantLoadingSince = nil
+        }
+    }
+
+    /// The material of the plants for a fog band (-1: without fog); `nil` when it is switched off, not there yet or cannot be used.
+    private func plantMaterial(band: Int) -> (any Material)? {
+        guard model.settings.treeDetail, let plantGraphs, let plantTextures, plantProblem == nil, !surfacesLit, let environment else { return nil }
+        let fogged = band >= 0 && band < hazeAmounts.count && environment.sky.hasObjectHaze, key = fogged ? band : -1
+        if let cached = plantMaterials[key] { return cached }
+        let isLit = shadowShare > 0 && !fogged
+        var material = isLit ? plantGraphs.lit : plantGraphs.unlit
+        let table = colourTable(environment)
+        func set(_ input: PlantGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        func row(_ pixels: [UInt8]) throws -> MaterialParameters.Value {
+            .textureResource(try makeTexture(rgba: Array(pixels.prefix(ObjectPalette.count * 4)), width: ObjectPalette.count, height: 1, mipmaps: false))
+        }
+        do {
+            if isLit {
+                // (The second row of both tables: things that the sun lights.)
+                let tables = ObjectPalette.shadowTable(table, share: shadowShare), second = ObjectPalette.count * 4
+                try set(.colours, row(Array(tables.sunlit.dropFirst(second))))
+                try set(.glow, row(Array(tables.glow.dropFirst(second))))
+            } else {
+                try set(.colours, row(fogged ? HazeTint.apply(rgba: table, colour: hazeColour, amount: hazeAmounts[band]) : table))
+            }
+            try set(.kinds, .textureResource(plantTextures.kinds))
+            try set(.pattern, .textureResource(plantTextures.pattern))
+            try set(.strength, .float(fogged ? 1 - hazeAmounts[band] : 1))
+            try set(.wind, .float(model.settings.weather.grassSway))
+        } catch {
+            plantProblem = String(describing: error)
+            return nil
+        }
+        plantMaterials[key] = material
+        return material
+    }
+
     // MARK: The ground from close by
 
     private func loadGroundMaterials() {
@@ -2766,6 +2829,8 @@ final class PlaygroundScene {
 
     private func updateChunks() {
         guard let route, let environment else { return }
+        // The plants wait a moment for their material (their coordinates belong to it), the ride does not wait for long.
+        if let since = plantLoadingSince, Date().timeIntervalSince(since) < 4 { return }
         let first = Int(max(0, distance - Self.lookBehind) / Self.chunkLength)
         let last = Int(min(distance + Self.lookAhead, route.totalMeters) / Self.chunkLength)
         for (k, entities) in chunks where k < first || k > last {
@@ -2834,7 +2899,7 @@ final class PlaygroundScene {
             var isPalette = false
             switch haze {
             case .palette, .water: isPalette = true
-            case .road, .wall, .stream: break
+            case .road, .wall, .stream, .plants: break
             }
             guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette, receives: isPalette)])
             else { return }
@@ -2855,7 +2920,7 @@ final class PlaygroundScene {
         chunks[k] = entities
         var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
                                  distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)
-        if plants.showsNear { plants.near = addPlants(data.objects, k) } else { plants.distant = addPlants(data.distant, k) }
+        if plants.showsNear { plants.near = addPlants(data.objects, data.trees, k) } else { plants.distant = addPlants(data.distant, data.distantTrees, k) }
         chunkPlants[k] = plants
         countTriangles(k)
         // The other mesh is a job of its own, so that one frame does not have to upload both. (A chunk that is built again comes later in
@@ -2863,19 +2928,22 @@ final class PlaygroundScene {
         let started = generation
         enqueue("plants \(k)") { [self] in
             guard started == generation, chunks[k] != nil, var plants = chunkPlants[k] else { return }
-            if plants.showsNear { plants.distant = addPlants(data.distant, k) } else { plants.near = addPlants(data.objects, k) }
+            if plants.showsNear { plants.distant = addPlants(data.distant, data.distantTrees, k) } else { plants.near = addPlants(data.objects, data.trees, k) }
             (plants.showsNear ? plants.distant : plants.near)?.isEnabled = false
             chunkPlants[k] = plants
         }
     }
 
-    private func addPlants(_ mesh: MeshData, _ k: Int) -> ModelEntity? {
-        guard let objectMaterial, !mesh.isEmpty,
-              let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "plants \(k)", shaded: true, receives: true)]) else { return nil }
-        let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+    private func addPlants(_ mesh: MeshData, _ trees: [PlantDetail.Tree], _ k: Int) -> ModelEntity? {
+        guard let objectMaterial, !mesh.isEmpty else { return nil }
+        var shape = descriptor(mesh, name: "plants \(k)", shaded: true, receives: true)
+        let detailed = plantMaterial(band: -1)
+        if detailed != nil { shape.textureCoordinates = MeshBuffers.TextureCoordinates(PlantDetail.coordinates(mesh, trees: trees)) }
+        guard let resource = try? MeshResource.generate(from: [shape]) else { return nil }
+        let entity = ModelEntity(mesh: resource, materials: [detailed ?? objectMaterial])
         sceneryRoot.addChild(entity)
         chunks[k]?.append(entity)
-        registerHaze(entity, kind: .palette)
+        registerHaze(entity, kind: detailed == nil ? .palette : .plants)
         return entity
     }
 
@@ -3072,6 +3140,7 @@ final class PlaygroundScene {
         Sound here: \(rideText)
         Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
         Ground detail: \(settings.groundDetail ? (groundProblem ?? (groundMaterials == nil ? "loading" : "on")) : "off")
+        Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h

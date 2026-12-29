@@ -129,7 +129,9 @@ public enum ReflectionGraph {
         // Its place in the pictures of the sky (`skyCoordinate`).
         let turn = b.times(b.number("ND_atan2_float", ["float iny -> \(rx)", "float inx -> " + b.times(rz, -1)]), 1 / (2 * .pi))
         let rise = b.plus(b.times(b.number("ND_asin_float", ["float in -> \(ry)"]), 1.8 / .pi), 0.1)
-        func coordinate(_ u: String) -> String { b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(u)", "float in2 -> \(rise)"]) + "out" }
+        // (The nodes count the rows of a picture from the top, the coordinate of the dome from the bottom.)
+        let row = b.plus(b.times(rise, -1), 1)
+        func coordinate(_ u: String) -> String { b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(u)", "float in2 -> \(row)"]) + "out" }
         let sky = b.colour("ND_convert_color4_color3", ["color4f in -> " + b.texture(.sky, at: coordinate(turn), wraps: true, mipmaps: false)])
         let clouds = b.texture(.clouds, at: coordinate(b.plus(turn, input(.cloudTurn))), wraps: true, mipmaps: false)
         let cloudAlpha = b.add("ND_separate4_color4", [("float", "outr"), ("float", "outg"), ("float", "outb"), ("float", "outa")], ["color4f in -> \(clouds)"]) + "outa"

@@ -250,6 +250,7 @@ struct PlaygroundView: View {
                     Text("\(Int(model.settings.plantDensity * 100)) %").font(.caption.monospacedDigit()).frame(width: 48, alignment: .trailing)
                 }
                 Toggle("Ground detail (grain, stones, rock layers)", isOn: $model.settings.groundDetail)
+                Toggle("Leaves, needles and wind in the trees", isOn: $model.settings.treeDetail)
                 Toggle("Dense grass beside the way", isOn: $model.settings.denseGrass)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)
 

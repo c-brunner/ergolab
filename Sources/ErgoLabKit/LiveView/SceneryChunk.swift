@@ -104,6 +104,8 @@ public struct SceneryChunkData: Sendable {
     public var objects = MeshData()
     /// The same things as `objects` with simpler plants, for a chunk further away (`SceneryDetail`).
     public var distant = MeshData()
+    /// The trees in `objects` and in `distant`, for the wind (`PlantDetail`).
+    public var trees: [PlantDetail.Tree] = [], distantTrees: [PlantDetail.Tree] = []
     /// Puddles on the way (`PuddleMesh`).
     public var puddles = MeshData()
     public init() {}
@@ -327,20 +329,31 @@ public enum SceneryChunk {
         let density = min(max(params.density, 0.05), 1)
         let winter = params.season == .winter
 
+        /// Notes what `add` puts into both meshes as one tree.
+        func tree(_ foot: SIMD3<Float>, _ add: () -> Void) {
+            let first = data.objects.positions.count, firstDistant = data.distant.positions.count
+            add()
+            data.trees.append(.init(vertices: first..<data.objects.positions.count, foot: foot.y))
+            data.distantTrees.append(.init(vertices: firstDistant..<data.distant.positions.count, foot: foot.y))
+        }
         func addConifer(_ foot: SIMD3<Float>, _ height: Float, _ radius: Float, full: Bool, lower: Int, upper: Int, rotation: Float) {
-            PlantMesh.conifer(into: &data.objects, base: foot, height: height, radius: radius, full: full, lower: lower, upper: upper, rotation: rotation)
-            if full {
-                PlantMesh.reducedConifer(into: &data.distant, base: foot, height: height, radius: radius, lower: lower, upper: upper, rotation: rotation)
-            } else {
-                PlantMesh.conifer(into: &data.distant, base: foot, height: height, radius: radius, full: false, lower: lower, upper: upper, rotation: rotation)
+            tree(foot) {
+                PlantMesh.conifer(into: &data.objects, base: foot, height: height, radius: radius, full: full, lower: lower, upper: upper, rotation: rotation)
+                if full {
+                    PlantMesh.reducedConifer(into: &data.distant, base: foot, height: height, radius: radius, lower: lower, upper: upper, rotation: rotation)
+                } else {
+                    PlantMesh.conifer(into: &data.distant, base: foot, height: height, radius: radius, full: false, lower: lower, upper: upper, rotation: rotation)
+                }
             }
         }
         func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool) {
-            PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full)
-            if full {
-                PlantMesh.reducedBroadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed)
-            } else {
-                PlantMesh.broadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: false)
+            tree(foot) {
+                PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full)
+                if full {
+                    PlantMesh.reducedBroadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed)
+                } else {
+                    PlantMesh.broadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: false)
+                }
             }
         }
 

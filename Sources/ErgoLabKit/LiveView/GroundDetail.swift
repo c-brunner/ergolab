@@ -32,7 +32,7 @@ public enum GroundDetail {
     }
 
     /// Smooth noise on a grid of cells that goes on over the edges of the pattern.
-    private struct Lattice {
+    struct Lattice {
         let across: Int, down: Int
         let values: [Float]
         init(_ across: Int, _ down: Int, seed: UInt64) {
@@ -52,7 +52,7 @@ public enum GroundDetail {
     }
 
     /// Stones side by side, one in each cell of a grid: the distance to the edge of the stone (in cells) and its tone.
-    private struct Stones {
+    struct Stones {
         let cells: Int
         let points: [SIMD3<Float>]
         init(_ cells: Int, seed: UInt64) {
@@ -111,11 +111,16 @@ public enum GroundDetail {
                 values[row * size + column] = SIMD3(grass, rock, stone + 0.15 * fine)
             }
         }
+        return neutral(values, contrast: 0.19)
+    }
+
+    /// Numbers as pixels: 128 on average in every channel, `contrast` is how far they usually lie from it (1 = the whole range).
+    static func neutral(_ values: [SIMD3<Float>], contrast: Float) -> [UInt8] {
         let mean = values.reduce(.zero, +) / Float(values.count)
         let spread = (values.reduce(SIMD3<Float>.zero) { $0 + ($1 - mean) * ($1 - mean) } / Float(values.count)).squareRoot()
-        var pixels = [UInt8](repeating: 255, count: size * size * 4)
+        var pixels = [UInt8](repeating: 255, count: values.count * 4)
         for (index, value) in values.enumerated() {
-            let even = simd_clamp((value - mean) / spread * 0.19, SIMD3(repeating: -0.49), SIMD3(repeating: 0.49)) * 255 + 128.5
+            let even = simd_clamp((value - mean) / spread * contrast, SIMD3(repeating: -0.49), SIMD3(repeating: 0.49)) * 255 + 128.5
             pixels[index * 4] = UInt8(even.x); pixels[index * 4 + 1] = UInt8(even.y); pixels[index * 4 + 2] = UInt8(even.z)
         }
         return pixels
