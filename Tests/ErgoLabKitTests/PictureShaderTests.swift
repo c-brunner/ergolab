@@ -22,17 +22,17 @@ import simd
             library = try device.makeLibrary(source: PictureShader.source, options: nil)
         }
 
-        func texture(_ format: MTLPixelFormat, size: Int, usage: MTLTextureUsage = .shaderRead) throws -> any MTLTexture {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size, height: size, mipmapped: false)
+        func texture(_ format: MTLPixelFormat, size: Int, height: Int? = nil, usage: MTLTextureUsage = .shaderRead) throws -> any MTLTexture {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size, height: height ?? size, mipmapped: false)
             descriptor.usage = usage
             descriptor.storageMode = .shared
             return try #require(device.makeTexture(descriptor: descriptor))
         }
 
-        func depth(_ value: (Int, Int) -> Float) throws -> any MTLTexture {
-            let n = PictureShaderTests.size, texture = try texture(.depth32Float, size: n)
-            let values = (0..<n * n).map { value($0 % n, $0 / n) }
-            values.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
+        func depth(width n: Int = PictureShaderTests.size, height: Int = PictureShaderTests.size, _ value: (Int, Int) -> Float) throws -> any MTLTexture {
+            let texture = try texture(.depth32Float, size: n, height: height)
+            let values = (0..<n * height).map { value($0 % n, $0 / n) }
+            values.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, n, height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
             return texture
         }
 
@@ -43,8 +43,8 @@ import simd
             return texture
         }
 
-        func run(_ name: String, _ params: PictureShader.Params, size: Int, _ textures: [any MTLTexture]) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
-            let target = try texture(.rgba8Unorm, size: size, usage: [.renderTarget, .shaderRead])
+        func run(_ name: String, _ params: PictureShader.Params, size: Int, height: Int? = nil, _ textures: [any MTLTexture]) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
+            let height = height ?? size, target = try texture(.rgba8Unorm, size: size, height: height, usage: [.renderTarget, .shaderRead])
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
             descriptor.fragmentFunction = library.makeFunction(name: name)
@@ -64,8 +64,8 @@ import simd
             buffer.commit()
             buffer.waitUntilCompleted()
             #expect(buffer.error == nil)
-            var out = [SIMD4<UInt8>](repeating: .zero, count: size * size)
-            out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: size * 4, from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0) }
+            var out = [SIMD4<UInt8>](repeating: .zero, count: size * height)
+            out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: size * 4, from: MTLRegionMake2D(0, 0, size, height), mipmapLevel: 0) }
             return (target, out)
         }
     }
@@ -109,6 +109,25 @@ import simd
         #expect(row(dark, 8) > 250)
         #expect(row(open, 40) > 245)
         #expect(sky.allSatisfy { $0.x == 255 })
+    }
+
+    /// The picture of an iPhone (lines ran across the slopes there): flat ground, steep slopes and a tilted back are open everywhere.
+    @Test(arguments: [SIMD2(1290, 2796), SIMD2(1320, 2868), SIMD2(1640, 2360), SIMD2(1179, 2556)])
+    func contactShadowsLeaveNoLinesOnFlatThings(size: SIMD2<Int>) throws {
+        guard let bench = try Bench() else { return }
+        var p = plain
+        p.projection = SIMD4(1.7 * Float(size.y) / Float(size.x), 1.7, 0, 0.3)
+        for (normal, distance) in [(SIMD3<Float>(0, 1, 0), Float(1.8)), (SIMD3(-0.5, 0.8, 0.33), 1.5), (SIMD3(0.1, 0.35, 0.93), 4)] {
+            let n = simd_normalize(normal)
+            let plane = try bench.depth(width: size.x, height: size.y) { x, y in
+                let way = SIMD3(((Float(x) + 0.5) / Float(size.x) * 2 - 1) / p.projection.x, (1 - (Float(y) + 0.5) / Float(size.y) * 2) / p.projection.y, -1)
+                let along = -simd_dot(way, n)
+                return along > 0 ? 0.3 * along / distance : 0
+            }
+            let shade = try bench.run("pictureContact", p, size: size.x / 2, height: size.y / 2, [plane]).1
+            let darkest = shade.map(\.x).min() ?? 0, dark = shade.filter { $0.x < 250 }.count
+            #expect(dark == 0, "\(size) \(normal): \(dark) of \(shade.count) darkened, darkest \(darkest)")
+        }
     }
 
     @Test func raysComeFromTheOpenSkyAroundTheSun() throws {
