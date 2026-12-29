@@ -239,6 +239,13 @@ final class PlaygroundScene {
     private var grassRetryAfter: [Int: Date] = [:]
     /// What stands in the way of the grass, by detail piece, with what was known when it was made.
     private var grassObstacles: [Int: (hasDetails: Bool, hasLand: Bool, obstacles: GrassMesh.Obstacles)] = [:]
+    /// The textures of the finest terrain tiles, the pattern on them, and the materials that show it (unlit, lit), loaded once when the view starts.
+    /// Tiles that are drawn before that get it afterwards; what went wrong is in the report, and the ground then has its colours alone.
+    private var groundTextures: [TileID: (base: TextureResource, mask: TextureResource)] = [:]
+    private var groundPattern: TextureResource?
+    private var groundMaterials: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
+    private var groundLoading = false
+    private var groundProblem: String?
     /// The drawn colours of the finest terrain tiles.
     private var groundPictures: [TileID: GroundPicture] = [:]
     /// Goes up with every fine tile that is drawn: grass that was being built meanwhile is built once more.
@@ -618,6 +625,8 @@ final class PlaygroundScene {
         grassBuilding = false
         grassRetryAfter = [:]
         groundPictures = [:]
+        groundTextures = [:]
+        if settings.groundDetail { loadGroundMaterials() }
         waterFords = [:]
         waterComplete = [:]
         waterBuilding = []
@@ -2479,8 +2488,9 @@ final class PlaygroundScene {
                 let places = (0...4).flatMap { row in (0...4).map { pixelOrigin + pixelEast * Double($0 * 64) + pixelSouth * Double(row * 64) } }
                 detail = CoarseTerrain.textureDetail(distanceToRoute: places.map { routeForHeights.farDistance(east: $0.x, north: $0.y) }.min() ?? 0)
             }
-            let pixels = GroundBaker.bakeRefined(heights: tile.heights, size: 256, factor: detail, settings: bake)
-            await self.finishMeshing(id, mesh, pixels, size: 256 * detail / ring.textureStride, started)
+            var mask: [UInt8]? = zoom == 14 ? [] : nil
+            let pixels = GroundBaker.bakeRefined(heights: tile.heights, size: 256, factor: detail, settings: bake, mask: &mask)
+            await self.finishMeshing(id, mesh, pixels, mask, size: 256 * detail / ring.textureStride, started)
         }
     }
 
@@ -2496,7 +2506,7 @@ final class PlaygroundScene {
         return MaterialParameters.Texture.Sampler(descriptor)
     }()
 
-    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], size: Int, _ started: Int) {
+    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], _ mask: [UInt8]?, size: Int, _ started: Int) {
         enqueue("terrain \(id.path)") { [self] in
             meshing.remove(id)
             guard started == generation, wantedMeshed.contains(id) else { return }
@@ -2514,7 +2524,8 @@ final class PlaygroundScene {
                 let surface = MaterialParameters.Texture(texture, sampler: Self.edgeSampler)
                 let material: any Material
                 if id.zoom == 14 {
-                    material = groundMaterial(tint: 1, texture: surface)
+                    if let mask, model.settings.groundDetail { groundTextures[id] = (texture, try makeTexture(rgba: mask, width: size, height: size, mipmaps: true, isData: true)) }
+                    material = detailedGround(id) ?? groundMaterial(tint: 1, texture: surface)
                 } else {
                     var coarse = UnlitMaterial()
                     coarse.color = .init(tint: .white, texture: surface)
@@ -2573,7 +2584,48 @@ final class PlaygroundScene {
         coarseTiles[id] = nil
         coarseMaterials[id] = nil
         groundPictures[id] = nil
+        groundTextures[id] = nil
         staleTerrain.remove(id)
+    }
+
+    // MARK: The ground from close by
+
+    private func loadGroundMaterials() {
+        guard groundMaterials == nil, !groundLoading, groundProblem == nil else { return }
+        groundLoading = true
+        Task {
+            do {
+                let pixels = await Task.detached { GroundDetail.pattern() }.value
+                let unlit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda().utf8))
+                let lit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(lit: true).utf8))
+                groundPattern = try makeTexture(rgba: pixels, width: GroundDetail.size, height: GroundDetail.size, mipmaps: true, isData: true)
+                groundMaterials = (unlit, lit)
+                for (id, entity) in terrainEntities { if let material = detailedGround(id) { entity.model?.materials = [material] } }
+            } catch { groundProblem = String(describing: error) }
+            groundLoading = false
+        }
+    }
+
+    /// The material of a fine tile with grain, stones and rock layers; `nil` when it is switched off, not there yet or cannot be used.
+    private func detailedGround(_ id: TileID) -> (any Material)? {
+        guard model.settings.groundDetail, let groundMaterials, let groundPattern, let textures = groundTextures[id], groundProblem == nil else { return nil }
+        var material = shadowShare > 0 ? groundMaterials.lit : groundMaterials.unlit
+        let centre = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
+        let repeats = GroundDetail.repeats(tileMeters: 256 * TileMath.metersPerPixel(latitude: centre.latitude, zoom: id.zoom))
+        func set(_ input: GroundGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        do {
+            try set(.base, .textureResource(textures.base))
+            try set(.mask, .textureResource(textures.mask))
+            try set(.pattern, .textureResource(groundPattern))
+            try set(.flatRepeats, .float(repeats.flat))
+            try set(.faceRepeats, .float(repeats.face))
+            try set(.strength, .float(1))
+            if shadowShare > 0 { try set(.glow, .float(1 - shadowShare)) }
+            return material
+        } catch {
+            groundProblem = String(describing: error)
+            return nil
+        }
     }
 
     // MARK: Grass beside the way
@@ -2907,9 +2959,9 @@ final class PlaygroundScene {
 
     private struct TextureFailure: LocalizedError { var errorDescription: String? { "Could not create a texture." } }
 
-    private func makeTexture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool, alpha: Bool = false) throws -> TextureResource {
+    private func makeTexture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool, alpha: Bool = false, isData: Bool = false) throws -> TextureResource {
         let image = try makeImage(rgba: rgba, width: width, height: height, alpha: alpha)
-        let options = TextureResource.CreateOptions(semantic: .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none)
+        let options = TextureResource.CreateOptions(semantic: isData ? .raw : .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none)
         return try TextureResource(image: image, withName: nil, options: options)
     }
 
@@ -3019,6 +3071,7 @@ final class PlaygroundScene {
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
         Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
+        Ground detail: \(settings.groundDetail ? (groundProblem ?? (groundMaterials == nil ? "loading" : "on")) : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h

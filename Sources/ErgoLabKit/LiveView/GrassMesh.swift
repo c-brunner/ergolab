@@ -239,8 +239,13 @@ public enum GrassGraph {
 
     public static func usda(lit: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
+        let coordinate = b.add("ND_separate2_vector2", [("float", "outx"), ("float", "outy")],
+                               ["float2 in -> " + b.add("ND_texcoord_vector2", [("float2", "out")], ["int index = 0"]) + "out"])
+        let uv = coordinate + "outy"
+        // (The nodes count the rows of a picture from the other end than the materials without a graph.)
+        let pixel = b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(coordinate)outx", "float in2 -> " + b.plus(b.times(uv, -1), 1)]) + "out"
         let texture = b.add("ND_RealityKitTexture2D_color4", [("color4f", "out")],
-                            ["asset file -> \(materialPath).inputs:\(textureInput)", "string u_wrap_mode = \"clamp_to_edge\"", "string v_wrap_mode = \"clamp_to_edge\"",
+                            ["float2 texcoord -> \(pixel)", "asset file -> \(materialPath).inputs:\(textureInput)", "string u_wrap_mode = \"clamp_to_edge\"", "string v_wrap_mode = \"clamp_to_edge\"",
                              "string mip_filter = \"none\""]) + "out"
         let colour = b.colour("ND_convert_color4_color3", ["color4f in -> \(texture)"])
         let surface: String
@@ -254,8 +259,6 @@ public enum GrassGraph {
 
         // Gusts run over the meadow; every blade trembles a little in between. The foot stays where it is.
         let place = b.parts(b.vector("ND_position_vector3", ["string space = \"object\""])), time = b.number("ND_time_float", [])
-        let uv = b.add("ND_separate2_vector2", [("float", "outx"), ("float", "outy")],
-                       ["float2 in -> " + b.add("ND_texcoord_vector2", [("float2", "out")], ["int index = 0"]) + "out"]) + "outy"
         func wave(_ x: Float, _ z: Float, _ speed: Float) -> String {
             b.number("ND_sin_float", ["float in -> " + b.plus(b.plus(b.times(place.x, x), b.times(place.z, z)), b.times(time, speed))])
         }

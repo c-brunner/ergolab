@@ -53,7 +53,7 @@ Legal note: take the *general approach* only. Do not copy the worlds, rider mode
 1. **The road is the hero**: wide, dark, fine crack texture, clear lines; width from the real road. Marking style follows the country of the course (white dashed centre line in Austria; double yellow where that is the local style).
 2. **Layered mountains in the distance**: coarse far terrain out to many kilometres, three or four haze bands (atmospheric perspective), warm light on one side, cool shade on the other. Cheap, because far terrain is coarse.
 3. **Grass that reads as grass**: saturated, chunky blade cards, densest next to the road, sprinkled with flowers. *(Built 29 Dec: `GrassMesh`, blades in the colour of the ground, moving in the wind.)*
-4. **Rock with character**: large faceted slabs with visible layering, a slope-driven rock material on steep ground, boulders near the path.
+4. **Rock with character**: large faceted slabs with visible layering, a slope-driven rock material on steep ground, boulders near the path. *(Built 29 Dec: `GroundDetail`; the large faceted slabs themselves are not.)*
 5. **Slightly stylised conifers** with layered skirts; bare scrub in cold areas; snow patches on rock by altitude and slope.
 6. **Light does the work**: low sun, warm rim light, long soft shadows, haze, gradient sky with a few soft clouds.
 7. **Chase camera** about 2 to 3 m behind and above, figure in the lower third, the road ahead curving into the view (matches 4.3).
@@ -368,7 +368,7 @@ The spike runs in the **Playground** tab; the real live workout is unchanged. HU
 | Plan item | State on 20 Dec | Notes |
 |---|---|---|
 | Terrain from free Terrarium tiles, rings z14 / z12 / z10, disk cache | Done | Persistent cache with size limit, the whole course is fetched ahead in the background; fine grid near the road by default, coarser further away (28 Dec); terrain triangles and the height lookup agree (nothing floats) |
-| Procedural ground by altitude, slope, season and sun; sky; time of day; season Auto or forced | Done | Ground colour from OpenStreetMap land cover (forest, meadow, scree, rock, glacier, water, urban) |
+| Procedural ground by altitude, slope, season and sun, with grain, stones and rock layers from close by (29 Dec, not seen on a device); sky; time of day; season Auto or forced | Done | Ground colour from OpenStreetMap land cover (forest, meadow, scree, rock, glacier, water, urban) |
 | Road ribbon, surfaces, guard rails, marker posts, junctions, roundabouts, bridges | Done, not all seen on a device | Surface from the map, streets with stop lines and crossings, bridges (levelled road, slab, piers), kilometre signs |
 | Running surfaces (phase 3: mountain, woods, rock roads) | Built 28 Dec, seen in the simulator | Ten kinds of path from the map, stones, roots, ferns, marks; sound by surface, dust and spray since 28 Dec; stairs, grass tracks, sand, mud and puddles in rain since 29 Dec |
 | Trees, bushes, flowers, rocks, dense grass beside the way | Done | Dense grass since 29 Dec, not seen on a device; kinds by altitude; the density follows the quality setting |

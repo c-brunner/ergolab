@@ -20,6 +20,8 @@ public struct GroundSample: Sendable, Equatable {
     /// 0 ... 1
     public var snow: Float
     public var rock: Float
+    /// What is to be seen there from close by.
+    public var detail = GroundDetail.Kinds()
 }
 
 /// What the ground looks like at one point, from altitude, slope, noise and season (stylised, saturated colours).
@@ -99,7 +101,17 @@ public enum GroundClassifier {
         colour = mix(colour, rgb(236, 240, 248), land == .water ? 0 : ledgeSnow * 0.85)
 
         colour *= 0.92 + 0.16 * noiseFine
-        return GroundSample(albedo: colour, snow: snow, rock: rockAmount)
+        var detail = GroundDetail.Kinds()
+        if land != .water, land != .glacier {
+            // (Nothing shows through snow.)
+            let bare = 1 - 0.9 * max(smoothstep(0.3, 0.6, snow), ledgeSnow)
+            let rocky = land == .rock ? max(rockAmount, 0.9) : (land == .scree ? rockAmount * 0.4 : rockAmount)
+            let stony = max(smoothstep(treeline + 350, treeline + 900, altitude + (noiseMedium - 0.5) * 150), screeSlope * 0.8, land == .scree ? 0.9 : 0)
+            detail.rock = rocky * bare
+            detail.loose = stony * (1 - rocky) * bare
+            detail.grass = (1 - stony) * (1 - rocky) * bare * (land == .urban ? 0.6 : 1)
+        }
+        return GroundSample(albedo: colour, snow: snow, rock: rockAmount, detail: detail)
     }
 }
 
@@ -149,7 +161,13 @@ public enum GroundBaker {
     /// heights are refined with a smooth curve, steep ground gets some roughness (the coarse heights have lost it), and the rules for the colours
     /// (rock layers, noise, land cover) then run on the finer grid.
     public static func bakeRefined(heights: [Float], size: Int, factor: Int, settings: GroundBakeSettings) -> [UInt8] {
-        guard factor > 1 else { return bake(heights: heights, size: size, settings: settings) }
+        var none: [UInt8]?
+        return bakeRefined(heights: heights, size: size, factor: factor, settings: settings, mask: &none)
+    }
+
+    /// `mask`: when it is not `nil`, it becomes the mask for `GroundDetail`, as large as the picture.
+    public static func bakeRefined(heights: [Float], size: Int, factor: Int, settings: GroundBakeSettings, mask: inout [UInt8]?) -> [UInt8] {
+        guard factor > 1 else { return bake(heights: heights, size: size, settings: settings, mask: &mask) }
         let part = 1 / Double(factor), shift = 0.5 * part - 0.5                 // fine pixel 0 lies this far from height pixel 0
         var s = settings
         s.noiseOriginX += shift * s.noiseStep
@@ -175,7 +193,7 @@ public enum GroundBaker {
                 fine[y * wide + x] += rough * steep * roughness
             }
         }
-        return bake(heights: fine, size: wide, settings: s)
+        return bake(heights: fine, size: wide, settings: s, mask: &mask)
     }
 
     /// Metres between the lowest and the highest bumps that refined steep ground gets.
@@ -211,9 +229,15 @@ public enum GroundBaker {
     /// The ground colours of a tile, lit by the sun (relief shading and cast shadows are baked in), as RGBA bytes,
     /// `size / stride` pixels wide. Row 0 is the northern edge.
     public static func bake(heights: [Float], size: Int, settings s: GroundBakeSettings) -> [UInt8] {
+        var none: [UInt8]?
+        return bake(heights: heights, size: size, settings: s, mask: &none)
+    }
+
+    public static func bake(heights: [Float], size: Int, settings s: GroundBakeSettings, mask: inout [UInt8]?) -> [UInt8] {
         precondition(heights.count == size * size)
         let out = max(size / s.stride, 1)
         var pixels = [UInt8](repeating: 255, count: out * out * 4)
+        if mask != nil { mask = pixels }
         let env = s.environment
         let mpp = Float(s.metersPerPixel)
         let az = Float(env.sunAzimuth * .pi / 180), el = Float(env.sunElevation * .pi / 180)
@@ -292,6 +316,10 @@ public enum GroundBaker {
                 let base = (oy * out + ox) * 4
                 let rgba = bytes(colour)
                 pixels[base] = rgba[0]; pixels[base + 1] = rgba[1]; pixels[base + 2] = rgba[2]
+                if mask != nil {
+                    let detail = GroundDetail.maskPixel(ground.detail, normal: normal, clear: 1 - hazeAmount(i, j))
+                    mask?[base] = detail.0; mask?[base + 1] = detail.1; mask?[base + 2] = detail.2
+                }
             }
         }
         return pixels
