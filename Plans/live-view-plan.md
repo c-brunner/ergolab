@@ -414,7 +414,7 @@ Settled: spike course (Grossglockner), reference pictures, running priorities, s
 3. **Public release of the map data:** one request per window and a cache are in place; a wide release needs an own extract or tile server (section 3).
 4. **Running scenery order after the mountain and woods surfaces** (built 28 Dec, with the boardwalk): stairs (built 29 Dec, with a small question of their own, so nothing is loaded again), sand, heath, water edge, in that order unless you say otherwise.
 5. **Flip texture rows:** keep the switch until the ground textures are compared on a device with it on and off (20 Dec: "keep the toggle for now").
-6. **Next map details:** lane arrows (`turn:lanes` is in the downloaded details). Lift cabins move and houses have balconies and dormers since 28 Dec, direction boards and guidepost texts are built since 29 Dec. Waiting for the first look on a device.
+6. **Next map details:** lane arrows, traffic lights that change and riding in the right-hand lane are built since 29 Dec. Lift cabins move and houses have balconies and dormers since 28 Dec, direction boards and guidepost texts are built since 29 Dec. Waiting for the first look on a device.
 
 ## Sources
 - Apple developer forums on MapKit realistic elevation and overlays: https://developer.apple.com/forums/thread/825523

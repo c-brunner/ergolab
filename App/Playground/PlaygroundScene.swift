@@ -1427,6 +1427,19 @@ final class PlaygroundScene {
         return lastGround
     }
 
+    /// The height of the road in the middle of the rider's lane. The ribbon is straight from the middle of the road to its edge, which is at most 0.6 m
+    /// higher or lower (`SceneryChunk`): the wheels follow it and not the ground under it.
+    private func laneHeight(route: LocalRoute, at distanceAlong: Double) -> Double {
+        // (Straight on beyond the ends of the course.)
+        let inside = min(max(distanceAlong, 0), route.totalMeters), t = route.tangent(at: inside), p = route.point(at: inside) + t * (distanceAlong - inside)
+        let middle = roadHeight(east: p.x, north: p.y, at: distanceAlong)
+        let offset = surfaces.ridingOffset(at: distanceAlong), half = surfaces.width(at: distanceAlong) / 2
+        guard offset > 0.01, half > 0.1 else { return middle }
+        let edge = roadHeight(east: p.x + t.y * half, north: p.y - t.x * half, at: distanceAlong)
+        lastGround = middle
+        return middle + min(max(edge - middle, -0.6), 0.6) * min(offset / half, 1)
+    }
+
     /// The height of the road at a place and its distance along the route: the ground, or the levelled road on a bridge or in a tunnel.
     private func roadHeight(east: Double, north: Double, at distanceAlong: Double) -> Double {
         let ground = groundHeight(east: east, north: north)
@@ -1462,7 +1475,7 @@ final class PlaygroundScene {
         let mode = model.cameraMode
         let sport = model.sport
         let lift = surfaces.lift(at: distance), cameraLift = surfaces.lift(at: distance - model.cameraMode.behindDistance(for: sport))
-        let pose = ChaseCamera.pose(route: route, distance: distance, behind: mode.behindDistance(for: sport), lookAhead: mode.lookAhead)
+        let pose = ChaseCamera.pose(route: route, distance: distance, behind: mode.behindDistance(for: sport), lookAhead: mode.lookAhead) { [surfaces] in surfaces.ridingOffset(at: $0) }
         let blend = FollowSmoothing.factor(dt: dt, tau: 0.35)
         let ahead = smoothedTarget.map { $0 + (pose.target - $0) * blend } ?? pose.target
         smoothedTarget = ahead
@@ -1470,7 +1483,8 @@ final class PlaygroundScene {
 
         updateRoadLevels(route: route)
         // The road does not follow the ground over a bridge or through a tunnel: the camera and the rider stand on the road.
-        let cameraGround = roadHeight(east: pose.position.x, north: pose.position.y, at: distance - mode.behindDistance(for: sport))
+        let back = distance - mode.behindDistance(for: sport)
+        let cameraGround = back >= 0 ? laneHeight(route: route, at: back) : roadHeight(east: pose.position.x, north: pose.position.y, at: back)
         let targetGround = roadHeight(east: target.x, north: target.y, at: distance + mode.lookAhead)
         let position = SIMD3<Float>(Float(pose.position.x), Float(cameraGround + cameraLift + mode.cameraHeight(for: sport)), Float(-pose.position.y))
         let looking = SIMD3<Float>(Float(target.x), Float(targetGround + lift + mode.lookAtHeight(for: sport)), Float(-target.y))
@@ -1481,10 +1495,8 @@ final class PlaygroundScene {
 
         // The figure: on the road, tilted with the slope, leaning into bends, legs and wheels turning.
         let heading = pose.heading
-        let forward = SIMD2<Double>(sin(heading), cos(heading))
-        let riderGround = roadHeight(east: pose.rider.x, north: pose.rider.y, at: distance)
-        let behindHeight = roadHeight(east: pose.rider.x - forward.x, north: pose.rider.y - forward.y, at: distance - 1)
-        let aheadHeight = roadHeight(east: pose.rider.x + forward.x, north: pose.rider.y + forward.y, at: distance + 1)
+        let behindHeight = laneHeight(route: route, at: distance - 1), aheadHeight = laneHeight(route: route, at: distance + 1)
+        let riderGround = laneHeight(route: route, at: distance)
         var turnRate = 0.0
         if let lastHeading, dt > 0 { turnRate = RiderMotion.angleDifference(from: lastHeading, to: heading) / dt }
         lastHeading = heading
@@ -2062,7 +2074,14 @@ final class PlaygroundScene {
             let tint = Self.labelTint(environment)
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
-                let heightAt: (Double, Double) -> Double? = { east, north in snapshot.height(east: east, north: north) }
+                // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
+                // which can be metres off: such a piece counts as unfinished and is built again when more tiles have arrived.
+                var coarse = 0
+                let heightAt: (Double, Double) -> Double? = { east, north in
+                    if let fine = snapshot.nearHeight(east: east, north: north) { return fine }
+                    coarse += 1
+                    return snapshot.height(east: east, north: north)
+                }
                 var mesh = MeshData()
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
@@ -2096,7 +2115,7 @@ final class PlaygroundScene {
                 mesh.append(boards.mesh)
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
-                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped
+                    + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
                 await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lettering, flights, way, skippedParts,
                                             started, serial)
             }

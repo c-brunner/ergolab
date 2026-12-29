@@ -84,4 +84,31 @@ import simd
             #expect(zip(mesh.positions, mesh.uvs).allSatisfy { $0.1.x == metal.x || $0.0.z > 0.031 })
         }
     }
+
+    @Test func ridesInTheRightLaneOfRoadsAndInTheMiddleOfPaths() {
+        let way = RouteSurfaces(fallback: .asphalt, runs: [.init(start: 0, end: 100, surface: .asphalt, width: 6), .init(start: 100, end: 300, surface: .trail, width: 1.2)])
+        #expect(abs(way.ridingOffset(at: 50) - 1.5) < 1e-9)
+        #expect(way.ridingOffset(at: 200) == 0)
+        // Over to the middle little by little.
+        var last = way.ridingOffset(at: 70)
+        for d in stride(from: 70.1, through: 130, by: 0.1) {
+            let now = way.ridingOffset(at: d)
+            #expect(now <= last + 1e-9 && last - now < 0.01)
+            last = now
+        }
+        #expect(last == 0)
+        #expect(abs(way.ridingOffset(at: 100) - 0.75) < 1e-9)
+
+        // East, then south: the right side is south, then west.
+        let pose = ChaseCamera.pose(route: Self.route, distance: 100, behind: 5, lookAhead: 20) { _ in 1.5 }
+        #expect(abs(pose.rider.y + 1.5) < 0.05 && abs(pose.position.y + 1.5) < 0.05 && abs(pose.target.y + 1.5) < 0.05)
+        #expect(abs(ChaseCamera.pose(route: Self.route, distance: 400) { _ in 1.5 }.rider.x - 298.5) < 0.1)
+        // Without gaps or jumps through the corner.
+        var before = ChaseCamera.pose(route: Self.route, distance: 280) { _ in 1.5 }.rider
+        for d in stride(from: 280.25, through: 320, by: 0.25) {
+            let now = ChaseCamera.pose(route: Self.route, distance: d) { _ in 1.5 }.rider
+            #expect(simd_distance(now, before) < 0.7)
+            before = now
+        }
+    }
 }

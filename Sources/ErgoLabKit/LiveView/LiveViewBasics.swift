@@ -397,16 +397,21 @@ public enum ChaseCamera {
         return position + SIMD2(cos(heading), sin(heading)) * reach
     }
 
-    /// A camera behind the rider on the route (so it follows the bends) and a target ahead.
-    public static func pose(route: LocalRoute, distance: Double, behind: Double = 4, lookAhead: Double = 20) -> CameraPose {
-        let rider = route.point(at: distance)
+    /// A camera behind the rider on the route (so it follows the bends) and a target ahead. `offset`: metres to the right of the route at a distance
+    /// along it (the lane), for all three of them.
+    public static func pose(route: LocalRoute, distance: Double, behind: Double = 4, lookAhead: Double = 20, offset: (Double) -> Double = { _ in 0 }) -> CameraPose {
+        func aside(_ along: Double) -> SIMD2<Double> {
+            let t = route.tangent(at: min(max(along, 0), route.totalMeters))
+            return SIMD2(t.y, -t.x) * offset(along)
+        }
+        let rider = route.point(at: distance) + aside(distance)
         let tangent = route.tangent(at: distance)
         let back = distance - behind
-        let position = back >= 0 ? route.point(at: back) : route.point(at: 0) + tangent * back
+        let position = (back >= 0 ? route.point(at: back) : route.point(at: 0) + tangent * back) + aside(back)
         let ahead = distance + lookAhead
-        let target = ahead <= route.totalMeters
+        let target = (ahead <= route.totalMeters
             ? route.point(at: ahead)
-            : route.point(at: route.totalMeters) + tangent * (ahead - route.totalMeters)
+            : route.point(at: route.totalMeters) + tangent * (ahead - route.totalMeters)) + aside(ahead)
         return CameraPose(position: position, target: target, rider: rider, heading: atan2(tangent.x, tangent.y))
     }
 }

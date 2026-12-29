@@ -174,6 +174,32 @@ public struct RouteSurfaces: Sendable, Equatable {
         return sum / 9
     }
 
+    /// How far to the right of the middle one rides: the middle of the right lane on a road, the middle of a path (there is no room for two sides).
+    /// Where a road becomes a path it goes over within `laneChange` metres on both sides: the mean of the offsets there, with weights that fall to zero
+    /// at both ends, taken exactly and not from samples, so that the bike glides over and does not hop.
+    public func ridingOffset(at distance: Double) -> Double {
+        func plain(_ d: Double) -> Double { isPath(at: d) ? 0 : plainWidth(at: d) / 4 }
+        let from = distance - Self.laneChange, to = distance + Self.laneChange
+        // (Beyond both ends of the course the first and the last surface go on, so there are no changes at the ends.)
+        var changes: [Double] = []
+        for run in runs where run.end > from && run.start < to {
+            for place in [run.start, run.end] where place > max(from, 0) && place < min(to, length) && place != changes.last { changes.append(place) }
+        }
+        if changes.isEmpty { return plain(distance) }
+        /// The share of the weights that lies before a place.
+        func share(_ place: Double) -> Double {
+            let x = min(max((place - distance) / Self.laneChange, -1), 1)
+            return x < 0 ? (1 + x) * (1 + x) / 2 : 1 - (1 - x) * (1 - x) / 2
+        }
+        var sum = 0.0, start = from
+        for end in changes + [to] {
+            sum += plain((start + end) / 2) * (share(end) - share(start))
+            start = end
+        }
+        return sum
+    }
+    static let laneChange = 20.0
+
     /// 0 on a road, 1 on a path, rising within the path so that a road has its full cut up to its end.
     public func pathShare(at distance: Double) -> Double {
         guard isPath(at: distance) else { return 0 }
