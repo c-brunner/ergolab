@@ -24,17 +24,27 @@ public struct GroundSample: Sendable, Equatable {
 
 /// What the ground looks like at one point, from altitude, slope, noise and season (stylised, saturated colours).
 public enum GroundClassifier {
+    /// The grass of a season, for the ground and for the grass on a track.
+    static func meadowColours(_ season: LiveSeason) -> (light: SIMD3<Float>, dark: SIMD3<Float>) {
+        switch season {
+        case .spring: (rgb(128, 182, 76), rgb(96, 150, 60))
+        case .summer: (rgb(102, 160, 62), rgb(84, 138, 52))
+        case .autumn: (rgb(152, 140, 64), rgb(132, 112, 52))
+        case .winter: (rgb(150, 138, 110), rgb(128, 116, 94))
+        }
+    }
+
     public static func sample(altitude: Float, slopeDegrees: Float, noiseLarge: Float, noiseMedium: Float, noiseFine: Float,
                               season: LiveSeason, latitude: Double, land: LandClass = .unknown) -> GroundSample {
         let treeline = Float(SeasonRules.treeline(latitude: latitude)) + (noiseLarge - 0.5) * 300
         let snowLine = Float(SeasonRules.snowLine(season: season, latitude: latitude)) + (noiseLarge - 0.5) * 250
 
-        let forestFloor: SIMD3<Float>, meadow: SIMD3<Float>, meadowAlt: SIMD3<Float>
-        switch season {
-        case .spring: forestFloor = rgb(60, 98, 48); meadow = rgb(128, 182, 76); meadowAlt = rgb(96, 150, 60)
-        case .summer: forestFloor = rgb(44, 82, 42); meadow = rgb(102, 160, 62); meadowAlt = rgb(84, 138, 52)
-        case .autumn: forestFloor = rgb(72, 84, 42); meadow = rgb(152, 140, 64); meadowAlt = rgb(132, 112, 52)
-        case .winter: forestFloor = rgb(52, 64, 48); meadow = rgb(150, 138, 110); meadowAlt = rgb(128, 116, 94)
+        let (meadow, meadowAlt) = meadowColours(season)
+        let forestFloor: SIMD3<Float> = switch season {
+        case .spring: rgb(60, 98, 48)
+        case .summer: rgb(44, 82, 42)
+        case .autumn: rgb(72, 84, 42)
+        case .winter: rgb(52, 64, 48)
         }
         let scree = rgb(150, 142, 132), rock = rgb(128, 120, 112), rockDark = rgb(96, 90, 86)
 
@@ -467,8 +477,9 @@ public enum SkyLayer: Sendable { case all, base, clouds }
 public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
     case asphalt, gravel
     /// Paths and tracks: an asphalt or paved path without lines, a firm path of fine gravel, a forest or field track with a grass strip between
-    /// the wheel ruts, an earth path, a path on needles, leaves and roots, a stony mountain path, and planks.
-    case pavedPath, gravelPath, track, trail, forestTrail, rocky, boardwalk
+    /// the wheel ruts, an earth path, a path on needles, leaves and roots, a stony mountain path, and planks; a track over a meadow with
+    /// two faint ruts, sand and mud.
+    case pavedPath, gravelPath, track, trail, forestTrail, rocky, boardwalk, meadow, sand, mud
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -481,6 +492,9 @@ public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
         case .forestTrail: return "Forest trail"
         case .rocky: return "Rocky trail"
         case .boardwalk: return "Boardwalk"
+        case .meadow: return "Grass track"
+        case .sand: return "Sand"
+        case .mud: return "Mud"
         }
     }
     public var isPath: Bool { self != .asphalt && self != .gravel }
@@ -491,10 +505,10 @@ public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .asphalt: return 6
         case .gravel: return 4.5
-        case .track: return 3
+        case .track, .meadow: return 3
         case .pavedPath: return 2.5
         case .gravelPath: return 2
-        case .trail, .forestTrail, .rocky: return 1.4
+        case .trail, .forestTrail, .rocky, .sand, .mud: return 1.4
         case .boardwalk: return 1.6
         }
     }
@@ -505,8 +519,11 @@ public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
 public enum RoadTextureBaker {
     /// A road texture: x across the road (left to right), rows along it (one texture length). Asphalt has edge lines and a
     /// dashed centre line; gravel has wheel ruts and edges that fade into the verge. Natural paths have ragged, transparent edges (alpha).
-    /// `snowy`: trodden snow lies on a natural path; `autumn`: orange leaves on the forest floor.
-    public static func bake(surface: RoadSurface, width: Int = 128, height: Int = 256, snowy: Bool = false, autumn: Bool = false) -> [UInt8] {
+    /// `snowy`: trodden snow lies on a natural path; `season`: the colour of the grass, orange leaves on the forest floor in autumn; `wet`: rain has
+    /// darkened the hollows of an earth path (the puddles are a mesh, `PuddleMesh`).
+    public static func bake(surface: RoadSurface, width: Int = 128, height: Int = 256, snowy: Bool = false, season: LiveSeason = .summer,
+                            wet: Bool = false) -> [UInt8] {
+        let autumn = season == .autumn, meadow = GroundClassifier.meadowColours(season)
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         // Noise that repeats after one texture length (`cells` along it), so that no seam shows every 12 m.
         func periodic(_ x: Double, _ v: Float, cells: Int, seed: UInt64) -> Float {
@@ -573,9 +590,28 @@ public enum RoadTextureBaker {
                 case .track:
                     // Two bare ruts, grass between them and at the sides.
                     let bare = mix(rgb(134, 112, 84), rgb(172, 150, 118), grain) * (0.86 + 0.24 * patch(4, 12, 43))
-                    let grass = mix(rgb(74, 108, 44), rgb(112, 146, 66), grain)
+                    let grass = mix(meadow.dark, meadow.light, grain) * 0.9
                     let rut = max(worn(0.27, 0.2 + 0.05 * patch(1, 20, 44)), worn(0.73, 0.2 + 0.05 * patch(1.7, 20, 45)))
                     colour = mix(grass, bare, smoothstep(0.25, 0.7, rut + 0.35 * (grain - 0.5)))
+                case .meadow:
+                    // Grass all over, pressed down and paler where wheels go, with some bare earth in the ruts.
+                    colour = mix(meadow.dark, meadow.light, 0.25 + 0.5 * grain + 0.25 * patch(4, 14, 54)) * (0.72 + 0.2 * patch(9, 50, 55))
+                    // (Darker towards the edges, where the meadow beside it often lies in less light.)
+                    colour *= 0.72 + 0.28 * smoothstep(0.02, 0.28, min(u, 1 - u))
+                    let rut = max(worn(0.27, 0.15 + 0.04 * patch(1, 20, 44)), worn(0.73, 0.15 + 0.04 * patch(1.7, 20, 45)))
+                    colour = mix(colour, mix(colour, rgb(160, 150, 98), 0.4), rut)
+                    let bare = mix(rgb(118, 92, 64), rgb(152, 124, 90), grain)
+                    colour = mix(colour, bare, rut * smoothstep(0.5, 0.72, patch(9, 7, 56) + 0.25 * (grain - 0.5)) * 0.85)
+                case .sand:
+                    // Pale, with footmarks: soft hollows, darker on one side.
+                    colour = mix(rgb(206, 184, 140), rgb(232, 214, 172), grain) * (0.92 + 0.14 * patch(3, 10, 57))
+                    let step = patch(5, 40, 58) - periodic(Double(u) * 5, (v + 0.006).truncatingRemainder(dividingBy: 1), cells: 40, seed: 58)
+                    colour *= 1 + min(max(step * 1.6, -0.16), 0.12)
+                case .mud:
+                    // Dark and smooth, churned into ridges along the way, wet in the hollows.
+                    let ridge = patch(7, 20, 59)
+                    colour = mix(rgb(64, 48, 34), rgb(112, 88, 62), smoothstep(0.15, 0.85, ridge)) * (0.88 + 0.24 * grain)
+                    colour = mix(colour, rgb(104, 96, 88), smoothstep(0.34, 0.1, ridge) * 0.5)
                 case .trail:
                     colour = mix(rgb(112, 84, 58), rgb(152, 120, 86), grain) * (0.84 + 0.3 * patch(3, 16, 46))
                     colour *= 1 - 0.1 * worn(0.5, 0.25)                                                   // the hollow in the middle
@@ -598,9 +634,19 @@ public enum RoadTextureBaker {
                     colour = mix(rgb(134, 106, 76), rgb(170, 142, 108), tone) * (0.92 + 0.12 * Float(ValueNoise.noise(Double(u) * 6, Double(plank.rounded(.down)) * 3.1, seed: 52)))
                     if plank - plank.rounded(.down) < 0.16 { colour *= 0.45 }
                 }
+                if wet, !snowy {
+                    // The hollows hold the water longest.
+                    let hollow: Float = switch surface {
+                    case .trail, .forestTrail, .mud: 0.35 + 0.65 * worn(0.5, 0.42)
+                    case .track, .meadow: max(worn(0.27, 0.18), worn(0.73, 0.18))
+                    case .sand: 1
+                    default: 0
+                    }
+                    colour *= 1 - 0.3 * hollow * (0.55 + 0.45 * smoothstep(0.1, 0.9, patch(3, 9, 60)))
+                }
                 if snowy, surface.isPath {
                     // Trodden snow; the ground shows through where feet and wheels go.
-                    let tracks = surface == .track ? max(worn(0.27, 0.16), worn(0.73, 0.16)) : worn(0.5, 0.3)
+                    let tracks = surface == .track || surface == .meadow ? max(worn(0.27, 0.16), worn(0.73, 0.16)) : worn(0.5, 0.3)
                     let snow = rgb(226, 232, 240) * (0.93 + 0.07 * grain)
                     colour = mix(snow, colour, min(tracks * (0.15 + 0.5 * smoothstep(0.45, 0.7, patch(5, 44, 53))), 0.6))
                 }
@@ -620,7 +666,7 @@ public enum RoadTextureBaker {
 /// The colours of plants and details: one row of colours; meshes point into it with a texture coordinate, so all
 /// of them share one material.
 public enum ObjectPalette {
-    public static let count = 61
+    public static let count = 63
     public enum Index {
         public static let trunk = 0, coniferDark = 1, coniferMid = 2, coniferLight = 3, tuft = 4, tuftLight = 5
         public static let rock = 6, rockDark = 7, flowerYellow = 8, flowerPink = 9, flowerWhite = 10
@@ -639,6 +685,8 @@ public enum ObjectPalette {
         public static let curtain = 58
         /// More flower colours for the meadows.
         public static let flowerBlue = 59, flowerRed = 60
+        /// Water on the way (the scene puts the colour of the sky there, `shadedRGBA(puddle:)`) and the wet earth around it.
+        public static let puddle = 61, wetEarth = 62
     }
 
     public static func uv(_ index: Int) -> SIMD2<Float> { SIMD2((Float(index) + 0.5) / Float(count), 0.5) }
@@ -657,7 +705,8 @@ public enum ObjectPalette {
             rgb(58, 60, 66), rgb(84, 124, 104), rgb(200, 110, 60),
             rgb(238, 234, 224), rgb(214, 208, 194), rgb(128, 122, 114), rgb(62, 108, 70), rgb(112, 74, 50), rgb(150, 56, 46), rgb(140, 100, 66),
             rgb(206, 190, 158),
-            rgb(96, 128, 214), rgb(214, 62, 56)
+            rgb(96, 128, 214), rgb(214, 62, 56),
+            rgb(150, 160, 170), rgb(62, 50, 38)
         ]
         switch season {
         case .spring: c[Index.tuft] = rgb(110, 170, 70); c[Index.tuftLight] = rgb(150, 195, 90); c[Index.larch] = rgb(150, 200, 80)
@@ -705,12 +754,15 @@ public enum ObjectPalette {
     }
 
     /// The colour table with one row per brightness (`count` x `shadeRows` pixels, RGBA); `factor` darkens everything when the sun is low.
-    public static func shadedRGBA(season: LiveSeason, factor: Float = 1) -> [UInt8] {
+    /// `puddle`: the colour of puddles as it is to be seen (the light of the time of day is in it already).
+    public static func shadedRGBA(season: LiveSeason, factor: Float = 1, puddle: SIMD3<Float>? = nil) -> [UInt8] {
         let colours = colors(season: season)
         var result: [UInt8] = []
         result.reserveCapacity(colours.count * shadeRows * 4)
         for brightness in shadeBrightness {
-            for colour in colours { result += bytes(colour * brightness * factor) }
+            for (index, colour) in colours.enumerated() {
+                if index == Index.puddle, let puddle { result += bytes(puddle) } else { result += bytes(colour * brightness * factor) }
+            }
         }
         return result
     }

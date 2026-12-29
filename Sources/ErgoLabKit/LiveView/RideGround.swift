@@ -6,7 +6,7 @@ import simd
 
 /// What the wheels or shoes touch, for the sound and the dust: the surface of the way together with snow and rain.
 public enum GroundContact: String, CaseIterable, Sendable {
-    case asphalt, wetAsphalt, gravel, earth, rock, wood, snow
+    case asphalt, wetAsphalt, gravel, earth, rock, wood, snow, sand, mud
 
     /// `snowy`: trodden snow lies on the way (`SceneryRules.isSnowy`); `wet`: it rains here.
     public static func on(_ surface: RoadSurface, snowy: Bool, wet: Bool) -> GroundContact {
@@ -14,7 +14,9 @@ public enum GroundContact: String, CaseIterable, Sendable {
         switch surface {
         case .asphalt, .pavedPath: return wet ? .wetAsphalt : .asphalt
         case .gravel, .gravelPath, .track: return .gravel
-        case .trail, .forestTrail: return .earth
+        case .trail, .forestTrail, .meadow: return wet ? .mud : .earth
+        case .sand: return .sand
+        case .mud: return .mud
         case .rocky: return .rock
         case .boardwalk: return .wood
         }
@@ -46,6 +48,8 @@ public struct RideSoundMix: Sendable, Equatable {
         case .gravel, .rock: 0.46
         case .wood: 0.40
         case .earth: 0.30
+        case .sand: 0.34
+        case .mud: 0.36
         case .snow: 0.36
         }
         return RideSoundMix(ground: ground, rolling: Float(level * share.squareRoot()), wind: wind, step: 0, rate: Float(0.75 + 0.45 * share))
@@ -70,21 +74,27 @@ public enum Footfall {
 
 /// What flies up behind a wheel or under a shoe.
 public enum GroundPuffKind: String, Sendable, CaseIterable {
-    case dust, spray, snow
+    case dust, spray, snow, mud
 
     /// The dust of a path needs dry ground: there is none in rain, in snowfall and in winter.
     public static func on(_ surface: RoadSurface, snowy: Bool, precipitation: PrecipitationKind, season: LiveSeason, inTunnel: Bool) -> GroundPuffKind? {
         if inTunnel { return nil }
         if snowy { return .snow }
         switch precipitation {
-        case .rain: return surface == .asphalt || surface == .pavedPath ? .spray : nil
+        case .rain:
+            switch surface {
+            case .asphalt, .pavedPath: return .spray
+            case .trail, .forestTrail, .track, .mud: return .mud
+            case .gravel, .gravelPath, .rocky, .boardwalk, .meadow, .sand: return nil
+            }
         case .snow: return nil
         case .none: break
         }
+        if surface == .mud { return .mud }
         guard season != .winter else { return nil }
         switch surface {
-        case .gravel, .gravelPath, .track, .trail, .rocky: return .dust
-        case .asphalt, .pavedPath, .forestTrail, .boardwalk: return nil
+        case .gravel, .gravelPath, .track, .trail, .rocky, .sand: return .dust
+        case .asphalt, .pavedPath, .forestTrail, .boardwalk, .meadow, .mud: return nil
         }
     }
 
@@ -94,14 +104,16 @@ public enum GroundPuffKind: String, Sendable, CaseIterable {
         case .dust: return SIMD3(0.80, 0.72, 0.58)
         case .spray: return SIMD3(0.80, 0.85, 0.90)
         case .snow: return SIMD3(0.97, 0.98, 1)
+        case .mud: return SIMD3(0.36, 0.28, 0.20)
         }
     }
     /// The most a puff covers of what is behind it.
     var opacity: Float { self == .dust ? 0.50 : (self == .spray ? 0.45 : 0.70) }
     /// Seconds until it is gone, the diameter at the start and the growth in metres per second.
     var life: Float { self == .dust ? 0.9 : (self == .spray ? 0.45 : 0.6) }
-    var size: Float { self == .dust ? 0.16 : 0.10 }
-    var growth: Float { self == .dust ? 0.6 : 0.5 }
+    /// (Mud flies in small clods, which do not grow.)
+    var size: Float { self == .dust ? 0.16 : (self == .mud ? 0.06 : 0.10) }
+    var growth: Float { self == .dust ? 0.6 : (self == .mud ? 0.05 : 0.5) }
     /// Speed upwards at the start and how strongly it falls again.
     var rise: Float { self == .dust ? 0.5 : (self == .spray ? 1.9 : 1.2) }
     var gravity: Float { self == .dust ? 0.15 : 4 }

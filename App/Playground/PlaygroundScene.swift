@@ -703,12 +703,11 @@ final class PlaygroundScene {
         // Plants, rocks and houses: one colour table with a row per brightness. They are not lit by the scene: lit (sun plus a glow, tone mapped)
         // the green of the trees turned white in clear weather. The shading comes from the table (the row follows the direction a face looks at,
         // see `descriptor(_:name:shaded:)`), the time of day from the same factor as the ground and the road.
-        let objectFactor = SunLight.unlitFactor(elevation: environment.sunElevation)
-        if let texture = try? makeTexture(rgba: ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor),
+        if let texture = try? makeTexture(rgba: colourTable(environment),
                                           width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
-            mirrorColours = settings.reflections ? try? makeTexture(rgba: Array(ObjectPalette.shadedRGBA(season: environment.season, factor: objectFactor).prefix(ObjectPalette.count * 4)),
+            mirrorColours = settings.reflections ? try? makeTexture(rgba: Array(colourTable(environment).prefix(ObjectPalette.count * 4)),
                                                                        width: ObjectPalette.count, height: 1, mipmaps: false) : nil
-            objectMaterial = objectTableMaterial(environment, factor: objectFactor) ?? objectSurface(texture: texture)
+            objectMaterial = objectTableMaterial(environment) ?? objectSurface(texture: texture)
             if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
                 // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
                 // they are, in sun, fog, rain and snow.
@@ -719,6 +718,13 @@ final class PlaygroundScene {
             plain.color = .init(tint: .white, texture: .init(texture))
             buildHazeMaterials(environment, base: plain)
         }
+    }
+
+    /// The colour table of the plants and things at this time of day, with the sky in the puddles.
+    private func colourTable(_ environment: LiveEnvironment) -> [UInt8] {
+        let light = SunLight.unlitFactor(elevation: environment.sunElevation)
+        let puddle = PuddleMesh.colour(horizon: SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: environment.sky), light: light)
+        return ObjectPalette.shadedRGBA(season: environment.season, factor: light, puddle: puddle)
     }
 
     /// The material of the finest terrain and the road. With shadows on, `shadowShare` of its brightness comes from the sun and the rest is a glow
@@ -762,9 +768,9 @@ final class PlaygroundScene {
 
     /// With shadows on, the colour table has two rows: things as they are (the glow alone: turning blades), and things in the sun, which show
     /// shadows like the ground does (`descriptor(receives:)`).
-    private func objectTableMaterial(_ environment: LiveEnvironment, factor: Float) -> (any Material)? {
+    private func objectTableMaterial(_ environment: LiveEnvironment) -> (any Material)? {
         guard shadowShare > 0 else { return nil }
-        let table = ObjectPalette.shadowTable(ObjectPalette.shadedRGBA(season: environment.season, factor: factor), share: surfacesLit ? 1 : shadowShare)
+        let table = ObjectPalette.shadowTable(colourTable(environment), share: surfacesLit ? 1 : shadowShare)
         guard let glow = try? makeTexture(rgba: table.glow, width: ObjectPalette.count, height: 2, mipmaps: false),
               let sunlit = try? makeTexture(rgba: table.sunlit, width: ObjectPalette.count, height: 2, mipmaps: false) else { return nil }
         var material = PhysicallyBasedMaterial()
@@ -793,7 +799,7 @@ final class PlaygroundScene {
         wallMaterials = [:]
         hazeObjectMaterials = []
         guard environment.sky.hasObjectHaze else { return }
-        let palette = ObjectPalette.shadedRGBA(season: environment.season, factor: SunLight.unlitFactor(elevation: environment.sunElevation))
+        let palette = colourTable(environment)
         for amount in hazeAmounts {
             guard let texture = try? makeTexture(rgba: HazeTint.apply(rgba: palette, colour: hazeColour, amount: amount),
                                                  width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) else {
@@ -864,7 +870,8 @@ final class PlaygroundScene {
         let wet = model.settings.weather.precipitation.roadTint
         let width = look.isStreets ? StreetTexture.width : 128, height = look.isStreets ? StreetTexture.height : (look.surface.isPath ? 512 : 256)
         var pixels = look.isStreets ? StreetTexture.pixels
-            : RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, autumn: environment.season == .autumn)
+            : RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, season: environment.season,
+                                     wet: model.settings.weather.precipitation == .rain)
         pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
         if model.settings.weather.precipitation == .rain, !look.surface.isNatural,
            let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true),
@@ -2518,7 +2525,8 @@ final class PlaygroundScene {
         chunkBuilding.insert(k)
         chunkBuildStarted = Date()
         let params = SceneryParams(season: environment.season, latitude: environment.latitude, baseHeight: 0, surface: model.settings.surface,
-                                   seed: 7, density: model.settings.plantDensity, surfaces: surfaces)
+                                   seed: 7, density: model.settings.plantDensity, surfaces: surfaces,
+                                   isWet: model.settings.weather.precipitation == .rain)
         let start = Double(k) * Self.chunkLength
         let end = min(start + Self.chunkLength, route.totalMeters)
         let flip = model.settings.flipV
@@ -2554,7 +2562,10 @@ final class PlaygroundScene {
         var entities: [ModelEntity] = []
         func add(_ mesh: MeshData, _ material: any Material, _ name: String, haze: HazeKind) {
             var isPalette = false
-            if case .palette = haze { isPalette = true }
+            switch haze {
+            case .palette, .water: isPalette = true
+            case .road, .wall: break
+            }
             guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette, receives: isPalette)])
             else { return }
             let entity = ModelEntity(mesh: resource, materials: [material])
@@ -2570,6 +2581,7 @@ final class PlaygroundScene {
         if let objectMaterial {
             add(data.rails, objectMaterial, "rails \(k)", haze: .palette)
         }
+        if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add(data.puddles, material, "puddles \(k)", haze: .water) }
         chunks[k] = entities
         var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
                                  distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)

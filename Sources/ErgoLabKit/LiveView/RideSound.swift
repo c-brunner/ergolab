@@ -53,6 +53,12 @@ public enum RideSound {
             Recipe(bands: [(170, 0.6, 0.8), (900, 0.7, 0.4)], grainsPerSecond: 55, pitch: 350...2600, decay: 0.003...0.012, grainLevel: 0.6, flutter: 0.35)
         case .wood:
             Recipe(bands: [(150, 0.8, 0.7), (420, 0.8, 0.3)], grainsPerSecond: 0, pitch: 170...330, decay: 0.018...0.035, grainLevel: 0.9, flutter: 0.1)
+        case .sand:
+            Recipe(bands: [(300, 0.6, 0.4), (1700, 0.6, 0.6), (3600, 0.7, 0.35)], grainsPerSecond: 30, pitch: 1800...5000, decay: 0.001...0.003,
+                   grainLevel: 0.08, flutter: 0.4)
+        case .mud:
+            Recipe(bands: [(150, 0.6, 1), (480, 0.8, 0.5), (1300, 0.8, 0.22)], grainsPerSecond: 45, pitch: 250...900, decay: 0.004...0.014, grainLevel: 0.4,
+                   flutter: 0.45)
         case .snow:
             Recipe(bands: [(420, 0.6, 0.5), (1100, 0.6, 0.6), (2300, 0.8, 0.3)], grainsPerSecond: 90, pitch: 500...2000, decay: 0.002...0.006,
                    grainLevel: 0.25, flutter: 0.55)
@@ -167,6 +173,8 @@ public enum RideSound {
         case .rock: (0.020, 1.1)
         case .wood: (0.022, 0.8)
         case .snow: (0.042, 1.7)
+        case .sand: (0.040, 1.6)
+        case .mud: (0.040, 1.4)
         }
         let toes = random.range(0.035, 0.055)
         for i in 0..<count {
@@ -178,7 +186,7 @@ public enum RideSound {
             out[i] = noise * share * 3 * Float(press(t) + 0.6 * press(t - toes))
         }
         let thud = ground == .wood ? random.range(125, 150) : random.range(70, 90)
-        addGrain(to: &out, at: 0, pitch: thud, decay: ground == .wood ? 0.035 : 0.02, level: ground == .snow || ground == .gravel ? 0.35 : 0.6, wraps: false,
+        addGrain(to: &out, at: 0, pitch: thud, decay: ground == .wood ? 0.035 : 0.02, level: [.snow, .gravel, .sand].contains(ground) ? 0.35 : 0.6, wraps: false,
                  sampleRate: sampleRate, random: &random)
         let stones = ground == .wood ? 1 : Int(recipe.grainsPerSecond * 0.1)
         for _ in 0..<stones {

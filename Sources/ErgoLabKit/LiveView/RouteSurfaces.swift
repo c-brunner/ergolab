@@ -30,8 +30,11 @@ public struct RideWay: Sendable, Equatable {
             return RideWay(surface: tag.flatMap { OverpassParser.roadSurface(for: $0) }, isPath: false, points: points)
         }
         let width = tags["width"].flatMap { Double($0.replacingOccurrences(of: "m", with: "").trimmingCharacters(in: .whitespaces)) }
-        return RideWay(surface: look(highway: tags["highway"] ?? "", surface: tag, grade: tags["tracktype"], hiking: tags["sac_scale"]), isPath: true,
-                       width: width.map { min(max($0, 0.8), 4) }, points: points)
+        let look = look(highway: tags["highway"] ?? "", surface: tag, grade: tags["tracktype"], hiking: tags["sac_scale"])
+        // (Sand, mud and grass are as wide as the way that they lie on: a track or a path.)
+        let usual: Double? = kind == .track ? (look == .sand || look == .mud ? Double(RoadSurface.track.width) : nil)
+            : (look == .meadow ? Double(RoadSurface.trail.width) : nil)
+        return RideWay(surface: look, isPath: true, width: width.map { min(max($0, 0.8), 4) } ?? usual, points: points)
     }
 
     /// The look of a track or path.
@@ -41,13 +44,17 @@ public struct RideWay: Sendable, Equatable {
         case "wood": return .boardwalk
         case "rock", "stone", "bare_rock", "scree", "rocks": return .rocky
         case "gravel", "fine_gravel", "compacted", "pebblestone", "unpaved": return loose
-        case "dirt", "ground", "earth", "mud", "grass", "sand", "woodchips": return highway == "track" ? .track : .trail
+        case "sand": return .sand
+        case "mud": return .mud
+        case "grass": return .meadow
+        case "dirt", "ground", "earth", "woodchips": return highway == "track" ? .track : .trail
         case let tag?: if OverpassParser.roadSurface(for: tag) == .asphalt { return .pavedPath }
         case nil: break
         }
         // Nothing known about the surface.
         switch highway {
-        case "track": return grade == "grade1" ? .pavedPath : .track
+        // (Grade 5 is a track on soft ground that is hardly to be seen in the grass.)
+        case "track": return grade == "grade1" ? .pavedPath : (grade == "grade5" ? .meadow : .track)
         case "cycleway", "footway": return .pavedPath
         default: return hiking == nil || hiking == "hiking" || hiking == "strolling" ? .trail : .rocky
         }
@@ -310,7 +317,11 @@ public enum RideWayMatcher {
             }
             guard let found else { return nil }
             let way = ways[found]
-            let surface = way.surface == .trail && landClass(p) == .forest ? RoadSurface.forestTrail : way.surface
+            var surface = way.surface
+            // No bare earth and no meadow under trees.
+            if way.surface == .trail || way.surface == .meadow, landClass(p) == .forest {
+                surface = way.surface == .trail || way.width ?? 3 < 2 ? .forestTrail : .track
+            }
             return RouteSurfaces.Sample(surface: surface, isPath: way.isPath, width: way.width)
         }
     }

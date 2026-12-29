@@ -54,7 +54,7 @@ public enum TrailMesh {
                 let half = Spot(from: a, to: b, share: share).half
                 if let foot = ground(side * (half + size * 0.9 + Float(random.unit()) * 0.7), share) { stone(foot + SIMD3(0, size * 0.25, 0), size, flat: 0.7) }
             }
-        case .trail, .track, .gravelPath:
+        case .trail, .track, .gravelPath, .meadow, .mud:
             if random.unit() < 0.35 * density {
                 let share = Float(random.unit()), size = Float(random.range(0.08, 0.22)), side: Float = random.unit() < 0.5 ? -1 : 1
                 let half = Spot(from: a, to: b, share: share).half
@@ -106,7 +106,7 @@ public enum TrailMesh {
                 mesh.addBeam(from: s.point(side * s.half, 0), to: e.point(side * e.half, 0), width: 0.1, height: 0.12, paletteIndex: Index.balconyWood)
                 mesh.addBeam(from: s.point(side * s.half * 0.8, -0.7), to: s.point(side * s.half * 0.8, -0.03), width: 0.12, height: 0.12, paletteIndex: Index.balconyWood)
             }
-        default: break
+        case .asphalt, .gravel, .pavedPath, .sand: break
         }
         // A mark about every 150 m on the paths of the mountains and woods.
         if surface == .rocky || surface == .trail || surface == .forestTrail, index % 50 == 11 {

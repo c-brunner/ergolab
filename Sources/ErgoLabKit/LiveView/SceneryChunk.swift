@@ -73,9 +73,12 @@ public struct SceneryParams: Sendable {
     public var density: Double
     /// What the way looks like along the route; `surface` everywhere if nothing else is known.
     public var surfaces: RouteSurfaces
+    /// It rains: puddles lie on natural paths.
+    public var isWet: Bool
 
     public init(season: LiveSeason, latitude: Double, baseHeight: Double, surface: RoadSurface, seed: UInt64 = 7, density: Double = 1,
-                surfaces: RouteSurfaces? = nil) {
+                surfaces: RouteSurfaces? = nil, isWet: Bool = false) {
+        self.isWet = isWet
         self.surfaces = surfaces ?? RouteSurfaces(fallback: surface)
         self.season = season
         self.latitude = latitude
@@ -101,6 +104,8 @@ public struct SceneryChunkData: Sendable {
     public var objects = MeshData()
     /// The same things as `objects` with simpler plants, for a chunk further away (`SceneryDetail`).
     public var distant = MeshData()
+    /// Puddles on the way (`PuddleMesh`).
+    public var puddles = MeshData()
     public init() {}
 }
 
@@ -492,6 +497,10 @@ public enum SceneryChunk {
             // (A chunk may start with the piece that the one before ended with.)
             guard distance(index) >= start - 0.01, distance(index) < end - 0.01 else { continue }
             let here = look(index)
+            if !here.snowy {
+                PuddleMesh.add(surface: here.surface, from: stations[index], to: stations[index + 1], index: first + index, seed: params.seed, wet: params.isWet,
+                               into: &data.puddles)
+            }
             TrailMesh.add(surface: here.surface, from: stations[index], to: stations[index + 1], index: first + index, seed: params.seed, density: density,
                           snowy: here.snowy, into: &data.objects) { across, share in
                 let position = lateralPoint(distance(index) + (distance(index + 1) - distance(index)) * Double(share), Double(across))
