@@ -97,6 +97,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 | Map data | `LiveOSM` | `OverpassQuery` (query text), `OverpassParser`, `OSMData` and its element types, `LandCoverMap`, `OSMWindows`, `OSMDetails`, `BuildingColours` |
 | Map objects | `BuildingMesh`, `WallTexture`, `StreetMesh`, `JunctionMesh`, `SidewalkMesh`, `BridgeMesh`, `TunnelMesh`, `LevelCrossingMesh`, `PierMesh`, `WaterMesh`, `BarrierMesh`, `TrafficSignMesh`, `FurnitureMesh`, `LandmarkMesh`, `WireMesh`, `CliffMesh`, `CropMesh` | One builder per kind of object |
 | Figures | `RiderMesh`, `RunnerMesh`, `CockpitMesh`, `RiderMotion` | Cyclist, runner, first-person parts, pose and lean |
+| Junctions | `LaneArrows` (`OSMTurnLanes`, `TrafficLight`) | Arrows on the ride's lane, traffic lights that change |
 | Finish | `FinishGate`, `FinishConfetti` | Banner and line; confetti as a function of time |
 | Picture | `PictureShader`, `ReflectionGraph` | Metal code and parameters of the effects on the finished picture; the node graph of the sky mirror |
 | Weather | `Precipitation`, `Thunderstorm` | Rain/snow tile, strikes, flash, bolt, thunder and rain sound samples |
@@ -291,7 +292,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 
 **Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
 **Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
-**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps; the sky in water and wet roads only with the test switch); no roof textures, lane arrows, traffic lights; only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
+**Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps; the sky in water and wet roads only with the test switch); no roof textures; one lane in each direction, whatever the map says (lane arrows show the lane the ride takes); only wind turbine blades, windmill sails, lift cabins and chairs move; no level of detail for houses and map objects; no frame cap.
 **Weather:** mono thunder, no rain splashes, no snow settling, no wind, no stars or moon.
 **Platform:** RealityKit's texture origin and the cloud alpha channel are unverified (device); settings are not stored between launches.
 **Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
@@ -302,4 +303,4 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 2. Release build on the iPhone 15 for 30 minutes on the Grossglockner course, then "Copy report" (decides the engine question).
 3. Decide `flipV` after comparing the ground textures with it on and off.
 4. Judge the test switches on the device: sun shadows, lit surfaces, picture effects, sky in water and wet roads, skip hidden things. (Frame cap: no public setting in `RealityView`; instancing: measured, only worth it with denser forests.)
-5. Then, in the order of the plan: the Austrian priority-road sign, running surfaces that are left (sand, mud), scenery lab screen, the HUD.
+5. Then, in the order of the plan: the Austrian priority-road sign (none of the five courses in the simulator's cache has one in the map), running surfaces that are left (sand, mud), scenery lab screen, the HUD.

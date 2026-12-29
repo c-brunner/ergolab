@@ -18,6 +18,8 @@ public enum FurnitureMesh {
         public var count = 0
         /// What stands on the guideposts.
         public var labels: [SignLabel] = []
+        /// The traffic lights: their lamps are not in the mesh, because they change.
+        public var lights: [TrafficLight] = []
     }
 
     public static let lampHeight: Float = 6
@@ -57,14 +59,13 @@ public enum FurnitureMesh {
                                 paletteIndex: ObjectPalette.Index.flowerYellow)
         case .trafficSignal:
             mesh.addOrientedBox(base: base, right: right, forward: forward, halfRight: 0.06, halfForward: 0.06, height: signalHeight, paletteIndex: metal)
-            let headBottom: Float = 2.5
+            let headBottom = TrafficLight.headBottom
             mesh.addOrientedBox(base: base + SIMD3(0, headBottom, 0), right: right, forward: forward, halfRight: 0.15, halfForward: 0.12, height: 0.9,
                                 paletteIndex: ObjectPalette.Index.tyre)
-            // Red on top, then yellow, then green, on the face that looks at the rider.
-            let lights = [ObjectPalette.Index.leafLight, ObjectPalette.Index.flowerYellow, ObjectPalette.Index.postRed]
-            for (i, colour) in lights.enumerated() {
+            // The dark glasses on the face that looks at the rider; the lamp that is on is drawn over its glass (`TrafficLight`).
+            for i in 0..<3 {
                 mesh.addOrientedBox(base: base + forward * 0.12 + SIMD3(0, headBottom + 0.1 + Float(i) * 0.28, 0), right: right, forward: forward,
-                                    halfRight: 0.07, halfForward: 0.01, height: 0.14, paletteIndex: colour)
+                                    halfRight: 0.07, halfForward: 0.01, height: 0.14, paletteIndex: ObjectPalette.Index.window)
             }
         case .picnicTable:
             // Table top with a bench on each long side; the long side runs along the road.
@@ -155,8 +156,12 @@ public enum FurnitureMesh {
             }
             build(into: &result.mesh, base: base, facing: place.facing,
                   toRoad: place.toRoad, kind: item.kind)
+            if item.kind == .trafficSignal, let along = route.nearest(east: item.position.x, north: item.position.y, limit: reach)?.along {
+                result.lights.append(TrafficLight(base: base, facing: place.facing, along: along))
+            }
             result.count += 1
         }
+        result.lights = TrafficLight.together(result.lights)
         return result
     }
 }

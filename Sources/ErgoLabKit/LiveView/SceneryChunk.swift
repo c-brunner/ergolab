@@ -192,6 +192,29 @@ public enum SceneryChunk {
             pieceStart = index + 1
         }
 
+        // Arrows on the rider's lane before junctions.
+        if let lanes = landCover?.turnLanes, !lanes.isEmpty {
+            let near = lanes.filter { way in way.points.last.map { route.distanceToRoute(east: $0.x, north: $0.y, limit: 10) < 10 } ?? false }
+            for arrow in LaneArrows.arrows(near, route: route) where arrow.along >= start && arrow.along < end {
+                let index = min(max(Int(arrow.along / stationSpacing) - first, 0), stations.count - 1)
+                // (Only on a road with lanes; an arrow over the end of the chunk is moved back onto it.)
+                guard !pathAt[index], surfaces.surface(at: arrow.along) == .asphalt else { continue }
+                var moved = arrow
+                moved.along = min(arrow.along, end - LaneArrows.length)
+                LaneArrows.add(moved, laneMiddle: Double(stations[index].halfWidth) / 2, into: &data.objects) { along, right in
+                    let at = along / stationSpacing - Double(first), i = Int(at.rounded(.down))
+                    guard i >= 0, i + 1 < stations.count else { return nil }
+                    func point(_ s: RoadStation) -> SIMD3<Float> {
+                        let r = SIMD3<Float>(-s.tangent.y, 0, s.tangent.x) / max(simd_length(s.tangent), 1e-6)
+                        var p = s.center + r * Float(right)
+                        p.y += ((right < 0 ? s.leftY : s.rightY) - s.center.y) * min(abs(Float(right)) / s.halfWidth, 1)
+                        return p
+                    }
+                    return simd_mix(point(stations[i]), point(stations[i + 1]), SIMD3(repeating: Float(at - Double(i))))
+                }
+            }
+        }
+
         // Slab under the levelled road and piers where the ground is far below.
         for index in 0..<(stations.count - 1) where onBridge[index] && onBridge[index + 1] {
             let a = stations[index], b = stations[index + 1]

@@ -233,6 +233,8 @@ final class PlaygroundScene {
     /// Wind turbine and windmill rotors of a detail piece: one entity each, turned about its hub every frame.
     private struct SpinningRotor { let entity: ModelEntity; let axis: SIMD3<Float>; let radiansPerSecond: Float }
     private var detailRotors: [Int: [SpinningRotor]] = [:]
+    /// The traffic lights of a detail piece with an entity for each of the three lamps.
+    private var detailLights: [Int: [(light: TrafficLight, lamps: [ModelEntity])]] = [:]
     private var rotorClock = 0.0
     /// The lifts of every detail piece; neighbouring pieces bring the same ones.
     private var detailLifts: [Int: [LiftLine]] = [:]
@@ -590,6 +592,8 @@ final class PlaygroundScene {
         detailWallEntities = [:]
         for rotors in detailRotors.values { for rotor in rotors { rotor.entity.removeFromParent() } }
         detailRotors = [:]
+        for lights in detailLights.values { for light in lights { for lamp in light.lamps { lamp.removeFromParent() } } }
+        detailLights = [:]
         detailLifts = [:]
         detailClimbs = [:]
         for entity in detailLabels.values { entity.removeFromParent() }
@@ -1265,6 +1269,7 @@ final class PlaygroundScene {
         updateStorm(dt: dt)
         updateClouds(dt: dt)
         updateRotors(dt: dt)
+        updateLights()
         updatePicture()
         updateLifts(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
@@ -2092,7 +2097,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped
-                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -2106,6 +2111,7 @@ final class PlaygroundScene {
         detailWallEntities[j] = nil
         for rotor in detailRotors[j] ?? [] { rotor.entity.removeFromParent() }
         detailRotors[j] = nil
+        for light in detailLights.removeValue(forKey: j) ?? [] { for lamp in light.lamps { lamp.removeFromParent() } }
         detailClimbs[j] = nil
         detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
@@ -2113,7 +2119,7 @@ final class PlaygroundScene {
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -2161,6 +2167,7 @@ final class PlaygroundScene {
             }
             detailRotors[j] = spinning
             if !climbs.isEmpty { detailClimbs[j] = climbs }
+            if !lights.isEmpty { addLights(lights, j) }
             if let lettering { addLettering(lettering, j) }
             if !lifts.isEmpty {
                 detailLifts[j] = lifts
@@ -2173,6 +2180,31 @@ final class PlaygroundScene {
     /// How bright the lettering is: as the boards it stands on.
     private static func labelTint(_ environment: LiveEnvironment?) -> Double {
         environment.map { Double(SunLight.unlitFactor(elevation: $0.sunElevation)) } ?? 1
+    }
+
+    /// The lamps shine by themselves: the same colours by day and at night.
+    private func addLights(_ lights: [TrafficLight], _ j: Int) {
+        let colours: [UIColor] = [UIColor(red: 1, green: 0.12, blue: 0.08, alpha: 1), UIColor(red: 1, green: 0.72, blue: 0.05, alpha: 1), UIColor(red: 0.1, green: 0.95, blue: 0.45, alpha: 1)]
+        let mesh = MeshResource.generateSphere(radius: 0.085), materials = colours.map { UnlitMaterial(color: $0) }
+        detailLights[j] = lights.map { light in
+            (light, TrafficLight.Lamp.allCases.map { lamp in
+                let entity = ModelEntity(mesh: mesh, materials: [materials[lamp.rawValue]])
+                entity.position = light.place(lamp)
+                entity.isEnabled = false
+                sceneryRoot.addChild(entity)
+                return entity
+            })
+        }
+    }
+
+    private func updateLights() {
+        for (light, lamps) in detailLights.values.joined() {
+            let phase = light.phase(rider: distance)
+            for lamp in TrafficLight.Lamp.allCases {
+                let on = TrafficLight.shines(lamp, in: phase)
+                if lamps[lamp.rawValue].isEnabled != on { lamps[lamp.rawValue].isEnabled = on }
+            }
+        }
     }
 
     private func addLettering(_ lettering: SignPainter.Lettering, _ j: Int) {

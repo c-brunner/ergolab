@@ -324,6 +324,8 @@ public struct OSMData: Sendable, Equatable {
     public var landmarks: [OSMLandmark] = []
     public var piers: [OSMPier] = []
     public var destinations: [OSMDestination] = []
+    /// Lanes with arrows (`turn:lanes`).
+    public var turnLanes: [OSMTurnLanes] = []
     /// Only read from the answer to `stairQuery` (the land window brings some of them too, those with a surface).
     public var stairs: [OSMStairs] = []
     public init() {}
@@ -464,6 +466,7 @@ public enum OverpassParser {
                     if points.count >= 2 { result.cliffs.append(OSMCliff(points: points)) }
                 } else if let highway = tags["highway"] {
                     result.destinations += OSMDestination.make(tags: tags, points: points)
+                    result.turnLanes += OSMTurnLanes.make(tags: tags, points: points)
                     if let stairs = OSMStairs.make(tags: tags, points: points) { result.stairs.append(stairs) }
                     let surface = tags["surface"].flatMap { roadSurface(for: $0) }
                     if let way = RideWay.make(tags: tags, points: points) { result.rideWays.append(way) }
@@ -757,6 +760,8 @@ public struct LandCoverMap: Sendable {
     /// Streets with pavements that the map knows (each once): the ride's road gets a pavement where it follows one of them.
     public private(set) var sidewalkStreets: [OSMStreet] = []
     private var sidewalkKeys: Set<Int64> = []
+    /// Lanes with arrows (each once).
+    public private(set) var turnLanes: [OSMTurnLanes] = []
     /// Boxes that the map has been asked about: an unpainted cell in one of them is known to hold nothing the live view draws as
     /// land cover (ordinary open ground, a garden), so no trees are guessed there.
     public private(set) var surveyed: [SurveyBox] = []
@@ -821,6 +826,7 @@ public struct LandCoverMap: Sendable {
             let key = Int64(first.x * 10) &* 1_000_003 &+ Int64(first.y * 10) &+ Int64(street.points.count)
             if sidewalkKeys.insert(key).inserted { sidewalkStreets.append(street) }
         }
+        for lanes in data.turnLanes where !turnLanes.contains(lanes) { turnLanes.append(lanes) }
         for tunnel in data.tunnels {
             guard let first = tunnel.points.first else { continue }
             let key = Int64(first.x * 10) &* 1_000_003 &+ Int64(first.y * 10) &+ Int64(tunnel.points.count)

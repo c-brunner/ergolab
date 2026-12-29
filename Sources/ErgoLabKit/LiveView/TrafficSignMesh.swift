@@ -46,7 +46,8 @@ public enum TrafficSignMesh {
         let right = SIMD3<Float>(f.y, 0, -f.x)
         mesh.addOrientedBox(base: base, right: right, forward: forward, halfRight: 0.03, halfForward: 0.03, height: postHeight,
                             paletteIndex: ObjectPalette.Index.metal)
-        let centre = base + SIMD3(0, faceHeight, 0)
+        // (In front of the post, which is 6 cm thick: it stuck out of the faces.)
+        let centre = base + SIMD3(0, faceHeight, 0) + forward * 0.045
         func at(_ u: Float, _ v: Float, _ depth: Float) -> SIMD3<Float> { centre + right * u + SIMD3(0, v, 0) + forward * depth }
         /// A convex polygon as a fan around the middle of the face; `front` false builds it looking backwards (the back plate).
         func polygon(_ corners: [(Float, Float)], _ index: Int, depth: Float, front: Bool = true) {
