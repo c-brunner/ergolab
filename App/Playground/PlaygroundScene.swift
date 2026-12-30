@@ -39,7 +39,7 @@ final class PlaygroundScene {
 
     private let model: PlaygroundModel
     /// Groups of features with files of their own.
-    private lazy var groups: [any SceneGroup] = { let stage = SceneStage(self); return [SkyGroup(stage: stage), AnimalGroup(stage: stage), VillageGroup(stage: stage), RoadGroup(stage: stage), LandGroup(stage: stage)] }()
+    private lazy var groups: [any SceneGroup] = { let stage = SceneStage(self); return [SkyGroup(stage: stage), AnimalGroup(stage: stage), VillageGroup(stage: stage), RoadGroup(stage: stage), LandGroup(stage: stage), ParticleGroup(stage: stage)] }()
     /// What the groups draw now, for pictures while testing.
     var sights: [SceneSight] { groups.flatMap(\.sights) }
 
@@ -321,7 +321,9 @@ final class PlaygroundScene {
     }()
     /// The light of the sky for lit surfaces (`litSurfaces`), and whether they are lit at the moment.
     private let skyLight = Entity()
-    private var surfacesLit: Bool { model.settings.litSurfaces && shadowShare > 0 }
+    private var surfacesLit: Bool { (model.settings.litSurfaces || model.settings.render.contains(.skylight)) && shadowShare > 0 }
+    /// Noise, relief, roughness and snow on the ground and the road: what the loaded graphs have.
+    private var finish: SurfaceFinish = []
     /// Strength of the sky light (a power of two), so that the shade is as bright as without lit surfaces.
     private static let skyLightExponent: Float = 0
     private var objectMaterial: (any Material)?
@@ -811,7 +813,13 @@ final class PlaygroundScene {
         let environment = LiveEnvironment(setting: settings.season, time: settings.time, customHour: settings.customHour,
                                           latitude: frame.origin.latitude, weather: settings.weather)
         self.environment = environment
-        shadowShare = settings.sunShadows ? SunLight.shadowShare(environment: environment) : 0
+        shadowShare = settings.hasShadows ? SunLight.shadowShare(environment: environment) : 0
+        let wanted = SurfaceFinish(settings.render)
+        if wanted != finish {
+            // (The parts of the finish are in the shader graphs themselves.)
+            finish = wanted
+            (groundMaterials, roadGraphs, raggedRoad, groundProblem, roadProblem) = (nil, nil, nil, nil, nil)
+        }
 
         for entity in terrainEntities.values { entity.removeFromParent() }
         for entity in waterEntities.values { entity.removeFromParent() }
@@ -1485,6 +1493,9 @@ final class PlaygroundScene {
         let rays = PictureShader.Params.rays(sunElevation: environment.sunElevation, visibility: environment.sky.sunVisibility, towardSun: -toSun.z)
         params.sun = SIMD4(toSun, rays * Float(1 - tunnelDark))
         params.sunColour = SIMD4(environment.sunElevation < 12 ? SIMD3(1, 0.78, 0.5) : SIMD3(1, 0.94, 0.8), 0)
+        params.contact.x = model.picture.contains(.contact) ? 1 : 0
+        params.rays.x = model.picture.contains(.rays) ? 1 : 0
+        picture.features = model.picture
         // Fog covers the shadows of things further away.
         params.look.y = Float(160 - 110 * environment.sky.fog)
         picture.params = params
@@ -1791,6 +1802,18 @@ final class PlaygroundScene {
     }
 
     /// (All materials that show the shadows have the same two names for them.)
+    /// The sun, wetness and snow for the finish of the ground and the road (`SurfaceFinish`).
+    private func setFinish(on material: inout ShaderGraphMaterial, kind: Float) throws {
+        guard !finish.isEmpty, let environment else { return }
+        let light = SunLight.color(elevation: environment.sunElevation) * (SunLight.strength(elevation: environment.sunElevation) * environment.sky.sunVisibility)
+        func set(_ input: SurfaceFinish.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        try set(.finishSun, .simd3Float(environment.sunDirection))
+        try set(.finishLight, .color(CGColor(srgbRed: CGFloat(light.x), green: CGFloat(light.y), blue: CGFloat(light.z), alpha: 1)))
+        try set(.finishWet, .float(model.settings.weather.precipitation == .rain ? 1 : 0))
+        try set(.finishSnow, .float(environment.season == .winter ? 1 : 0))
+        try set(.finishKind, .float(kind))
+    }
+
     private func setCloudShade(on material: inout ShaderGraphMaterial) throws {
         guard let cloudShadows else { return }
         try material.setParameter(name: FarGroundGraph.Input.clouds.rawValue, value: .textureResource(cloudShadows))
@@ -5276,12 +5299,16 @@ final class PlaygroundScene {
     private func loadRoadMaterials() {
         guard roadGraphs == nil, roadLoadingSince == nil, roadProblem == nil else { return }
         roadLoadingSince = Date()
+        let finish = finish
         Task {
             do {
                 let pixels = await Task.detached { RoadDetail.pattern() }.value
-                let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda().utf8))
-                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true).utf8))
-                raggedRoad = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(ragged: true).utf8))
+                let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(finish: finish).utf8))
+                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true, finish: finish).utf8))
+                let ragged = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(ragged: true, finish: finish).utf8))
+                // (Another finish was chosen meanwhile.)
+                guard finish == self.finish else { roadLoadingSince = nil; return loadRoadMaterials() }
+                raggedRoad = ragged
                 roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
                 roadGraphs = (unlit, lit)
                 roadMaterials = [:]
@@ -5308,6 +5335,7 @@ final class PlaygroundScene {
             try set(.stones, shares.z)
             try set(.rain, model.settings.weather.precipitation == .rain ? 1 : 0)
             if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
+            try setFinish(on: &material, kind: surface.finishCode)
             try setCloudShade(on: &material)
             return material
         } catch {
@@ -5321,11 +5349,13 @@ final class PlaygroundScene {
     private func loadGroundMaterials() {
         guard groundMaterials == nil, !groundLoading, groundProblem == nil else { return }
         groundLoading = true
+        let finish = finish
         Task {
             do {
                 let pixels = await Task.detached { GroundDetail.pattern() }.value
-                let unlit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda().utf8))
-                let lit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(lit: true).utf8))
+                let unlit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(finish: finish).utf8))
+                let lit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(lit: true, finish: finish).utf8))
+                guard finish == self.finish else { groundLoading = false; return loadGroundMaterials() }
                 groundPattern = try makeTexture(rgba: pixels, width: GroundDetail.size, height: GroundDetail.size, mipmaps: true, isData: true)
                 groundMaterials = (unlit, lit)
                 for (id, entity) in terrainEntities { if let material = detailedGround(id) { entity.model?.materials = [material] } }
@@ -5349,6 +5379,7 @@ final class PlaygroundScene {
             try set(.faceRepeats, .float(repeats.face))
             try set(.strength, .float(1))
             if shadowShare > 0 { try set(.glow, .float(1 - shadowShare)) }
+            try setFinish(on: &material, kind: 0)
             if let sky = environment?.sky, let ring = Self.rings[id.zoom] {
                 try set(.fog, .float(sky.hasObjectHaze ? Float(sky.fog) : 0))
                 try set(.fogLength, .float(Float(sky.hazeLength)))

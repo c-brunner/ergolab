@@ -20,6 +20,12 @@ public enum PictureShader {
         public var sunColour = SIMD4<Float>(1, 0.9, 0.7, 0)
         /// Strength of the contact shadows, the distance (m) where they have faded out, contrast, saturation.
         public var look = SIMD4<Float>(1, 160, 0.06, 1.06)
+        /// From the space of the camera now to the picture (clip space) a shutter time ago, for the blur.
+        public var before = matrix_identity_float4x4
+        /// The middle of the rider in the space of the camera, and the radius (m) around it that is not blurred.
+        public var rider = SIMD4<Float>(0, 0, -3, 0)
+        /// Free values of each pass; `x` of `contact` and `rays`: how strong (0 = off).
+        public var contact = SIMD4<Float>(1, 0, 0, 0), rays = SIMD4<Float>(1, 0, 0, 0), blur = SIMD4<Float>.zero, grade = SIMD4<Float>.zero, shade = SIMD4<Float>.zero
         public init() {}
 
         public mutating func setProjection(_ m: simd_float4x4) {
@@ -35,11 +41,30 @@ public enum PictureShader {
         }
     }
 
-    public static let source = """
+    /// The passes in the order in which they run: the shadows and rays on small pictures, `finish` puts them on the picture and smooths the edges, then
+    /// the blur, last the colours. Each is compiled by itself (`source(of:)`), so that a mistake in one does not stop the others.
+    public enum Pass: String, CaseIterable, Sendable { case contact = "pictureContact", rays = "pictureRays", finish = "pictureFinish", blur = "pictureBlur", grade = "pictureGrade" }
+
+    public static func source(of pass: Pass) -> String {
+        switch pass {
+        case .contact: common + ContactShadows.source
+        case .rays: common + SunRays.source
+        case .finish: common + finish
+        case .blur: common + MotionBlur.source
+        case .grade: common + ColourGrading.source
+        }
+    }
+
+    /// What every pass can use.
+    static let common = """
     #include <metal_stdlib>
     using namespace metal;
 
-    struct Params { float4 projection; float4 sun; float4 sunColour; float4 look; };
+    struct Params {
+        float4 projection, sun, sunColour, look;
+        float4x4 before;
+        float4 rider, contact, rays, blur, grade, shade;
+    };
     struct Corner { float4 position [[position]]; float2 uv; };
 
     vertex Corner pictureCorner(uint i [[vertex_id]]) {
@@ -72,64 +97,9 @@ public enum PictureShader {
         return order[q.y * 4 + q.x] / 16;
     }
 
-    // Half size: how open (1) or enclosed (0) a place is.
-    fragment float4 pictureContact(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]]) {
-        float2 whole = float2(depth.get_width(), depth.get_height());
-        // (Not on the rim: a neighbour is needed on every side.)
-        int2 pixel = clamp(int2(in.position.xy) * 2, int2(1), int2(whole) - 2);
-        float2 middle = (float2(pixel) + 0.5) / whole;
-        float3 here = place(depth, pixel, p);
-        float far = -here.z;
-        if (far > p.look.y) return 1;
-        // The direction of the surface, from the nearer neighbour on each axis (so that edges do not bend it).
-        float3 l = here - place(depth, pixel - int2(1, 0), p), r = place(depth, pixel + int2(1, 0), p) - here;
-        float3 t = here - place(depth, pixel - int2(0, 1), p), b = place(depth, pixel + int2(0, 1), p) - here;
-        float3 n = normalize(cross(abs(b.z) < abs(t.z) ? b : t, abs(r.z) < abs(l.z) ? r : l));
-        // Close by the reach is that of a foot on the road; further away larger, or nothing would be seen of it.
-        float reach = clamp(far * 0.22, 0.7, 8.0);
-        float size = clamp(reach * p.projection.y * 0.5 / far, 0.004, 0.12);
-        float aspect = whole.y / whole.x;
-        float turn = pattern(in.position.xy) * 6.2832, shade = 0;
-        const int count = 12;
-        for (int i = 0; i < count; i++) {
-            float s = (i + 0.5) / count, a = turn + i * 2.39996;
-            float2 uv = middle + float2(cos(a) * aspect, sin(a)) * size * sqrt(s);
-            if (any(uv < 0) || any(uv > 1)) continue;
-            float3 v = place(depth, int2(uv * whole), p) - here;
-            float d = length(v);
-            // Far slopes are made of flat triangles: small bends between them are no corners.
-            float close = d / (reach * 1.6);
-            shade += max(dot(v, n) / max(d, 1e-4) - 0.1, 0.0) * saturate(1 - close * close);
-        }
-        float fade = 1 - smoothstep(p.look.y * 0.45, p.look.y, far);
-        return 1 - min(shade / count * 5.0, 0.6) * fade;          // (never black: some light gets everywhere)
-    }
+    """
 
-    // Quarter size: the bright sky between a pixel and the sun.
-    fragment float4 pictureRays(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]],
-                                texture2d<float> picture [[texture(1)]]) {
-        constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-        if (p.sun.w <= 0 || p.sun.z >= -0.05) return 0;
-        float2 ndc = p.sun.xy / -p.sun.z * p.projection.xy;
-        float2 sun = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        float aspect = float(depth.get_width()) / depth.get_height();
-        float light = 0, total = 0;
-        const int count = 24;
-        for (int i = 0; i < count; i++) {
-            float s = (i + pattern(in.position.xy)) / count;
-            float2 uv = mix(in.uv, sun, s * 0.92);
-            float weight = 1 - 0.6 * s;
-            total += weight;
-            // Outside of the picture the edge stands for what is there: else a sun just past the edge would leave a dark rim.
-            uv = clamp(uv, 0.002, 0.998);
-            if (metres(depth, uv, p) < 90000) continue;
-            float3 c = picture.sample(smooth, uv).rgb;
-            float near = exp(-length((uv - sun) * float2(aspect, 1)) * 5.5);
-            light += weight * near * smoothstep(0.15, 0.9, dot(c, float3(0.3, 0.6, 0.1)));
-        }
-        return light / total * p.sun.w;
-    }
-
+    static let finish = """
     static float light(float3 c) { return sqrt(dot(c, float3(0.299, 0.587, 0.114))); }
 
     // The picture with softened stairs along its edges.
@@ -175,13 +145,9 @@ public enum PictureShader {
                 sum += contact.sample(near, uv).r * weight;
                 total += weight;
             }
-            c *= mix(1.0, sum / total, p.look.x);
+            c *= mix(1.0, sum / total, p.look.x * p.contact.x);
         }
-        c += rays.sample(smooth, in.uv).r * p.sunColour.rgb;
-        // A little contrast around a middle grey, a little more colour.
-        float3 bent = c * c * (3 - 2 * c);
-        c = mix(c, bent, float3(p.look.z));
-        c = mix(float3(dot(c, float3(0.2126, 0.7152, 0.0722))), c, p.look.w);
+        c += rays.sample(smooth, in.uv).r * p.sunColour.rgb * p.rays.x;
         return float4(saturate(c), 1);
     }
     """

@@ -13,13 +13,14 @@ import simd
     private static let size = 128
 
     private struct Bench {
-        let device: any MTLDevice, queue: any MTLCommandQueue, library: any MTLLibrary
+        let device: any MTLDevice, queue: any MTLCommandQueue, libraries: [String: any MTLLibrary]
 
         init?() throws {
             guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory, let queue = device.makeCommandQueue() else { return nil }
             self.device = device
             self.queue = queue
-            library = try device.makeLibrary(source: PictureShader.source, options: nil)
+            // (Each pass by itself, as the app does it.)
+            libraries = try Dictionary(uniqueKeysWithValues: PictureShader.Pass.allCases.map { ($0.rawValue, try device.makeLibrary(source: PictureShader.source(of: $0), options: nil)) })
         }
 
         func texture(_ format: MTLPixelFormat, size: Int, height: Int? = nil, usage: MTLTextureUsage = .shaderRead) throws -> any MTLTexture {
@@ -46,8 +47,8 @@ import simd
         func run(_ name: String, _ params: PictureShader.Params, size: Int, height: Int? = nil, _ textures: [any MTLTexture]) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
             let height = height ?? size, target = try texture(.rgba8Unorm, size: size, height: height, usage: [.renderTarget, .shaderRead])
             let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
-            descriptor.fragmentFunction = library.makeFunction(name: name)
+            descriptor.vertexFunction = libraries[name]?.makeFunction(name: "pictureCorner")
+            descriptor.fragmentFunction = libraries[name]?.makeFunction(name: name)
             descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
             let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
             let pass = MTLRenderPassDescriptor()
@@ -77,7 +78,7 @@ import simd
     }
 
     @Test func layoutIsThatOfTheShader() {
-        #expect(MemoryLayout<PictureShader.Params>.stride == 64)
+        #expect(MemoryLayout<PictureShader.Params>.stride == 224)
         var p = PictureShader.Params()
         p.setProjection(simd_float4x4(columns: (SIMD4(1.5, 0, 0, 0), SIMD4(0, 2, 0, 0), SIMD4(0, 0, 0.001, -1), SIMD4(0, 0, 0.3, 0))))
         #expect(p.projection == SIMD4(1.5, 2, 0.001, 0.3))

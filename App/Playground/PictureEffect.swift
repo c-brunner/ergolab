@@ -16,6 +16,13 @@ final class PictureState: Sendable {
         set { values.withLock { $0 = newValue } }
     }
 
+    private let running = Mutex<Set<RenderFeature>>([])
+    /// Which of the passes run.
+    var features: Set<RenderFeature> {
+        get { running.withLock { $0 } }
+        set { running.withLock { $0 = newValue } }
+    }
+
     private let graphics = Mutex<(sum: Double, frames: Int, average: Double)>((0, 0, 0))
 
     /// Milliseconds the graphics chip works on a frame (mean of the last 120), for the report; 0 = not known yet. Only the effects can measure it.
@@ -36,40 +43,26 @@ final class PictureState: Sendable {
     }
 }
 
-/// Runs the passes of `PictureShader` on the finished picture: contact shadows (half size), sun rays (quarter size), and both put together with the
-/// picture. If anything of it cannot be made, the picture is passed on as it is.
+/// Runs the passes of `PictureShader` on the finished picture: contact shadows (half size), sun rays (quarter size), both put on the picture, then the blur and the
+/// colours. The passes are compiled on another thread, each by itself: until they are there, and where one cannot be made, the picture goes on without them.
 struct PictureEffect: PostProcessEffect {
-    private struct Pipelines: @unchecked Sendable {          // (made once, not changed afterwards)
-        let contact, rays, finish: any MTLRenderPipelineState
-    }
-
-    private struct Targets: @unchecked Sendable { let contact, rays: any MTLTexture }
+    private struct Targets: @unchecked Sendable { let contact, rays: any MTLTexture, whole: [any MTLTexture] }
 
     let state: PictureState
-    private var pipelines: Pipelines?
+    private let kitchen = Kitchen()
     private var targets: Targets?
-    private var gaveUp = false
 
     init(state: PictureState) { self.state = state }
 
     nonisolated mutating func postProcess(context: borrowing PostProcessEffectContext<any MTLCommandBuffer>) {
         let source = context.sourceColorTexture, target = context.targetColorTexture, depth = context.sourceDepthTexture
-        if pipelines == nil, !gaveUp {
-            do { pipelines = try Self.make(device: context.device, format: target.pixelFormat) } catch {
-                gaveUp = true
-                state.problem = error.localizedDescription
-            }
+        kitchen.start(device: context.device, format: target.pixelFormat, state: state)
+        let pipelines = kitchen.pipelines, features = state.features
+        guard let finish = pipelines[.finish] else { return Self.copy(source, to: target, context.commandBuffer) }
+        if targets?.whole.first?.width != target.width || targets?.whole.first?.height != target.height {
+            targets = Self.targets(device: context.device, width: target.width, height: target.height, format: target.pixelFormat)
         }
-        if targets?.contact.width != max(source.width / 2, 1) || targets?.contact.height != max(source.height / 2, 1) {
-            targets = Self.targets(device: context.device, width: source.width, height: source.height)
-        }
-        guard let pipelines, let targets else {
-            if let blit = context.commandBuffer.makeBlitCommandEncoder() {
-                blit.copy(from: source, to: target)
-                blit.endEncoding()
-            }
-            return
-        }
+        guard let targets else { return Self.copy(source, to: target, context.commandBuffer) }
         var params = state.params
         params.setProjection(context.projection)
         let buffer = context.commandBuffer
@@ -86,31 +79,60 @@ struct PictureEffect: PostProcessEffect {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
         }
-        pass(pipelines.contact, into: targets.contact, [depth])
-        pass(pipelines.rays, into: targets.rays, [depth, source])
-        pass(pipelines.finish, into: target, [depth, source, targets.contact, targets.rays])
-    }
-
-    private static func make(device: any MTLDevice, format: MTLPixelFormat) throws -> Pipelines {
-        let library = try device.makeLibrary(source: PictureShader.source, options: nil)
-        func pipeline(_ name: String, _ format: MTLPixelFormat) throws -> any MTLRenderPipelineState {
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
-            descriptor.fragmentFunction = library.makeFunction(name: name)
-            descriptor.colorAttachments[0].pixelFormat = format
-            return try device.makeRenderPipelineState(descriptor: descriptor)
+        if features.contains(.contact), let contact = pipelines[.contact] { pass(contact, into: targets.contact, [depth]) } else { params.contact.x = 0 }
+        if features.contains(.rays), params.sun.w > 0, let rays = pipelines[.rays] { pass(rays, into: targets.rays, [depth, source]) } else { params.rays.x = 0 }
+        // The last pass of all draws into the picture itself.
+        var after: [(any MTLRenderPipelineState, needsDepth: Bool)] = []
+        if features.contains(.blur), MotionBlur.isBuilt, let blur = pipelines[.blur] { after.append((blur, true)) }
+        if features.contains(.grading), let grade = pipelines[.grade] { after.append((grade, false)) }
+        var picture = after.isEmpty ? target : targets.whole[0]
+        pass(finish, into: picture, [depth, source, targets.contact, targets.rays])
+        for (n, one) in after.enumerated() {
+            let next = n == after.count - 1 ? target : targets.whole[(n + 1) % 2]
+            pass(one.0, into: next, one.needsDepth ? [depth, picture] : [picture])
+            picture = next
         }
-        return Pipelines(contact: try pipeline("pictureContact", .r8Unorm), rays: try pipeline("pictureRays", .r8Unorm), finish: try pipeline("pictureFinish", format))
     }
 
-    private static func targets(device: any MTLDevice, width: Int, height: Int) -> Targets? {
-        func texture(_ share: Int) -> (any MTLTexture)? {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: max(width / share, 1), height: max(height / share, 1), mipmapped: false)
+    private static func copy(_ source: any MTLTexture, to target: any MTLTexture, _ buffer: any MTLCommandBuffer) {
+        guard let blit = buffer.makeBlitCommandEncoder() else { return }
+        blit.copy(from: source, to: target)
+        blit.endEncoding()
+    }
+
+    /// Makes the pipelines once, on another thread.
+    private final class Kitchen: Sendable {
+        private struct Made: @unchecked Sendable { var isStarted = false, pipelines: [PictureShader.Pass: any MTLRenderPipelineState] = [:] }
+        private let made = Mutex(Made())
+
+        var pipelines: [PictureShader.Pass: any MTLRenderPipelineState] { made.withLock { Made(pipelines: $0.pipelines) }.pipelines }
+
+        func start(device: any MTLDevice, format: MTLPixelFormat, state: PictureState) {
+            guard made.withLock({ let isNew = !$0.isStarted; $0.isStarted = true; return isNew }) else { return }
+            Task.detached(priority: .userInitiated) { [self] in
+                for pass in PictureShader.Pass.allCases {
+                    do {
+                        let library = try await device.makeLibrary(source: PictureShader.source(of: pass), options: nil)
+                        let descriptor = MTLRenderPipelineDescriptor()
+                        descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
+                        descriptor.fragmentFunction = library.makeFunction(name: pass.rawValue)
+                        descriptor.colorAttachments[0].pixelFormat = pass == .contact || pass == .rays ? .r8Unorm : format
+                        let one = Made(pipelines: [pass: try await device.makeRenderPipelineState(descriptor: descriptor)])
+                        made.withLock { $0.pipelines.merge(one.pipelines) { $1 } }
+                    } catch { state.problem = "\(pass.rawValue): \(error.localizedDescription)" }
+                }
+            }
+        }
+    }
+
+    private static func targets(device: any MTLDevice, width: Int, height: Int, format: MTLPixelFormat) -> Targets? {
+        func texture(_ share: Int, _ format: MTLPixelFormat) -> (any MTLTexture)? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(width / share, 1), height: max(height / share, 1), mipmapped: false)
             descriptor.usage = [.renderTarget, .shaderRead]
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let contact = texture(2), let rays = texture(4) else { return nil }
-        return Targets(contact: contact, rays: rays)
+        guard let contact = texture(2, .r8Unorm), let rays = texture(4, .r8Unorm), let first = texture(1, format), let second = texture(1, format) else { return nil }
+        return Targets(contact: contact, rays: rays, whole: [first, second])
     }
 }

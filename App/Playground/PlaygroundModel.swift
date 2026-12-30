@@ -95,6 +95,10 @@ final class PlaygroundModel {
         var reflections = false
         /// Test, only together with `sunShadows`: houses, plants and map objects take their light from the sun and the sky (PBR).
         var litSurfaces = false
+        /// Those of the twelve render features that belong to the scene (the ones of the picture: `PlaygroundModel.picture`).
+        var render = RenderFeature.standard.filter { !$0.isPicture }
+        /// Soft shadows and the light of the sky need the sun with shadows.
+        var hasShadows: Bool { sunShadows || render.contains(.softshadows) || render.contains(.skylight) }
         /// Test: RealityKit leaves out what is hidden behind other things.
         var occlusionCulling = false
         /// Texture orientation switch for testing (RealityKit's texture origin is to be confirmed on the device).
@@ -113,6 +117,17 @@ final class PlaygroundModel {
     var rideSounds = true
     /// Test: contact shadows, sun rays and own edge smoothing on the finished picture (`PictureEffect`).
     var pictureEffects = false
+    /// Which of the render features on the finished picture run (only with `pictureEffects`; nothing is built again when they change).
+    var picture = RenderFeature.standard.filter(\.isPicture)
+
+    func has(_ feature: RenderFeature) -> Bool { feature.isPicture ? pictureEffects && picture.contains(feature) : settings.render.contains(feature) }
+    func set(_ feature: RenderFeature, _ isOn: Bool) {
+        if feature.isPicture {
+            // (The first one starts the effects with it alone, not with all that were on before.)
+            if isOn, !pictureEffects { (picture, pictureEffects) = ([], true) }
+            if isOn { picture.insert(feature) } else { picture.remove(feature) }
+        } else if isOn { settings.render.insert(feature) } else { settings.render.remove(feature) }
+    }
     /// Brightness of the lightning flash right now (0 ... 1); the screen draws a white veil with it.
     var flash = 0.0
     var courseTitle = "No course"

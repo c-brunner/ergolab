@@ -243,6 +243,11 @@ struct PlaygroundView: View {
                 Toggle("Skip hidden things (test)", isOn: $model.settings.occlusionCulling)
                 Toggle("Sky in water and wet roads (test)", isOn: $model.settings.reflections)
                 Toggle("Picture effects (test)", isOn: $model.pictureEffects)
+                DisclosureGroup("Render features (test)") {
+                    ForEach(RenderFeature.allCases) { feature in
+                        Toggle(feature.title, isOn: Binding(get: { model.has(feature) }, set: { model.set(feature, $0) }))
+                    }
+                }
                 Toggle("Map beside the view", isOn: $showsMap)
                 HStack {
                     Text("Plants").font(.caption)

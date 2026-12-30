@@ -142,7 +142,7 @@ public enum GroundGraph {
     /// Metres from the eye at which the detail begins to fade, and where it is gone.
     static let fadeStart: Float = 60, fadeEnd: Float = 650
 
-    public static func usda(lit: Bool = false) -> String {
+    public static func usda(lit: Bool = false, finish: SurfaceFinish = []) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         func path(_ i: Input) -> String { "\(materialPath).inputs:\(i.rawValue)" }
         func texture(_ i: Input, at coordinate: String?, wraps: Bool, anisotropy: Int) -> String {
@@ -184,8 +184,12 @@ public enum GroundGraph {
         sum = b.plus(sum, b.times(mask.b, change(north, rock)))
         let light = b.cloudShade(x: position.x, z: position.z, clouds: path(.clouds), shade: path(.shade))
         let factor = b.times(b.clamp(b.plus(b.times(sum, strength), 1), 0.15, 2), light)
-        let clear = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> " + texture(.base, at: place, wraps: false, anisotropy: 8)]),
+        var clear = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> " + texture(.base, at: place, wraps: false, anisotropy: 8)]),
                                                        "float in2 -> \(factor)"])
+        if !finish.isEmpty {
+            let grass = b.clamp(kind, 0, 1), loose = b.clamp(b.times(kind, -1), 0, 1)
+            clear = finish.apply(&b, colour: clear, at: .init(kind: .ground, world: position, eye: eye, away: away, grass: grass, loose: loose, rockEast: mask.g, rockNorth: mask.b, root: materialPath))
+        }
         // Fog like on the things that stand on the ground (`SkyConditions.objectHaze`), mixed as sRGB numbers like there. A part of it is in the picture.
         let closed = b.number("ND_exp_float", ["float in -> " + b.times(b.number("ND_divide_float", ["float in1 -> \(away)", "float in2 -> \(path(.fogLength))"]), -1)])
         let wanted = b.clamp(b.times(b.plus(b.times(closed, -1), 1), path(.fog)), 0, 0.95)
@@ -240,7 +244,7 @@ public enum GroundGraph {
                 float3 inputs:snowColour = (1, 1, 1)
                 asset inputs:clouds
                 float inputs:shade = 0
-                token outputs:mtlx:surface.connect = <\(surface)>
+        \(SurfaceFinish.declarations(finish))        token outputs:mtlx:surface.connect = <\(surface)>
 
         \(b.nodes.joined(separator: "\n\n"))
             }
