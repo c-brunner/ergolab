@@ -435,6 +435,7 @@ public enum SkyBaker {
         let clouds = sky.cloudCover > 0.001 ? CloudLook(environment: env) : nil
         let high = layer == .clouds ? 0 : HighClouds.share(sky), highColour = clouds.map { mix($0.lit, zenith, 0.12) } ?? .zero
         let moonShare = layer == .clouds ? 0 : NightSky.moon(sunElevation: env.sunElevation) * (1 - sky.greyness), moon = NightSky.moonDirection(sunAzimuth: env.sunAzimuth)
+        let starShare = layer == .clouds ? 0 : NightSky.stars(sunElevation: env.sunElevation) * (1 - sky.greyness)
         for row in 0..<height {
             let elevation = 90 - 100 * Double(row) / Double(max(height - 1, 1))
             let e = Float(elevation * .pi / 180)
@@ -448,6 +449,7 @@ public enum SkyBaker {
                 var colour = base
                 if high > 0 { colour = mix(colour, highColour, HighClouds.alpha(direction) * high) }
                 if moonShare > 0 { colour += NightSky.moonShine(angle: acos(min(max(simd_dot(direction, moon), -1), 1))) * moonShare }
+                if starShare > 0, direction.y > 0 { colour += MilkyWay.glow(direction, share: starShare) }
                 if env.sunElevation > -6 {
                     let glow = (0.55 * exp(-pow(angle / 0.45, 2)) + 0.25 * exp(-pow(angle / 1.1, 2))) * wide * fogDimming
                     colour += glowColour * glow * SunLight.strength(elevation: env.sunElevation + 6)

@@ -24,7 +24,7 @@ import simd
 
     @Test func theStarsLieBetweenTheDomesAndAboveTheHorizon() {
         let mesh = NightSky.starMesh(radius: 1000)
-        #expect(mesh.triangleCount == NightSky.count * 6 && mesh.uvs.count == mesh.positions.count)
+        #expect(mesh.triangleCount == NightSky.count * 6 + MilkyWay.stars * 4 && mesh.uvs.count == mesh.positions.count)
         #expect(mesh.positions.allSatisfy { abs(simd_length($0) - 1000) < 1 && $0.y > 20 })
         #expect(mesh.uvs.allSatisfy { $0.x > 0 && $0.x < 1 && $0.y > 0 && $0.y < 1 })
         let moon = NightSky.moonDirection(sunAzimuth: 330)

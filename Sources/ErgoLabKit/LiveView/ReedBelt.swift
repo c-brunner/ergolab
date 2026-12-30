@@ -30,10 +30,16 @@ public enum ReedBelt {
     /// The reeds around the rider. `keepOut`: places that must stay free (buildings).
     public static func mesh(_ banks: [Bank], around rider: SIMD2<Double>, season: LiveSeason, heightAt: (_ east: Double, _ north: Double) -> Double?, wayDistance: (_ east: Double, _ north: Double) -> Double,
                             keepOut: (SIMD2<Double>) -> Bool = { _ in false }) -> MeshData {
+        belt(banks, around: rider, season: season, heightAt: heightAt, wayDistance: wayDistance, keepOut: keepOut).mesh
+    }
+
+    /// The reeds with the vertices and the foot of every blade (`swaying`).
+    public static func belt(_ banks: [Bank], around rider: SIMD2<Double>, season: LiveSeason, heightAt: (_ east: Double, _ north: Double) -> Double?, wayDistance: (_ east: Double, _ north: Double) -> Double,
+                            keepOut: (SIMD2<Double>) -> Bool = { _ in false }) -> (mesh: MeshData, blades: [PlantDetail.Tree]) {
         typealias I = ObjectPalette.Index
-        var mesh = MeshData()
+        var mesh = MeshData(), stalks: [PlantDetail.Tree] = []
         let isGreen = season == .summer || season == .spring
-        let colours = (isGreen ? [I.tuft, I.tuftLight, I.leafLight] : [I.curtain, I.wallYellow, I.balconyWood]).map(ObjectPalette.uv), head = ObjectPalette.uv(I.shutterBrown)
+        let colours = (isGreen ? [I.tuft, I.tuftLight, I.tuftLight] : [I.curtain, I.wallYellow, I.balconyWood]).map(ObjectPalette.uv), head = ObjectPalette.uv(I.shutterBrown)
         for bank in banks where bank.level < highest {
             let thick = thickness(at: bank.place)
             guard thick > 0.05 else { continue }
@@ -48,7 +54,9 @@ public enum ReedBelt {
                 let p = bank.place + along * random.range(-2.2, 2.2) + bank.inward * random.range(-dry, deep)
                 guard let ground = heightAt(p.x, p.y), ground < bank.level + 0.9, !keepOut(p) else { continue }
                 guard !far || n % 3 == 0 else { continue }
+                let first = mesh.positions.count
                 let foot = SIMD3(Float(p.x), Float(max(ground, bank.level - 0.1)) - 0.05, Float(-p.y)), height = Float(random.range(1.3, 2.4)), turn = Float(random.unit()) * 2 * .pi
+                defer { stalks.append(PlantDetail.Tree(vertices: first..<mesh.positions.count, foot: foot.y)) }
                 let across = SIMD3(cos(turn), 0, sin(turn)) * (far ? 0.09 : 0.035), lean = SIMD3(-sin(turn), 0, cos(turn)) * height * Float(random.range(0.02, 0.22))
                 let middle = foot + SIMD3(0, height * 0.6, 0) + lean * 0.4, tip = foot + SIMD3(0, height, 0) + lean, uv = colours[Int(random.unit() * 3)]
                 if far {
@@ -58,12 +66,21 @@ public enum ReedBelt {
                 add([foot - across, foot + across, middle + across * 0.8, middle - across * 0.8], uv, to: &mesh)
                 add([middle - across * 0.8, middle + across * 0.8, tip], uv, to: &mesh)
                 if random.unit() < 0.16 {
-                    let low = tip + SIMD3(0, -0.05, 0), high = low + SIMD3(0, 0.26, 0)
+                    let low = middle + (tip - middle) * 0.68, high = low + SIMD3(0, 0.26, 0)
                     for side in [SIMD3<Float>(0.028, 0, 0), SIMD3<Float>(0, 0, 0.028)] { add([low - side, low + side, high + side, high - side], head, to: &mesh) }
                 }
             }
         }
-        return mesh
+        return (mesh, stalks)
+    }
+
+    /// How strongly they sway compared with a tree of the same height.
+    static let limber: Float = 3.4
+    /// The texture coordinates for `PlantGraph`: the axis that a face looks along plus the height above the water, which the wind moves.
+    public static func swaying(_ mesh: MeshData, blades: [PlantDetail.Tree]) -> [SIMD2<Float>] {
+        var result = PlantDetail.coordinates(mesh, trees: [])
+        for blade in blades { for index in blade.vertices { result[index].y += min(max((mesh.positions[index].y - blade.foot) * limber / PlantDetail.tallest, 0), 1) * 0.9 } }
+        return result
     }
 
     /// A flat piece seen from both sides.

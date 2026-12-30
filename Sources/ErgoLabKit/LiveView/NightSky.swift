@@ -41,6 +41,10 @@ public enum NightSky {
             }
             for k in mesh.uvs.count - 7..<mesh.uvs.count { mesh.uvs[k].y = 1 - (0.5 + (1 - y) * Float(heights - 1)) / Float(heights) }
         }
+        for (n, direction) in MilkyWay.places().enumerated() {
+            let light = 0.3 + 0.3 * Float(n % 17) / 16, v = 1 - (0.5 + (1 - direction.y) * Float(heights - 1)) / Float(heights)
+            addDisc(direction, radius: radius, size: 0.0005 + 0.0004 * light, corners: 4, into: &mesh) { _ in SIMD2((0.5 + light * Float(brightnesses - 1)) / Float(brightnesses), v) }
+        }
         return mesh
     }
 

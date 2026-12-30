@@ -80,6 +80,10 @@ final class PlaygroundScene {
     private var balloons: [Int: (since: Double, list: [(entity: ModelEntity, balloon: HotAirBalloons.Balloon)])] = [:]
     private var balloonMeshes: [MeshResource] = [], balloonClock = 0.0, balloonCheck = 0.0
     /// Boats by window of the map, and the animals of the chunks near the rider (`HerdLife`) with the parts that move.
+    /// Paragliders by piece of the way, and the shine of the sun in front of the eye.
+    private var gliders: [Int: [(entity: ModelEntity, glider: Paragliders.Glider)]] = [:], gliderMeshes: [MeshResource] = [], gliderCheck = 0.0
+    private let glare = ModelEntity()
+    private var glareProgram: UnlitMaterial.Program?, glareTexture: TextureResource?, glareCheck = 0.0, glareWanted: Float = 0, glareOpen: Float = 0, glareStep = -1
     private var boats: [Int: [(entity: ModelEntity, oars: [ModelEntity], wake: ModelEntity?, boat: LakeBoats.Boat)]] = [:], wakeMaterial: UnlitMaterial?
     /// Places for reeds by window, the reeds around the rider and where they were made.
     private var reedBanks: [Int: [ReedBelt.Bank]] = [:], reeds: ModelEntity?, reedPlace: SIMD2<Double>?, reedsBuilding = false, reedTriangles = 0
@@ -449,6 +453,9 @@ final class PlaygroundScene {
         camera.camera.fieldOfViewInDegrees = 60
         root.addChild(camera)
         camera.addChild(cockpit)
+        camera.addChild(glare)
+        glare.isEnabled = false
+        glare.components.set(DynamicLightShadowComponent(castsShadow: false))
         cockpit.isEnabled = false
         root.addChild(precipitationRoot)
         root.addChild(bolt)
@@ -825,6 +832,8 @@ final class PlaygroundScene {
         configureAircraft(environment)
         configureMeteors(environment)
         clearBalloons()
+        clearGliders()
+        configureGlare(environment)
         clearBoats()
         clearHerds()
         clearTraffic()
@@ -1765,6 +1774,98 @@ final class PlaygroundScene {
         for piece in balloons.values { for one in piece.list { one.entity.position = HotAirBalloons.position(one.balloon, time: balloonClock - piece.since) } }
     }
 
+    // MARK: Paragliders and the glare of the sun
+
+    private func clearGliders() {
+        for one in gliders.values.joined() { one.entity.removeFromParent() }
+        gliders = [:]
+        gliderMeshes = []
+        gliderCheck = 0
+    }
+
+    private func updateGliders(dt: Double) {
+        gliderCheck -= dt
+        if gliderCheck <= 0, let route, let sampler, let environment, let material = figureMaterial {
+            gliderCheck = 2
+            let fly = model.settings.paragliders && Paragliders.fly(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation, season: environment.season)
+            let wanted = fly ? Paragliders.pieces(at: distance, total: route.totalMeters) : []
+            for k in Array(gliders.keys) where !wanted.contains(k) { for one in gliders.removeValue(forKey: k) ?? [] { one.entity.removeFromParent() } }
+            if !wanted.isEmpty, gliderMeshes.isEmpty { gliderMeshes = (0..<Paragliders.looks).compactMap { try? MeshResource.generate(from: [figureDescriptor(Paragliders.mesh(look: $0), name: "paraglider")]) } }
+            for k in wanted where gliders[k] == nil && gliderMeshes.count == Paragliders.looks {
+                guard let list = Paragliders.gliders(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1, zoom: 12) }) else { continue }
+                gliders[k] = list.map { glider in
+                    let entity = ModelEntity(mesh: gliderMeshes[glider.look], materials: [material])
+                    entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    entity.isEnabled = false
+                    sceneryRoot.addChild(entity)
+                    return (entity, glider)
+                }
+            }
+        }
+        for one in gliders.values.joined() {
+            let pose = Paragliders.pose(one.glider, time: balloonClock), clear = Paragliders.clear(away: simd_distance(pose.position, rider.position))
+            if one.entity.isEnabled != (clear > 0.005) { one.entity.isEnabled = clear > 0.005 }
+            guard clear > 0.005 else { continue }
+            one.entity.position = pose.position
+            one.entity.orientation = pose.orientation
+            setClear(one.entity, clear)
+        }
+    }
+
+    private func configureGlare(_ environment: LiveEnvironment) {
+        glare.model = nil
+        glare.isEnabled = false
+        glareTexture = nil
+        glareStep = -1
+        glareWanted = 0
+        glareOpen = 0
+        let share = SunGlare.share(sunElevation: environment.sunElevation, sky: environment.sky)
+        guard model.settings.sunGlare, share > 0.01 else { return }
+        let colour = simd_mix(SunLight.color(elevation: environment.sunElevation), SIMD3(repeating: 1), SIMD3(repeating: 0.25)) * share
+        glareTexture = try? makeTexture(rgba: SunGlare.pixels(colour: colour), width: SunGlare.size, height: SunGlare.size, mipmaps: true)
+        guard glareProgram == nil else { return }
+        Task {
+            // (Light that is added to the picture, not painted over it.)
+            var description = UnlitMaterial.Program.Descriptor()
+            description.blendMode = .add
+            glareProgram = await UnlitMaterial.Program(descriptor: description)
+        }
+    }
+
+    /// The shine stands in front of the eye in the direction of the sun, as strong as the way to the sun is free.
+    private func updateGlare(dt: Double) {
+        guard let glareTexture, let glareProgram, let sampler, let environment else { return }
+        let sun = environment.sunDirection, eye = camera.position(relativeTo: root), view = camera.orientation(relativeTo: root)
+        let facing = SunGlare.facing(angle: acos(min(max(simd_dot(view.act(SIMD3(0, 0, -1)), sun), -1), 1))) * (tunnelDark < 0.5 ? 1 : 0)
+        glareCheck -= dt
+        if glareCheck <= 0, facing > 0 {
+            glareCheck = 0.2
+            glareWanted = SunGlare.open(eye: SIMD3<Double>(eye), direction: SIMD3<Double>(sun), heightAt: { sampler.height(east: $0, north: $1) }, isWood: { [landCover] in landCover?.landClass(east: $0, north: $1) == .forest })
+            if cloudSky.isEnabled {
+                let direction = simd_quatf(angle: Float(-cloudAngle), axis: [0, 1, 0]).act(sun)
+                glareWanted *= 1 - 0.9 * SkyBaker.cloudDensity(direction: direction, cover: environment.sky.cloudCover)
+            }
+        }
+        glareOpen += (glareWanted - glareOpen) * Float(min(dt * 3, 1))
+        let step = Int((facing * glareOpen * 24).rounded())
+        glare.isEnabled = step > 0
+        guard step > 0 else { return }
+        if step != glareStep {
+            glareStep = step
+            let tint = CGFloat(Float(step) / 24 * SunGlare.strongest)
+            var material = UnlitMaterial(program: glareProgram)
+            material.color = .init(tint: UIColor(red: tint, green: tint, blue: tint, alpha: 1), texture: .init(glareTexture))
+            material.blending = .transparent(opacity: .init(floatLiteral: 1))
+            material.readsDepth = false
+            material.writesDepth = false
+            material.faceCulling = .none
+            if glare.model == nil { glare.model = ModelComponent(mesh: .generatePlane(width: 1, height: 1), materials: [material]) } else { glare.model?.materials = [material] }
+        }
+        glare.position = view.inverse.act(sun) * 0.8
+        glare.orientation = simd_quatf(from: SIMD3(0, 0, 1), to: simd_normalize(-glare.position))
+        glare.scale = SIMD3(repeating: 1.6 * tan(SunGlare.reach))
+    }
+
     // MARK: Boats and herds
 
     /// Makes the reeds around the rider again after some way or when the water has changed.
@@ -1776,22 +1877,24 @@ final class PlaygroundScene {
         reedsBuilding = true
         let banks = reedBanks.keys.sorted().flatMap { reedBanks[$0] ?? [] }, season = environment.season, started = generation, serial = courseSerial
         Task {
-            let mesh = await Task.detached(priority: .utility) {
-                ReedBelt.mesh(ReedBelt.useful(banks), around: here, season: season, heightAt: { sampler.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1) })
+            let (mesh, blades) = await Task.detached(priority: .utility) {
+                ReedBelt.belt(ReedBelt.useful(banks), around: here, season: season, heightAt: { sampler.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1) })
             }.value
             reedsBuilding = false
             guard started == generation, serial == courseSerial else { return }
             var next: ModelEntity?
-            if !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "reeds", shaded: true, receives: true)]) {
-                next = ModelEntity(mesh: resource, materials: [objectMaterial])
-            }
+            // (The material of the trees moves them in the wind.)
+            var shape = descriptor(mesh, name: "reeds", shaded: true, receives: true)
+            let swaying = model.settings.reedsSway ? plantMaterial(band: -1) : nil
+            if swaying != nil { shape.textureCoordinates = MeshBuffers.TextureCoordinates(ReedBelt.swaying(mesh, blades: blades)) }
+            if !mesh.isEmpty, let resource = try? await MeshResource(from: [shape]) { next = ModelEntity(mesh: resource, materials: [swaying ?? objectMaterial]) }
             guard started == generation, serial == courseSerial else { return }
             reeds?.removeFromParent()
             reeds = next
             reedTriangles = mesh.triangleCount
             guard let next else { return }
             sceneryRoot.addChild(next)
-            registerHaze(next, kind: .palette)
+            registerHaze(next, kind: swaying == nil ? .palette : .plants)
         }
     }
 
@@ -2591,6 +2694,7 @@ final class PlaygroundScene {
             updateHaze()
         }
         updateCamera(route: route, dt: dt)
+        updateGlare(dt: dt)
         updateGroundContact(from: distanceBefore, phase: phaseBefore, dt: dt)
         updatePrecipitation(dt: dt)
         updateLeaves(dt: dt)
@@ -2601,6 +2705,7 @@ final class PlaygroundScene {
         updateBirds(dt: dt)
         updateSky(dt: dt)
         updateReeds()
+        updateGliders(dt: dt)
         updateBoats(dt: dt)
         updateHerds(dt: dt)
         updateInsects()
@@ -4600,6 +4705,7 @@ final class PlaygroundScene {
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
         On the way: cars \(settings.cars ? "\(traffic.cars.count)\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
         On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off")
+        In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")

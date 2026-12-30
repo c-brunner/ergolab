@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 12:38. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 13:04. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -139,6 +139,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 12:07 | **Traffic** (features 6 to 8 of the ten): trains on the railways of the map, barriers and red lights at level crossings that follow them, cars that come towards the rider. Checked in the simulator at the level crossings of the Wörthersee course (km 7.6 and 20.7), beside its railway and on the Grossglockner road, by day and by night. All tests pass (789 + 13). Not seen on a device. | `RailTraffic`, `RoadTraffic`, `LevelCrossingMesh`, `StreetMesh`, `PlaygroundScene`, `TrafficTests` |
 | 30 Dec 12:29 | **Life on the trails** (features 9 and 10 of the ten; the ten are finished): hikers who step aside for the rider, marmots and chamois above the tree line. Checked in the simulator on the Gerlitzen trail and at km 26 to 28 of the Grossglockner road, in summer, winter and fog; the animals floated beside the road at first (the drawn ground is lower there), corrected. The lit windows of the train by night are seen now too. All tests pass (793 + 13). Not seen on a device. | `TrailWalkers`, `AlpineAnimals`, `FieldLife`, `PlaygroundScene`, `TrailLifeTests` |
 | 30 Dec 12:38 | **Corrections after a review of the ten:** hikers stay beside the path until they are out of sight (they walked back backwards), their meshes are made on another thread, marmots and chamois wait for the map, heads of chamois leave the list of the haze. The renderer reference (`live-view-architecture.md`) has the traffic, the hikers and the animals now. Checked in the simulator: waiting hikers, far and handlebar camera, everything switched off while riding. All tests pass (793 + 13). Not seen on a device. | `TrailWalkers`, `AlpineAnimals`, `PlaygroundScene`, `TrailLifeTests` |
+| 30 Dec 13:04 | **Sky and shore** (the first four of the next ten): Milky Way, glare of the sun, reeds that move in the wind, paragliders over the slopes. Checked in the simulator on the Grossglockner road (evening, night) and at the Wörthersee. All tests pass (797 + 13). Not seen on a device. | `MilkyWay`, `SunGlare`, `Paragliders`, `ReedBelt`, `NightSky`, `GroundBaker`, `PlaygroundScene`, `SkyAndShoreTests` |
 
 ## Open and unverified
 
