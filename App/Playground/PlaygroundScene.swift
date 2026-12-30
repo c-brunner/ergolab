@@ -117,6 +117,10 @@ final class PlaygroundScene {
     /// Butterflies or fireflies near the rider, and where their mesh was made.
     private let insects = ModelEntity()
     private var insectGraphs: [Bool: ShaderGraphMaterial] = [:], insectKind: MeadowInsects.Kind?, insectPlace: Double?, insectTiles = 0, insectCount = 0
+    /// Bats by piece of the way; seeds over the meadows; the material of the moths around the lamps (their meshes belong to the light of the lamps).
+    private var bats: [Int: [(entity: ModelEntity, bat: Bats.Bat)]] = [:], batMeshes: [MeshResource] = [], batCheck = 0.0
+    private let seeds = ModelEntity()
+    private var floaterGraphs: [Floaters.Kind: ShaderGraphMaterial] = [:], floatersLoading: Set<Floaters.Kind> = [], floaterProblem: String?, seedsFly = false, seedPlace: Double?, seedTiles = 0, seedCount = 0, seedsBuilding = false, mothsFly = false
     /// Rings of the rain and of fish on the lakes.
     private let rings = ModelEntity()
     private var ringGraphs: [WaterRings.Kind: ShaderGraphMaterial] = [:], ringKind: WaterRings.Kind?, ringPlace: SIMD3<Float>?, ringCount = 0, ringLakes: [Int: [LakeBoats.Lake]] = [:]
@@ -506,6 +510,7 @@ final class PlaygroundScene {
         root.addChild(rainbow)
         root.addChild(insects)
         root.addChild(rings)
+        root.addChild(seeds)
         rainbow.isEnabled = false
         cloudSky.isEnabled = false
         root.addChild(terrainRoot)
@@ -880,6 +885,8 @@ final class PlaygroundScene {
         clearTrailLife()
         clearWaterBirds()
         clearFinishCrowd()
+        clearBats()
+        batMeshes = []
         waterBirdMeshes = []
         hikerMeshes = [:]
         alpineMeshes = []
@@ -889,6 +896,7 @@ final class PlaygroundScene {
         headlightMaterial = nil
         configureInsects(environment)
         configureRings(environment)
+        configureFloaters(environment)
         streamingClock = 10          // stream at once
     }
 
@@ -3031,6 +3039,105 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: Bats, seeds and moths
+
+    private func clearBats() {
+        for one in bats.values.joined() { one.entity.removeFromParent() }
+        bats = [:]
+        batCheck = 0
+    }
+
+    private func updateBats(dt: Double) {
+        batCheck -= dt
+        if batCheck <= 0, let route, let sampler, let environment {
+            batCheck = 1
+            let fly = model.settings.bats && Bats.fly(season: environment.season, sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation)
+            let wanted = fly ? Bats.pieces(at: distance, total: route.totalMeters) : []
+            for k in Array(bats.keys) where !wanted.contains(k) { for one in bats.removeValue(forKey: k) ?? [] { one.entity.removeFromParent() } }
+            if fly, batMeshes.isEmpty { buildAnimalMeshes("bat", into: \.batMeshes) { [Bats.mesh()] } }
+            // (The houses have to be known first.)
+            for k in wanted where bats[k] == nil && !batMeshes.isEmpty {
+                let details = OSMDetails.indices(route: route, from: max(Double(k) * Bats.spacing - 30, 0), to: Double(k + 1) * Bats.spacing + 30).map { osmDetailData[$0] }
+                guard landCover != nil, !details.contains(where: { $0 == nil }) else { continue }
+                let houses = details.compactMap { $0 }.flatMap(\.buildings)
+                guard let made = Bats.bats(piece: k, route: route, isFree: { east, north, within in
+                    let p = SIMD2(east, north)
+                    return [SIMD2(0, 0), SIMD2(within, 0), SIMD2(-within, 0), SIMD2(0, within), SIMD2(0, -within)].allSatisfy { landCover?.landClass(east: p.x + $0.x, north: p.y + $0.y) != .forest }
+                        && !houses.contains { house in PolygonTriangulator.contains(house.ring, p) || house.ring.contains { simd_distance($0, p) < within + 3 } }
+                }, heightAt: { sampler.nearHeight(east: $0, north: $1) }) else { continue }
+                bats[k] = made.compactMap { bat in
+                    guard let entity = vehicle(batMeshes[0]) else { return nil }
+                    entity.isEnabled = false
+                    return (entity, bat)
+                }
+            }
+        }
+        for one in bats.values.joined() {
+            let clear = tunnelDark < 0.5 ? Bats.clear(away: simd_distance(one.bat.centre, rider.position)) : 0
+            if one.entity.isEnabled != (clear > 0.005) { one.entity.isEnabled = clear > 0.005 }
+            guard clear > 0.005 else { continue }
+            let pose = Bats.pose(one.bat, time: birdClock)
+            one.entity.transform = Transform(scale: SIMD3(1, pose.wings, 1), rotation: pose.orientation, translation: pose.position)
+            setClear(one.entity, clear)
+        }
+    }
+
+    private func configureFloaters(_ environment: LiveEnvironment) {
+        seeds.isEnabled = false
+        seeds.model = nil
+        seedPlace = nil
+        seedCount = 0
+        let weather = model.settings.weather.precipitation
+        seedsFly = model.settings.seeds && Floaters.seedsFly(season: environment.season, sunElevation: environment.sunElevation, sky: environment.sky, precipitation: weather)
+        mothsFly = model.settings.moths && model.settings.nightLights && Floaters.mothsFly(season: environment.season, sunElevation: environment.sunElevation, sky: environment.sky, precipitation: weather)
+        if seedsFly { loadFloaters(.seeds) }
+        if mothsFly { loadFloaters(.moths) }
+    }
+
+    private func loadFloaters(_ kind: Floaters.Kind) {
+        guard floaterGraphs[kind] == nil, floaterProblem == nil, floatersLoading.insert(kind).inserted else { return }
+        Task {
+            do {
+                var material = try await ShaderGraphMaterial(named: FloaterGraph.materialPath, from: Data(FloaterGraph.usda(kind).utf8))
+                material.writesDepth = false
+                material.faceCulling = .none
+                floaterGraphs[kind] = material
+                // (The lamps that are there already.)
+                if kind == .moths { for lamps in detailLamps.values { (lamps.findEntity(named: "moths") as? ModelEntity)?.model?.materials = [material] } }
+            } catch { floaterProblem = String(describing: error) }
+            floatersLoading.remove(kind)
+        }
+    }
+
+    private func updateSeeds() {
+        seeds.isEnabled = seeds.model != nil && tunnelDark < 0.5
+        guard seedsFly, var material = floaterGraphs[.seeds], let route, let sampler, let environment, !seedsBuilding else { return }
+        let here = distance
+        if let seedPlace, abs(seedPlace - here) < Floaters.renew, seedTiles == tilesArrived { return }
+        seedPlace = here
+        seedTiles = tilesArrived
+        seedsBuilding = true
+        let land = landCover, started = generation, serial = courseSerial, light = SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))
+        Task {
+            let (mesh, count) = await Task.detached(priority: .utility) {
+                let spots = Floaters.seeds(route: route, at: here, isMeadow: { land?.landClass(east: $0, north: $1) == .meadow }, heightAt: { sampler.height(east: $0, north: $1) })
+                return (Floaters.mesh(spots), spots.count)
+            }.value
+            seedsBuilding = false
+            guard started == generation, serial == courseSerial, seedsFly else { return }
+            seedCount = count
+            guard !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "seeds")]), started == generation, serial == courseSerial, seedsFly else {
+                if mesh.isEmpty { seeds.model = nil }
+                return
+            }
+            do { try material.setParameter(name: FloaterGraph.Input.light.rawValue, value: .float(light)) } catch { floaterProblem = String(describing: error) }
+            var made = ModelComponent(mesh: resource, materials: [material])
+            made.boundsMargin = 7
+            seeds.model = made
+            seeds.components.set(DynamicLightShadowComponent(castsShadow: false))
+        }
+    }
+
     // MARK: Rings on the lakes
 
     private func configureRings(_ environment: LiveEnvironment) {
@@ -3356,6 +3463,8 @@ final class PlaygroundScene {
         updateHerds(dt: dt)
         updateInsects()
         updateRings()
+        updateSeeds()
+        updateBats(dt: dt)
         updateMist()
         updateSnow(dt: dt)
         updateLights()
@@ -4273,7 +4382,7 @@ final class PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, land = landCover, smokes = smokeAmount > 0
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
@@ -4309,6 +4418,7 @@ final class PlaygroundScene {
                     lampLight = LampLight.mesh(lamps: lamps, route: route, surfaces: way, levels: levels, heightAt: heightAt)
                 }
                 let veil = isFoggy ? FogGlow.mesh(lamps: lamps, route: route) : MeshData()
+                let moths = hasMoths ? Floaters.mesh(Floaters.moths(lamps: lamps)) : MeshData()
                 let smoke = smokes ? ChimneySmoke.mesh(chimneys: houses.chimneys, near: route) : MeshData()
                 let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route)
                 mesh.append(crops.mesh)
@@ -4328,7 +4438,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, landmarks.beacons, smoke, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, moths, landmarks.beacons, smoke, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -4353,7 +4463,7 @@ final class PlaygroundScene {
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ moths: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -4416,6 +4526,12 @@ final class PlaygroundScene {
                     let glow = ModelEntity(mesh: ball, materials: veilMaterial.map { [$0] } ?? [])
                     glow.name = "veil"
                     entity.addChild(glow)
+                }
+                if !moths.isEmpty, let swarm = try? MeshResource.generate(from: [descriptor(moths, name: "moths \(j)")]) {
+                    let around = ModelEntity(mesh: swarm, materials: floaterGraphs[.moths].map { [$0] } ?? [])
+                    around.name = "moths"
+                    around.model?.boundsMargin = 2
+                    entity.addChild(around)
                 }
                 triangles += lampLight.triangleCount
             }
@@ -5396,6 +5512,7 @@ final class PlaygroundScene {
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter, \(iceMaterials == nil ? "plain ice" : "snow and cracks on the ice")" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off"); \(lakeLevels.count) lakes with one level for all windows
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
         At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
+        Small fliers: bats \(settings.bats ? "\(bats.values.joined().count)" : "off"), seeds \(settings.seeds ? (floaterProblem ?? "\(seedCount)") : "off"), moths \(settings.moths ? (mothsFly ? "at \(detailLamps.values.count { $0.findEntity(named: "moths") != nil }) pieces with lamps" : "none now") : "off")
         Rings on the lakes: \(settings.waterRings ? (ringProblem ?? (ringKind == nil ? "none now" : "\(ringCount) places of \(ringKind == .rain ? "the rain" : "fish")")) : "off")
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
