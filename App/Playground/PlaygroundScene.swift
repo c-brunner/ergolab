@@ -52,6 +52,9 @@ final class PlaygroundScene {
     private let stars = ModelEntity(), moon = ModelEntity()
     /// The light of the street lamps of each detail piece, and its material (`nil` by day).
     private var detailLamps: [Int: ModelEntity] = [:]
+    /// The ring around the sun or the moon, the red lamps on masts by piece, the balls of light around lamps in fog.
+    private let halo = ModelEntity()
+    private var detailBeacons: [Int: Entity] = [:], beaconLook: (mesh: MeshResource, material: UnlitMaterial)?, beaconClock = 0.0, veilMaterial: ShaderGraphMaterial?, veilShare: Float = 0, veilGraph: ShaderGraphMaterial?, veilLoading = false, veilProblem: String?
     /// Shadows of the clouds: their picture (black: none), how strong they are, and the material of the far terrain that shows them.
     private var cloudShadows: TextureResource?, cloudShadeAmount: Float = 0
     private var farGraph: ShaderGraphMaterial?, farLoading = false, farProblem: String?
@@ -490,6 +493,9 @@ final class PlaygroundScene {
         sky.addChild(sunDisc)
         sky.addChild(stars)
         sky.addChild(moon)
+        root.addChild(halo)
+        halo.isEnabled = false
+        halo.components.set(ModelSortGroupComponent(group: skyOrder, order: 0))
         root.addChild(meteor)
         meteor.isEnabled = false
         meteor.components.set(ModelSortGroupComponent(group: skyOrder, order: 0))
@@ -802,6 +808,8 @@ final class PlaygroundScene {
         for entity in detailEntities.values { entity.removeFromParent() }
         detailEntities = [:]
         for entity in Array(detailLamps.values) + Array(detailSmoke.values) { entity.removeFromParent() }
+        for entity in detailBeacons.values { entity.removeFromParent() }
+        detailBeacons = [:]
         detailSmoke = [:]
         detailLamps = [:]
         leafTrees = [:]
@@ -860,6 +868,7 @@ final class PlaygroundScene {
         configureMist()
         clearBirds()
         configureRainbow(environment)
+        configureHalo(environment)
         configureAircraft(environment)
         configureMeteors(environment)
         clearBalloons()
@@ -1550,6 +1559,8 @@ final class PlaygroundScene {
         show(moon, NightSky.moon(sunElevation: sun), NightSky.moonMesh(direction: NightSky.moonDirection(sunAzimuth: environment.sunAzimuth), radius: 119_500),
              NightSky.moonPixels(environment: environment), NightSky.moonSize, NightSky.moonSize, "moon")
         lampMaterial = nil
+        veilMaterial = nil
+        veilShare = 0
         let light = NightSky.lamps(sunElevation: sun)
         guard model.settings.nightLights, light > 0.01,
               let texture = try? makeTexture(rgba: LampLight.pixels(strength: light), width: LampLight.size * 2, height: LampLight.size, mipmaps: true, alpha: true) else { return }
@@ -1560,6 +1571,8 @@ final class PlaygroundScene {
         material.faceCulling = .none
         material.writesDepth = false          // (or the clear corners of one shine cut a piece out of the next)
         lampMaterial = material
+        veilShare = model.settings.fogGlow ? FogGlow.strength(sunElevation: sun, sky: environment.sky) : 0
+        loadVeil()
     }
 
     private func configureLeaves() {
@@ -1730,6 +1743,73 @@ final class PlaygroundScene {
         try material.setParameter(name: FarGroundGraph.Input.shade.rawValue, value: .float(cloudShadeAmount))
     }
 
+    /// The material of the light in fog, loaded once; the balls that are there already get it then.
+    private func loadVeil() {
+        guard veilShare > 0.02, veilGraph != nil || (!veilLoading && veilProblem == nil) else { return }
+        guard var material = veilGraph else {
+            veilLoading = true
+            Task {
+                do { veilGraph = try await ShaderGraphMaterial(named: FogGlow.materialPath, from: Data(FogGlow.usda().utf8)) } catch { veilProblem = String(describing: error) }
+                veilLoading = false
+                loadVeil()
+            }
+            return
+        }
+        do { try material.setParameter(name: FogGlow.strengthInput, value: .float(veilShare)) } catch { veilProblem = String(describing: error) }
+        material.writesDepth = false
+        material.faceCulling = .none
+        veilMaterial = material
+        for lamps in detailLamps.values { (lamps.findEntity(named: "veil") as? ModelEntity)?.model?.materials = [material] }
+    }
+
+    private func configureHalo(_ environment: LiveEnvironment) {
+        halo.isEnabled = false
+        guard model.settings.skyHalo, let ring = SkyHalo.light(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation), ring.light == .sun || model.settings.nightLights,
+              let texture = try? makeTexture(rgba: SkyHalo.pixels(ring.light, strength: ring.strength), width: SkyHalo.width, height: SkyHalo.height, mipmaps: false, alpha: true) else { return }
+        let direction = ring.light == .sun ? environment.sunDirection : NightSky.moonDirection(sunAzimuth: environment.sunAzimuth)
+        guard let mesh = try? MeshResource.generate(from: [descriptor(SkyHalo.mesh(around: direction), name: "halo")]) else { return }
+        halo.model = ModelComponent(mesh: mesh, materials: [seeThrough(texture)])
+        halo.components.set(DynamicLightShadowComponent(castsShadow: false))
+        halo.isEnabled = true
+    }
+
+    /// The red lamps on wind turbines, masts and chimneys of a piece.
+    private func addBeacons(_ places: [SIMD3<Float>], _ j: Int) {
+        guard !places.isEmpty, model.settings.warningLights, let environment, WarningLights.show(sunElevation: environment.sunElevation) else { return }
+        if beaconLook == nil, let texture = try? makeTexture(rgba: RoadTraffic.shine(), width: RoadTraffic.shineSize, height: RoadTraffic.shineSize, mipmaps: true, alpha: true) {
+            var material = seeThrough(texture)
+            let c = WarningLights.colour
+            material.color.tint = UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
+            beaconLook = (.generatePlane(width: 2, height: 2), material)
+        }
+        guard let beaconLook else { return }
+        let all = Entity()
+        for place in places {
+            let lamp = ModelEntity(mesh: beaconLook.mesh, materials: [beaconLook.material])
+            lamp.position = place
+            lamp.components.set(DynamicLightShadowComponent(castsShadow: false))
+            all.addChild(lamp)
+        }
+        sceneryRoot.addChild(all)
+        detailBeacons[j] = all
+    }
+
+    private func updateBeacons(dt: Double, eye: SIMD3<Float>) {
+        guard !detailBeacons.isEmpty, let environment else { return }
+        beaconClock += dt
+        let glow = WarningLights.glow(time: beaconClock) * NightSky.lamps(sunElevation: environment.sunElevation) * (tunnelDark < 0.5 ? 1 : 0)
+        for all in detailBeacons.values {
+            if all.isEnabled != (glow > 0.01) { all.isEnabled = glow > 0.01 }
+            guard glow > 0.01 else { continue }
+            for lamp in all.children {
+                let toEye = eye - lamp.position(relativeTo: root), away = simd_length(toEye)
+                lamp.orientation = WarningLights.facing(toEye)
+                lamp.scale = SIMD3(repeating: WarningLights.size(away: away))
+                lamp.components.set(OpacityComponent(opacity: glow * (1 - environment.sky.objectHaze(distance: Double(away)))))
+            }
+        }
+    }
+
     private func configureRainbow(_ environment: LiveEnvironment) {
         rainbow.isEnabled = false
         let strength = model.settings.rainbow ? Rainbow.strength(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation) : 0
@@ -1844,6 +1924,8 @@ final class PlaygroundScene {
     private func updateSky(dt: Double) {
         let eye = camera.position(relativeTo: root), isOutside = tunnelDark < 0.5
         rainbow.position = eye
+        halo.position = eye
+        updateBeacons(dt: dt, eye: eye)
         updateMeteors(dt: dt, eye: eye)
         if !aircraft.isEmpty || !aircraftLights.isEmpty {
             flightClock += dt
@@ -2226,6 +2308,12 @@ final class PlaygroundScene {
             shine.components.set(DynamicLightShadowComponent(castsShadow: false))
             entity.addChild(shine)
         }
+        // In fog one ball of light around all of them.
+        guard let veilMaterial, let first = places.first else { return }
+        let ball = ModelEntity(mesh: .generatePlane(width: FogGlow.vehicle, height: FogGlow.vehicle), materials: [veilMaterial])
+        ball.position = places.reduce(.zero, +) / Float(places.count) * SIMD3(1, 1, 0) + SIMD3(0, 0, first.z - 0.12)
+        ball.components.set(DynamicLightShadowComponent(castsShadow: false))
+        entity.addChild(ball)
     }
 
     private func setClear(_ entity: ModelEntity, _ clear: Float) {
@@ -4185,7 +4273,7 @@ final class PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, land = landCover, smokes = smokeAmount > 0
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, land = landCover, smokes = smokeAmount > 0
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
@@ -4220,6 +4308,7 @@ final class PlaygroundScene {
                     let levels = land.map { RoadLevels.make(route: route, landCover: $0, from: first - 300, to: last + 300, heightAt: { snapshot.height(east: $0, north: $1) }) } ?? RoadLevels()
                     lampLight = LampLight.mesh(lamps: lamps, route: route, surfaces: way, levels: levels, heightAt: heightAt)
                 }
+                let veil = isFoggy ? FogGlow.mesh(lamps: lamps, route: route) : MeshData()
                 let smoke = smokes ? ChimneySmoke.mesh(chimneys: houses.chimneys, near: route) : MeshData()
                 let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route)
                 mesh.append(crops.mesh)
@@ -4239,7 +4328,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, smoke, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, landmarks.beacons, smoke, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -4256,6 +4345,7 @@ final class PlaygroundScene {
         for light in detailLights.removeValue(forKey: j) ?? [] { for lamp in light.lamps { lamp.removeFromParent() } }
         detailClimbs[j] = nil
         detailLamps.removeValue(forKey: j)?.removeFromParent()
+        detailBeacons.removeValue(forKey: j)?.removeFromParent()
         detailSmoke.removeValue(forKey: j)?.removeFromParent()
         detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
@@ -4263,7 +4353,7 @@ final class PlaygroundScene {
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -4322,8 +4412,14 @@ final class PlaygroundScene {
                 let entity = ModelEntity(mesh: resource, materials: [lampMaterial])
                 sceneryRoot.addChild(entity)
                 detailLamps[j] = entity
+                if !veil.isEmpty, let ball = try? MeshResource.generate(from: [descriptor(veil, name: "fog light \(j)")]) {
+                    let glow = ModelEntity(mesh: ball, materials: veilMaterial.map { [$0] } ?? [])
+                    glow.name = "veil"
+                    entity.addChild(glow)
+                }
                 triangles += lampLight.triangleCount
             }
+            addBeacons(beacons, j)
             if !smoke.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(smoke, name: "smoke \(j)")]) {
                 let entity = ModelEntity(mesh: resource, materials: [])
                 entity.model?.boundsMargin = ChimneySmoke.margin
@@ -5311,6 +5407,7 @@ final class PlaygroundScene {
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
+        Lights: ring around the sun or moon \(settings.skyHalo ? (halo.isEnabled ? "on" : "none now") : "off"), warning lights \(settings.warningLights ? "\(detailBeacons.values.map(\.children.count).reduce(0, +))" : "off"), lamps in fog \(settings.fogGlow ? (veilProblem ?? (veilMaterial == nil ? "none now" : "glow")) : "off")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")

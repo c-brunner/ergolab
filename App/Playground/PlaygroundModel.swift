@@ -60,6 +60,8 @@ final class PlaygroundModel {
         var moonPath = true, lakeIce = true
         /// Rings of the rain and of fish on the lakes (`WaterRings`).
         var waterRings = true
+        /// The ring around the sun and the moon (`SkyHalo`), red lamps on masts (`WarningLights`), light around lamps in fog (`FogGlow`).
+        var skyHalo = true, warningLights = true, fogGlow = true
         var aircraftLights = true, burnerFlames = true, carBeams = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true

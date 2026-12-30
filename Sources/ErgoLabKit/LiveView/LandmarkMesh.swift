@@ -16,6 +16,8 @@ public enum LandmarkMesh {
         /// Rotors that turn, one per wind turbine and windmill; only filled when `build(landmarks:...)` is asked for `spinning: true`
         /// (otherwise the blades stand still inside `mesh`).
         public var rotors: [Rotor] = []
+        /// The red lamps on high things (`WarningLights`).
+        public var beacons: [SIMD3<Float>] = []
     }
 
     /// The blades (or sails) of a wind turbine or a windmill as a mesh of their own, so that the scene can turn them.
@@ -188,6 +190,8 @@ public enum LandmarkMesh {
             }
             guard let h = heightAt(position.x, position.y) else { result.skipped += 1; continue }
             let base = SIMD3<Float>(Float(position.x), Float(h) - 0.05, Float(-position.y))
+            let top: Double? = switch landmark.kind { case .windTurbine: min(max(landmark.height ?? defaultTurbineHeight, 20), 200); case .tower: min(max(landmark.height ?? defaultTowerHeight, 8), 300); case .chimney: min(max(landmark.height ?? defaultChimneyHeight, 8), 300); default: nil }
+            if let top, let lamp = WarningLights.height(landmark.kind, top: Float(top)) { result.beacons.append(base + SIMD3(0, lamp, 0)) }
             if let spec = buildBody(into: &result.mesh, base: base, facing: facing, kind: landmark.kind, height: landmark.height) {
                 if spinning {
                     var blades = MeshData()
