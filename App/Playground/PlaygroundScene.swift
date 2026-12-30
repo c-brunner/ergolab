@@ -72,6 +72,7 @@ final class PlaygroundScene {
     private struct AlpineOne { var body: ModelEntity, head: ModelEntity?, animal: AlpineAnimals.Animal, rise: Float = 0, isUp = false }
     private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
     /// Swans and ducks: the groups by window of the map, and those that swim.
+    private var animalMeshesBuilding = Set<String>()
     private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeSheets: [Int: WaterBirds.Sheet] = [:], waterBirdLevels: [SIMD2<Int>: Float] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
     /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
     private var railPaths: [RailTraffic.Path] = [], railPieces: Set<Int> = [], railBuilding = false, railCrossings: [LevelCrossingMesh.Crossing] = []
@@ -2511,10 +2512,8 @@ final class PlaygroundScene {
                 // (Not among the cows.)
                 let cattle = herds.values.joined().map(\.foot), animals = high + deer.filter { one in !cattle.contains { simd_distance($0, one.foot) < 35 } }
                 if !animals.isEmpty, alpineMeshes.isEmpty {
-                    alpineMeshes = [AlpineAnimals.marmotMesh(isUpright: false), AlpineAnimals.marmotMesh(isUpright: true), AlpineAnimals.chamoisBody(), AlpineAnimals.chamoisHead(),
-                                    RoeDeer.body(), RoeDeer.head(isBuck: false), RoeDeer.head(isBuck: true)].compactMap {
-                        try? MeshResource.generate(from: [figureDescriptor($0, name: "alpine animal")])
-                    }
+                    buildAnimalMeshes("mountain animal", into: \.alpineMeshes) { [AlpineAnimals.marmotMesh(isUpright: false), AlpineAnimals.marmotMesh(isUpright: true), AlpineAnimals.chamoisBody(), AlpineAnimals.chamoisHead(),
+                                    RoeDeer.body(), RoeDeer.head(isBuck: false), RoeDeer.head(isBuck: true)] }
                 }
                 guard animals.isEmpty || alpineMeshes.count == 7 else { return }
                 alpine[k] = animals.compactMap { animal in
@@ -2556,6 +2555,20 @@ final class PlaygroundScene {
         }
     }
 
+    /// Made on another thread before the first of the animals comes; until then none is placed.
+    private func buildAnimalMeshes(_ name: String, into meshes: ReferenceWritableKeyPath<PlaygroundScene, [MeshResource]>, make: @escaping @Sendable () -> [MeshData]) {
+        guard animalMeshesBuilding.insert(name).inserted else { return }
+        let started = generation
+        Task {
+            var made: [MeshResource] = []
+            for mesh in await Task.detached(priority: .utility, operation: make).value {
+                if let resource = try? await MeshResource(from: [figureDescriptor(mesh, name: name)]) { made.append(resource) }
+            }
+            animalMeshesBuilding.remove(name)
+            if started == generation { self[keyPath: meshes] = made }
+        }
+    }
+
     // MARK: Swans and ducks
 
     private func clearWaterBirds() {
@@ -2573,7 +2586,7 @@ final class PlaygroundScene {
             var taken = Set<SIMD2<Int>>(), wanted: [SIMD2<Int>: WaterBirds.Group] = [:]
             if swims { for k in lakeBirds.keys.sorted() { for group in lakeBirds[k] ?? [] where taken.insert(group.cell).inserted && simd_distance(group.birds[0].centre, rider.position) < 420 { wanted[group.cell] = group } } }
             for cell in Array(waterBirds.keys) where waterBirds[cell]?.map(\.bird) != wanted[cell]?.birds { for one in waterBirds.removeValue(forKey: cell) ?? [] { one.entity.removeFromParent() } }
-            if !wanted.isEmpty, waterBirdMeshes.isEmpty { waterBirdMeshes = WaterBirds.Kind.allCases.compactMap { try? MeshResource.generate(from: [figureDescriptor(WaterBirds.mesh($0), name: "water bird")]) } }
+            if !wanted.isEmpty, waterBirdMeshes.isEmpty { buildAnimalMeshes("water bird", into: \.waterBirdMeshes) { WaterBirds.Kind.allCases.map(WaterBirds.mesh) } }
             guard waterBirdMeshes.count == WaterBirds.Kind.allCases.count else { return }
             for (cell, group) in wanted where waterBirdLevels[cell] == nil {
                 let place = group.birds[0].centre
@@ -3388,6 +3401,7 @@ final class PlaygroundScene {
             lakeBirds[k] = nil
             lakeSheets[k] = nil
             waterBirdLevels = [:]
+            waterBirdCheck = 0
             reedBanks[k] = nil
             waterComplete[k] = nil
             waterTileCount[k] = nil
@@ -3410,6 +3424,9 @@ final class PlaygroundScene {
             let serial = courseSerial
             let clip = OSMWindows.bounds(route: route, index: k, padding: 800)
             let houses = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.buildings.map { $0.ring } }
+            // (No birds where the houses and piers are not known yet.)
+            let piers = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.piers.map(\.points) }
+            let missing = OSMDetails.indices(route: route, from: max(from, 0), to: to).filter { osmDetailData[$0] == nil }.map { OSMDetails.bounds(route: route, index: $0) }
             let way = surfaces, land = landCover
             let start = Double(k) * OSMWindows.length, hasReeds = model.settings.reeds
             Task.detached(priority: .utility) {
@@ -3420,7 +3437,7 @@ final class PlaygroundScene {
                     !houses.contains { PolygonTriangulator.contains($0, bank.place) } && land?.landClass(east: bank.place.x, north: bank.place.y) != .urban
                 } : []
                 let fleet = result.lakes.flatMap { LakeBoats.boats(on: $0, clip: clip, wayDistance: far) }
-                let birds = WaterBirds.groups(banks: result.banks, lakes: result.lakes, houses: houses, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1, limit: 200) })
+                let birds = WaterBirds.groups(banks: result.banks, lakes: result.lakes, houses: houses + piers, isKnown: { p in !missing.contains { p.x > $0.minEast && p.x < $0.maxEast && p.y > $0.minNorth && p.y < $0.maxNorth } }, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1, limit: 200) })
                 await self.finishWater(k, result, banks, fleet, birds, .init(clip: clip, lakes: result.lakes), started, serial)
             }
             return

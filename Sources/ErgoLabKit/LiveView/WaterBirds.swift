@@ -23,8 +23,10 @@ public enum WaterBirds {
     public static func swim(sunElevation: Double, season: LiveSeason) -> Bool { sunElevation > -5 && season != .winter }
 
     /// One group at most in a cell, in free water in front of a place on the shore (`WaterMesh.Result.banks`).
-    /// Not at a house, and only where the ground (`heightAt`) lies under the water.
-    public static func groups(banks: [ReedBelt.Bank], lakes: [LakeBoats.Lake], houses: [[SIMD2<Double>]] = [], heightAt: (_ east: Double, _ north: Double) -> Double? = { _, _ in nil },
+    /// Not at a house or pier (`houses`), and only where the ground (`heightAt`) lies under the water. Nothing in a cell as long as the map or the
+    /// ground is not known there (`isKnown`, a height of `nil`): the group would move when it comes.
+    public static func groups(banks: [ReedBelt.Bank], lakes: [LakeBoats.Lake], houses: [[SIMD2<Double>]] = [], isKnown: (_ place: SIMD2<Double>) -> Bool = { _ in true },
+                              heightAt: (_ east: Double, _ north: Double) -> Double? = { _, _ in -.infinity },
                               wayDistance: (_ east: Double, _ north: Double) -> Double) -> [Group] {
         var done = Set<SIMD2<Int>>(), found: [Group] = []
         for bank in banks {
@@ -33,10 +35,11 @@ public enum WaterBirds {
             var random = DeterministicRandom(seed: DeterministicRandom.seed(key.x, key.y, 3_407))
             guard random.unit() < 0.3 else { done.insert(key); continue }
             let isSwans = random.unit() < 0.45, spread = isSwans ? 3.2 : 4.0, middle = bank.place + bank.inward * random.range(10, 14)
+            guard isKnown(middle), circle(middle, spread + 2).allSatisfy({ heightAt($0.x, $0.y) != nil }) else { done.insert(key); continue }
             // (The next place of the shore may do better.)
             guard Self.away.contains(wayDistance(middle.x, middle.y)), let lake = lakes.first(where: { abs($0.level - bank.level) < 0.5 && isFree($0, middle, spread + 3.2) }),
                   !houses.contains(where: { isNear($0, middle, spread + houseMargin) }),
-                  circle(middle, spread + 2).allSatisfy({ (heightAt($0.x, $0.y) ?? -.infinity) < lake.level }) else { continue }
+                  circle(middle, spread + 2).allSatisfy({ (heightAt($0.x, $0.y) ?? .infinity) < lake.level }) else { continue }
             done.insert(key)
             let kinds: [Kind] = isSwans ? [.swan, .swan] + Array(repeating: .cygnet, count: Int(random.unit() * 4)) : [.drake] + (0..<(2 + Int(random.unit() * 3))).map { $0 % 3 == 2 ? .drake : .duck }
             let birds = kinds.enumerated().map { n, kind in

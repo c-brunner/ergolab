@@ -42,6 +42,10 @@ import simd
         #expect(free != all && free.flatMap(\.birds).allSatisfy { !WaterBirds.isNear(house, SIMD2(Double($0.centre.x), Double(-$0.centre.z)), 7.5) })
         #expect(WaterBirds.groups(banks: Self.banks, lakes: [Self.lake], heightAt: { _, _ in 439.7 }) { _, n in n + 20 } == all)
         #expect(WaterBirds.groups(banks: Self.banks, lakes: [Self.lake], heightAt: { _, _ in 440.3 }) { _, n in n + 20 }.isEmpty)
+        // Nothing where the ground or the map is not known yet; the other cells stay as they are.
+        #expect(WaterBirds.groups(banks: Self.banks, lakes: [Self.lake], heightAt: { _, _ in nil }) { _, n in n + 20 }.isEmpty)
+        let part = WaterBirds.groups(banks: Self.banks, lakes: [Self.lake], isKnown: { $0.x > 750 }) { _, n in n + 20 }
+        #expect(!part.isEmpty && part.count < all.count && part.allSatisfy(all.contains))
         var high = Self.lake; high.level = 440.2
         let low = WaterBirds.Sheet(clip: (0, 0, 1000, 400), lakes: [Self.lake]), over = WaterBirds.Sheet(clip: (800, 0, 1500, 400), lakes: [high])
         #expect(WaterBirds.level(at: SIMD2(500, 50), sheets: [over, low]) == 440 && WaterBirds.level(at: SIMD2(900, 50), sheets: [low, over]) == 440.2 && WaterBirds.level(at: SIMD2(900, 500), sheets: [low, over]) == nil)
