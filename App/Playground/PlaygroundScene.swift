@@ -60,6 +60,14 @@ final class PlaygroundScene {
     private var aircraft: [ModelEntity] = [], flightClock = 260.0
     private var balloons: [Int: (since: Double, list: [(entity: ModelEntity, balloon: HotAirBalloons.Balloon)])] = [:]
     private var balloonMeshes: [MeshResource] = [], balloonClock = 0.0, balloonCheck = 0.0
+    /// Boats by window of the map, and the animals of the chunks near the rider (`HerdLife`) with the parts that move.
+    private var boats: [Int: [(entity: ModelEntity, oars: [ModelEntity], boat: LakeBoats.Boat)]] = [:]
+    /// Places for reeds by window, the reeds around the rider and where they were made.
+    private var reedBanks: [Int: [ReedBelt.Bank]] = [:], reeds: ModelEntity?, reedPlace: SIMD2<Double>?, reedsBuilding = false, reedTriangles = 0
+    private var lakeBoats: [Int: [LakeBoats.Boat]] = [:], boatCheck = 0.0
+    private struct Beast { var body: ModelEntity, head: ModelEntity, legs: [ModelEntity], animal: FieldLife.Animal, ground: Double, band: Int }
+    private var herds: [Int: [FieldLife.Animal]] = [:], beasts: [Int: [Beast]] = [:], herdMeshes: [(body: MeshResource, head: MeshResource, leg: MeshResource)] = []
+    private var herdClock = 0.0, herdCheck = 0.0
     /// The birds by piece of the way, and their mesh.
     private var flights: [Int: [(entity: ModelEntity, bird: BirdFlight.Bird)]] = [:]
     private var birdMesh: MeshResource?
@@ -714,6 +722,11 @@ final class PlaygroundScene {
         if settings.roadDetail { loadRoadMaterials() }
         if settings.groundDetail { loadGroundMaterials() }
         waterFords = [:]
+        lakeBoats = [:]
+        reedBanks = [:]
+        reedPlace = nil
+        reeds?.removeFromParent()
+        reeds = nil
         waterComplete = [:]
         waterBuilding = []
         waterTileCount = [:]
@@ -780,6 +793,8 @@ final class PlaygroundScene {
         configureRainbow(environment)
         configureAircraft(environment)
         clearBalloons()
+        clearBoats()
+        clearHerds()
         streamingClock = 10          // stream at once
     }
 
@@ -1677,6 +1692,155 @@ final class PlaygroundScene {
         for piece in balloons.values { for one in piece.list { one.entity.position = HotAirBalloons.position(one.balloon, time: balloonClock - piece.since) } }
     }
 
+    // MARK: Boats and herds
+
+    /// Makes the reeds around the rider again after some way or when the water has changed.
+    private func updateReeds() {
+        guard let route, let sampler, let environment, let objectMaterial, !reedsBuilding, !(reedBanks.isEmpty && reeds == nil) else { return }
+        let here = route.point(at: distance)
+        if let reedPlace, simd_distance(reedPlace, here) < ReedBelt.renew { return }
+        reedPlace = here
+        reedsBuilding = true
+        let banks = reedBanks.keys.sorted().flatMap { reedBanks[$0] ?? [] }, season = environment.season, started = generation, serial = courseSerial
+        Task {
+            let mesh = await Task.detached(priority: .utility) {
+                ReedBelt.mesh(ReedBelt.useful(banks), around: here, season: season, heightAt: { sampler.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1) })
+            }.value
+            reedsBuilding = false
+            guard started == generation, serial == courseSerial else { return }
+            var next: ModelEntity?
+            if !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "reeds", shaded: true, receives: true)]) {
+                next = ModelEntity(mesh: resource, materials: [objectMaterial])
+            }
+            guard started == generation, serial == courseSerial else { return }
+            reeds?.removeFromParent()
+            reeds = next
+            reedTriangles = mesh.triangleCount
+            guard let next else { return }
+            sceneryRoot.addChild(next)
+            registerHaze(next, kind: .palette)
+        }
+    }
+
+    private func clearBoats() {
+        for list in boats.values { for one in list { one.entity.removeFromParent() } }
+        boats = [:]
+        boatCheck = 0
+    }
+
+    private func updateBoats(dt: Double) {
+        boatCheck -= dt
+        if boatCheck <= 0, let environment, let material = figureMaterial {
+            boatCheck = 2
+            let isFair = model.settings.boats && LakeBoats.sail(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation, season: environment.season)
+            // (The same lake comes with more than one window: every boat only once.)
+            var taken = Set<SIMD2<Int>>(), wanted: [Int: [LakeBoats.Boat]] = [:]
+            if isFair { for k in lakeBoats.keys.sorted() { wanted[k] = lakeBoats[k]?.filter { taken.insert($0.cell).inserted } } }
+            for (k, list) in boats where list.map(\.boat) != wanted[k] { for one in list { one.entity.removeFromParent() }; boats[k] = nil }
+            for (k, list) in wanted where boats[k] == nil && !list.isEmpty {
+                func part(_ mesh: MeshData, _ name: String) -> ModelEntity? {
+                    guard let resource = try? MeshResource.generate(from: [figureDescriptor(mesh, name: name)]) else { return nil }
+                    let entity = ModelEntity(mesh: resource, materials: [material])
+                    entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    return entity
+                }
+                guard let sloop = part(LakeBoats.mesh(.sailing), "sloop"), let rower = part(LakeBoats.mesh(.rowing), "rowing boat"), let right = part(LakeBoats.oarMesh(side: 1), "oar"), let left = part(LakeBoats.oarMesh(side: -1), "oar") else { continue }
+                boats[k] = list.map { boat in
+                    let entity = (boat.kind == .sailing ? sloop : rower).clone(recursive: false)
+                    var oars: [ModelEntity] = []
+                    if boat.kind == .rowing {
+                        oars = [left.clone(recursive: false), right.clone(recursive: false)]
+                        for (oar, side) in zip(oars, [Float(-1), 1]) { oar.position = LakeBoats.oarPlace(side: side); entity.addChild(oar) }
+                    }
+                    sceneryRoot.addChild(entity)
+                    return (entity, oars, boat)
+                }
+            }
+        }
+        for one in boats.values.joined() {
+            let pose = LakeBoats.pose(one.boat, time: birdClock)
+            one.entity.isEnabled = simd_distance(pose.position, camera.position) < 1500
+            guard one.entity.isEnabled else { continue }
+            one.entity.position = pose.position
+            one.entity.orientation = pose.orientation
+            let stroke = LakeBoats.stroke(time: birdClock + Double(one.boat.start))
+            for (oar, side) in zip(one.oars, [Float(-1), 1]) { oar.orientation = simd_quatf(angle: stroke * side, axis: [0, 1, 0]) }
+        }
+    }
+
+    private func removeHerd(_ k: Int) {
+        for one in beasts.removeValue(forKey: k) ?? [] { one.body.removeFromParent() }
+    }
+
+    private func clearHerds() {
+        for k in Array(beasts.keys) { removeHerd(k) }
+        herds = [:]
+        herdMeshes = []
+        herdCheck = 0
+    }
+
+    /// The animals of the chunks that are drawn in full move; in the others they are part of the mesh.
+    private func updateHerds(dt: Double) {
+        herdClock += dt
+        herdCheck -= dt
+        if herdCheck <= 0, let objectMaterial, let sampler {
+            herdCheck = 0.5
+            func isShown(_ k: Int) -> Bool { chunks[k] != nil && chunkPlants[k]?.near?.isEnabled == true }
+            for k in Array(herds.keys) where chunks[k] == nil { herds[k] = nil }
+            for k in Array(beasts.keys) where herds[k] == nil || !isShown(k) { removeHerd(k) }
+            let isFogged = environment?.sky.hasObjectHaze == true && !hazeObjectMaterials.isEmpty
+            func material(_ band: Int) -> any Material { isFogged ? hazeObjectMaterials[min(band, hazeObjectMaterials.count - 1)] : objectMaterial }
+            func part(_ mesh: MeshResource) -> ModelEntity {
+                let entity = ModelEntity(mesh: mesh, materials: [objectMaterial])
+                if shadowShare > 0 { entity.components.set(ImageBasedLightReceiverComponent(imageBasedLight: surfacesLit ? skyLight : noEnvironment)) }
+                return entity
+            }
+            for (k, animals) in herds where beasts[k] == nil && isShown(k) {
+                if herdMeshes.isEmpty {
+                    herdMeshes = (0..<HerdLife.looks).compactMap { look in
+                        let parts = HerdLife.meshes(look: look)
+                        let made = [parts.body, parts.head, parts.leg].compactMap { try? MeshResource.generate(from: [descriptor($0, name: "animal \(look)", shaded: true, receives: true)]) }
+                        return made.count == 3 ? (made[0], made[1], made[2]) : nil
+                    }
+                }
+                guard herdMeshes.count == HerdLife.looks else { break }
+                beasts[k] = animals.map { animal in
+                    let meshes = herdMeshes[HerdLife.look(animal)], body = part(meshes.body), head = part(meshes.head)
+                    head.position = HerdLife.neck(isCow: animal.isCow)
+                    body.addChild(head)
+                    let legs = HerdLife.legs(isCow: animal.isCow).map { leg in
+                        let entity = part(meshes.leg)
+                        entity.position = leg.place
+                        body.addChild(entity)
+                        return entity
+                    }
+                    sceneryRoot.addChild(body)
+                    return Beast(body: body, head: head, legs: legs, animal: animal, ground: sampler.height(east: Double(animal.foot.x), north: Double(-animal.foot.z)) ?? .nan, band: -1)
+                }
+            }
+            if isFogged {
+                let place = rider.position(relativeTo: sceneryRoot)
+                for (k, list) in beasts {
+                    for (n, one) in list.enumerated() {
+                        let band = SkyConditions.hazeBand(distance: Double(simd_distance(one.animal.foot, place)))
+                        guard band != one.band else { continue }
+                        beasts[k]?[n].band = band
+                        for entity in [one.body, one.head] + one.legs { entity.model?.materials = [material(band)] }
+                    }
+                }
+            }
+        }
+        guard let sampler else { return }
+        for one in beasts.values.joined() {
+            let pose = HerdLife.pose(one.animal, time: herdClock), east = Double(one.animal.foot.x) + pose.offset.x, north = Double(-one.animal.foot.z) + pose.offset.y
+            let rise = Float((sampler.height(east: east, north: north) ?? one.ground) - one.ground)
+            one.body.position = SIMD3(Float(east), one.animal.foot.y + (rise.isFinite ? rise : 0), Float(-north))
+            one.body.orientation = simd_quatf(angle: -pose.turn, axis: [0, 1, 0])
+            one.head.orientation = simd_quatf(angle: pose.head, axis: [0, 0, 1])
+            for (leg, spec) in zip(one.legs, HerdLife.legs(isCow: one.animal.isCow)) { leg.orientation = simd_quatf(angle: pose.stride * spec.side, axis: [0, 0, 1]) }
+        }
+    }
+
     // MARK: Birds and mist
 
     private func clearBirds() {
@@ -1926,6 +2090,9 @@ final class PlaygroundScene {
         updateStreams(dt: dt)
         updateBirds(dt: dt)
         updateSky(dt: dt)
+        updateReeds()
+        updateBoats(dt: dt)
+        updateHerds(dt: dt)
         updateMist()
         updateSnow(dt: dt)
         updateLights()
@@ -2365,6 +2532,8 @@ final class PlaygroundScene {
             streamEntities[k]?.removeFromParent()
             streamEntities[k] = nil
             waterFords[k] = nil
+            lakeBoats[k] = nil
+            reedBanks[k] = nil
             waterComplete[k] = nil
             waterTileCount[k] = nil
             waterPieceCount[k] = nil
@@ -2387,17 +2556,22 @@ final class PlaygroundScene {
             let clip = OSMWindows.bounds(route: route, index: k, padding: 800)
             let houses = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.buildings.map { $0.ring } }
             let way = surfaces, land = landCover
-            let start = Double(k) * OSMWindows.length
+            let start = Double(k) * OSMWindows.length, hasReeds = model.settings.reeds
             Task.detached(priority: .utility) {
                 let levels = RoadLevels.make(route: route, landCover: land, from: start - 800, to: start + OSMWindows.length + 800) { snapshot.height(east: $0, north: $1) }
                 let result = WaterMesh.build(data, clip: clip, buildings: houses, crossings: .init(route: route, surfaces: way, levels: levels)) { east, north in snapshot.height(east: east, north: north) }
-                await self.finishWater(k, result, started, serial)
+                let far = { route.distanceToRoute(east: $0, north: $1) }
+                let banks = hasReeds ? ReedBelt.useful(result.banks).filter { bank in
+                    !houses.contains { PolygonTriangulator.contains($0, bank.place) } && land?.landClass(east: bank.place.x, north: bank.place.y) != .urban
+                } : []
+                let fleet = result.lakes.flatMap { LakeBoats.boats(on: $0, clip: clip, wayDistance: far) }
+                await self.finishWater(k, result, banks, fleet, started, serial)
             }
             return
         }
     }
 
-    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ started: Int, _ serial: Int) {
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ started: Int, _ serial: Int) {
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -2405,6 +2579,10 @@ final class PlaygroundScene {
             waterEntities[k]?.removeFromParent()
             waterEntities[k] = nil
             waterFords[k] = result.fords
+            lakeBoats[k] = fleet
+            reedBanks[k] = banks.isEmpty ? nil : banks
+            reedPlace = nil
+            boatCheck = 0
             streamEntities[k]?.removeFromParent()
             streamEntities[k] = nil
             chunkTriangles[-1 - k] = result.mesh.triangleCount + result.streams.triangleCount + result.objects.triangleCount
@@ -3588,7 +3766,7 @@ final class PlaygroundScene {
         chunkBuildStarted = Date()
         let params = SceneryParams(season: environment.season, latitude: environment.latitude, baseHeight: 0, surface: model.settings.surface,
                                    seed: 7, density: model.settings.plantDensity, surfaces: surfaces,
-                                   isWet: model.settings.weather.precipitation == .rain)
+                                   isWet: model.settings.weather.precipitation == .rain, movesHerds: model.settings.movingHerds)
         let start = Double(k) * Self.chunkLength
         let end = min(start + Self.chunkLength, route.totalMeters)
         let flip = model.settings.flipV
@@ -3646,6 +3824,9 @@ final class PlaygroundScene {
         if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add(data.puddles, material, "puddles \(k)", haze: .water) }
         chunks[k] = entities
         leafTrees[k] = data.leafTrees.isEmpty ? nil : data.leafTrees
+        removeHerd(k)
+        herds[k] = data.herds.isEmpty ? nil : data.herds
+        herdCheck = 0
         var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
                                  distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)
         if plants.showsNear { plants.near = addPlants(data.objects, data.trees, k) } else { plants.distant = addPlants(data.distant, data.distantTrees, k) }
@@ -3874,6 +4055,7 @@ final class PlaygroundScene {
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
+        At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")

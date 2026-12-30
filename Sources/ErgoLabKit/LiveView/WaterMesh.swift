@@ -85,6 +85,8 @@ public enum WaterMesh {
         public var streams = MeshData()
         /// Foam strips along the shores of the lakes (`WaterShine`).
         public var shore = MeshData()
+        /// Places along the shores of the lakes, for the reeds (`ReedBelt`), and the lakes themselves, for the boats (`LakeBoats`).
+        public var banks: [ReedBelt.Bank] = [], lakes: [LakeBoats.Lake] = []
         /// Lakes and rivers left out because the terrain heights there are not loaded yet.
         public var skipped = 0
         /// Triangles of a water area on a slope that were left out because the ground there is too steep for water (a mapped outline that
@@ -145,7 +147,8 @@ public enum WaterMesh {
                        let local = Self.localShoreLevel(polygon.ring, clip: clip, heightAt: heightAt) { levelHeight = local }
                     let level = Float(levelHeight + lakeLift)
                     Self.addRows(ring: polygon.ring, holes: polygon.holes, clip: clip, level: level, uv: uv, mesh: &result.mesh, obstacles: nearby)
-                    WaterShine.addShore(ring: polygon.ring, holes: polygon.holes, clip: clip, level: Double(level), obstacles: nearby, heightAt: heightAt, into: &result.shore)
+                    WaterShine.addShore(ring: polygon.ring, holes: polygon.holes, clip: clip, level: Double(level), obstacles: nearby, heightAt: heightAt, into: &result.shore, banks: &result.banks)
+                    result.lakes.append(.init(ring: polygon.ring, holes: polygon.holes, level: Double(level)))
                     continue
                 }
                 let level = Float(levelHeight + lakeLift)
@@ -157,7 +160,8 @@ public enum WaterMesh {
                     result.mesh.addFlatTriangle(pa, pb, pc, uv: uv, awayFrom: (pa + pb + pc) / 3 - up)
                     index += 3
                 }
-                WaterShine.addShore(ring: ring, holes: polygon.holes, clip: clip, level: Double(level), heightAt: heightAt, into: &result.shore)
+                WaterShine.addShore(ring: ring, holes: polygon.holes, clip: clip, level: Double(level), heightAt: heightAt, into: &result.shore, banks: &result.banks)
+                result.lakes.append(.init(ring: ring, holes: polygon.holes, level: Double(level)))
             } else {
                 // A river bank or a reservoir on a slope: a flat level would float over the valley, so the surface follows the
                 // terrain. The triangles are cut into small ones first so that they can follow it.

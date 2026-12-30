@@ -75,10 +75,13 @@ public struct SceneryParams: Sendable {
     public var surfaces: RouteSurfaces
     /// It rains: puddles lie on natural paths.
     public var isWet: Bool
+    /// Standing animals near the rider are drawn on their own (`SceneryChunkData.herds`).
+    public var movesHerds: Bool
 
     public init(season: LiveSeason, latitude: Double, baseHeight: Double, surface: RoadSurface, seed: UInt64 = 7, density: Double = 1,
-                surfaces: RouteSurfaces? = nil, isWet: Bool = false) {
+                surfaces: RouteSurfaces? = nil, isWet: Bool = false, movesHerds: Bool = false) {
         self.isWet = isWet
+        self.movesHerds = movesHerds
         self.surfaces = surfaces ?? RouteSurfaces(fallback: surface)
         self.season = season
         self.latitude = latitude
@@ -106,6 +109,8 @@ public struct SceneryChunkData: Sendable {
     public var distant = MeshData()
     /// The trees in `objects` and in `distant`, for the wind (`PlantDetail`).
     public var trees: [PlantDetail.Tree] = [], distantTrees: [PlantDetail.Tree] = []
+    /// The animals that are in `distant` but not in `objects`, because they move (`HerdLife`).
+    public var herds: [FieldLife.Animal] = []
     /// The feet of the broadleaf trees, for the leaves that fall in autumn (`FallingLeaves`).
     public var leafTrees: [SIMD3<Float>] = []
     /// Puddles on the way (`PuddleMesh`).
@@ -628,6 +633,17 @@ public enum SceneryChunk {
         pass()
 
         // Herds and bales on meadows and fields.
+        func addAnimal(isCow: Bool, foot: SIMD3<Float>, place: FieldLife.Place) {
+            func add(_ mesh: inout MeshData) {
+                if isCow { FieldLife.addCow(at: foot, turn: place.turn, pick: place.pick, isLying: place.isLying, into: &mesh) } else {
+                    FieldLife.addSheep(at: foot, turn: place.turn, pick: place.pick, isLying: place.isLying, into: &mesh)
+                }
+            }
+            if params.movesHerds, !place.isLying {
+                data.herds.append(.init(isCow: isCow, foot: foot, turn: place.turn, pick: place.pick))
+                add(&data.distant)
+            } else { add(&data.objects) }
+        }
         for piece in Int((start / FieldLife.spacing).rounded(.up))..<max(Int((end / FieldLife.spacing).rounded(.up)), Int((start / FieldLife.spacing).rounded(.up))) {
             for (number, side) in [-1.0, 1.0].enumerated() {
                 var random = DeterministicRandom(seed: DeterministicRandom.seed(piece, number, params.seed &+ 500))
@@ -639,8 +655,7 @@ public enum SceneryChunk {
                           steepness < (kind == .bales ? 9 : FieldLife.steepest), route.distanceToRoute(east: p.x, north: p.y) > halfWidth(s) + FieldLife.clearance else { continue }
                     let foot = scenePoint(p, h, sink: 0.03, slopeDegrees: steepness, reach: 0.35)
                     switch kind {
-                    case .cows: FieldLife.addCow(at: foot, turn: place.turn, pick: place.pick, isLying: place.isLying, into: &data.objects)
-                    case .sheep: FieldLife.addSheep(at: foot, turn: place.turn, pick: place.pick, isLying: place.isLying, into: &data.objects)
+                    case .cows, .sheep: addAnimal(isCow: kind == .cows, foot: foot, place: place)
                     case .bales: FieldLife.addBale(at: foot, turn: place.turn, isWrapped: land == .meadow && piece % 2 == 0, into: &data.objects)
                     }
                 }

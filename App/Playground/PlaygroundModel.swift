@@ -38,6 +38,8 @@ final class PlaygroundModel {
         /// Shadows of clouds that drift over the land (`CloudShade`), a rainbow when it rains and the sun shines (`Rainbow`), aircraft with trails
         /// (`HighFlight`) and balloons on calm mornings and evenings (`HotAirBalloons`).
         var cloudShadows = true, rainbow = true, aircraft = true, balloons = true
+        /// Reeds along lake shores (`ReedBelt`), boats on lakes (`LakeBoats`), cows and sheep that graze and walk (`HerdLife`).
+        var reeds = true, boats = true, movingHerds = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).

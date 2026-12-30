@@ -27,7 +27,7 @@ public enum WaterShine {
     /// ground of a lake is painted as water too and often lies a little above its level, so the strip lies on whichever is higher. Places without a
     /// shore (a wall of a house, the border of what is drawn, unknown ground) have none. `uv.y`: 1 at the shore, 0 at the other edge.
     static func addShore(ring: [SIMD2<Double>], holes: [[SIMD2<Double>]], clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)?, level: Double,
-                         obstacles: [[SIMD2<Double>]] = [], heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) {
+                         obstacles: [[SIMD2<Double>]] = [], heightAt: (Double, Double) -> Double?, into mesh: inout MeshData, banks: inout [ReedBelt.Bank]) {
         for (number, outline) in ([ring] + holes).enumerated() {
             var loop = outline
             if loop.count > 1, loop.first == loop.last { loop.removeLast() }
@@ -52,6 +52,7 @@ public enum WaterShine {
                 guard !obstacles.contains(where: { PolygonTriangulator.contains($0, outer) || PolygonTriangulator.contains($0, inner) }) else { continue }
                 func onTop(_ q: SIMD2<Double>) -> SIMD3<Float> { SIMD3(Float(q.x), Float(max(level, (heightAt(q.x, q.y) ?? level) + 0.08)), Float(-q.y)) }
                 here = (onTop(outer), onTop(inner))
+                banks.append(.init(place: outer, inward: inward, level: level))
                 guard let a = previous, let b = here, simd_distance(a.outer, b.outer) < 10, simd_distance(a.inner, b.inner) < 14 else { continue }
                 mesh.addTexturedQuad(a.outer, b.outer, b.inner, a.inner, uvA: SIMD2(0, 1), uvB: SIMD2(0, 1), uvC: .zero, uvD: .zero, awayFrom: a.outer - SIMD3(0, 10, 0))
             }
