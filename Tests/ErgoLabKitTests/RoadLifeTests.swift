@@ -7,6 +7,54 @@ import simd
 
 /// Cyclists on the road, spray, drifting snow, whirling leaves.
 @Suite struct RoadLifeTests {
+    @Test func motorcyclesAndTractorsKeepTheirDistance() {
+        let route = SkyAndShoreTests.long
+        var traffic = RoadTraffic(), rider = 100.0, kinds: [RoadTraffic.Kind: Set<Int>] = [:], behind = 0, last: [Int: RoadTraffic.Car] = [:]
+        for _ in 0..<(30 * 1800) {
+            rider += 8.0 / 30
+            traffic.step(1 / 30, rider: rider, stretch: 0...19_000, open: rider + 1300, route: route, limit: { _ in 20 }, stops: rider < 3000 ? [2500] : [], bikes: true, motorcycles: true, tractors: true)
+            #expect(traffic.cars.count(where: \.isSlow) <= 1)
+            let sorted = traffic.cars.sorted { $0.along < $1.along }
+            // Nobody drives into the one in front, or into the trailer of a tractor.
+            for (a, b) in zip(sorted, sorted.dropFirst()) {
+                #expect((b.along - b.front) - (a.along + a.back) > 0.8)
+                if a.kind == .tractor, b.along - a.along < 30 { behind += 1 }
+            }
+            for car in traffic.cars { kinds[car.kind, default: []].insert(car.number); if car.kind == .tractor { #expect(car.speed <= 8.31) } }
+            // They go when all of them, with the trailer, is behind the rider.
+            for (number, car) in last where !traffic.cars.contains(where: { $0.number == number }) { #expect(car.along + car.back < rider - 50) }
+            last = Dictionary(uniqueKeysWithValues: traffic.cars.map { ($0.number, $0) })
+        }
+        for kind in [RoadTraffic.Kind.car, .bike, .motorcycle, .tractor] { #expect((kinds[kind]?.count ?? 0) > 3) }
+        #expect((kinds[.car]?.count ?? 0) > (kinds[.tractor]?.count ?? 0) && behind > 0)
+        #expect(RoadVehicles.lean(speed: 20, turn: 0) == 0 && RoadVehicles.lean(speed: 15, turn: 0.02) > 0.3 && RoadVehicles.lean(speed: 30, turn: 0.1) <= 0.6 && RoadVehicles.lean(speed: 15, turn: -0.02) < -0.3)
+    }
+
+    @Test func motorcyclesLeanIntoTheBend() {
+        for side in [1.0, -1] {
+            // Most of a circle of 60 m, once to the left and once to the right.
+            let route = LocalRoute(points: (0...100).map { let a = Double($0) * 0.05, p = SkyAndShoreTests.frame.geo(east: 60 * sin(a), north: side * 60 * (1 - cos(a))); return GeoPoint(latitude: p.latitude, longitude: p.longitude) }, frame: SkyAndShoreTests.frame), middle = SIMD3<Float>(0, 0, Float(-side * 60))
+            for along in [60.0, 150, 220] {
+                let t = route.tangent(at: along), p = route.point(at: along), heading = simd_quatf(angle: atan2(Float(t.x), Float(-t.y)), axis: [0, 1, 0])
+                #expect(simd_dot(heading.act(SIMD3(0, 0, -1)), SIMD3(Float(-t.x), 0, Float(t.y))) > 0.99)
+                let head = (heading * RoadVehicles.lean(route: route, along: along, speed: 14)).act(SIMD3(0, 1, 0)), towards = simd_normalize(middle - SIMD3(Float(p.x), 0, Float(-p.y)))
+                #expect(simd_dot(head, towards) > 0.2 && head.y > 0.8)
+            }
+        }
+    }
+
+    @Test func motorcyclesAndTractorsStandOnTheirWheels() {
+        for look in 0..<RoadVehicles.looks {
+            for (mesh, half, high) in [(RoadVehicles.motorcycle(look: look), Float(1.1), Float(1.8)), (RoadVehicles.tractor(look: look), 2.05, 2.6), (RoadVehicles.trailer(look: look), 3.25, 3.4)] {
+                let y = mesh.positions.map(\.y), z = mesh.positions.map(\.z), x = mesh.positions.map(\.x)
+                #expect(abs(y.min()!) < 0.02 && y.max()! < high && z.min()! > -half && z.max()! < half && x.map(abs).max()! < 1.3 && mesh.triangleCount < 5000)
+                #expect(abs(x.min()! + x.max()!) < 0.3)
+            }
+        }
+        // The trailer hangs on the tractor: the drawbar reaches the hitch.
+        #expect(abs((RoadVehicles.trailer(look: 0).positions.map(\.z).min()! + Float(RoadVehicles.trailer)) - RoadVehicles.tractor(look: 0).positions.map(\.z).max()!) < 0.15)
+    }
+
     @Test func aCyclistComesNowAndThenAndNobodyDrivesThroughAnother() {
         let route = SkyAndShoreTests.long
         var traffic = RoadTraffic(), rider = 100.0, bikes = Set<Int>(), last: [Int: RoadTraffic.Car] = [:]

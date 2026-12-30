@@ -63,6 +63,7 @@ final class PlaygroundScene {
     private var traffic = RoadTraffic(), carEntities: [Int: ModelEntity] = [:], carMeshes: [Int: MeshResource] = [:]
     /// The cyclists among them: frames of the legs by look, the wheels of each, the spray behind the nearest car.
     private var carBeams: [Int: (entity: ModelEntity, start: Double, tiles: Int)] = [:], carBeamMaterial: UnlitMaterial?
+    private var motorcycleMeshes: [MeshResource] = [], tractorMeshes: [MeshResource] = [], trailers: [Int: ModelEntity] = [:]
     private var bikeMeshes: [Int: [MeshResource]] = [:], bikesBuilding = false, bikeWheels: [Int: [ModelEntity]] = [:], carSpray = GroundPuffs(), spraySide: Float = 1
     /// Snow that drifts over the road, and leaves behind the wheel.
     private var drift = SnowDrift(), driftEntities: [ModelEntity] = [], driftMaterials: [UnlitMaterial] = [], driftOpen = false, driftCheck = 0.0
@@ -2157,6 +2158,10 @@ final class PlaygroundScene {
     private func clearTraffic() {
         for entity in carEntities.values { entity.removeFromParent() }
         carEntities = [:]
+        for trailer in trailers.values { trailer.removeFromParent() }
+        trailers = [:]
+        motorcycleMeshes = []
+        tractorMeshes = []
         for beam in carBeams.values { beam.entity.removeFromParent() }
         carBeams = [:]
         carBeamMaterial = nil
@@ -2214,7 +2219,7 @@ final class PlaygroundScene {
     }
 
     private func updateCars(dt: Double) {
-        guard model.settings.cars || model.settings.cyclists, let route, let environment else { return }
+        guard model.settings.cars || model.settings.cyclists || model.settings.motorcycles || model.settings.tractors, let route, let environment else { return }
         carCheck -= dt
         if carCheck <= 0 {
             carCheck = 0.5
@@ -2228,10 +2233,18 @@ final class PlaygroundScene {
             carOpen = isKnown ? Double(k) * Self.chunkLength : 0
         }
         let stops = gates.filter { $0.state != .open }.map { $0.crossing.along + 5 }
+        // Motorcycles when it is dry and light, tractors by day where there are fields or meadows (below the tree line); neither in winter.
+        let isMild = environment.season != .winter, below = Double(rider.position.y) < environment.treeline
+        let ridesMotorcycles = model.settings.motorcycles && isMild && environment.sunElevation > -3 && precipitationKind == .none, drivesTractors = model.settings.tractors && isMild && environment.sunElevation > 0 && below
+        if carStretch != nil {
+            if ridesMotorcycles, motorcycleMeshes.isEmpty { buildAnimalMeshes("motorcycle", into: \.motorcycleMeshes) { (0..<RoadVehicles.looks).map(RoadVehicles.motorcycle) } }
+            if drivesTractors, tractorMeshes.isEmpty { buildAnimalMeshes("tractor", into: \.tractorMeshes) { (0..<RoadVehicles.looks).map(RoadVehicles.tractor) + (0..<RoadVehicles.looks).map { RoadVehicles.trailer(look: $0) } } }
+        }
         traffic.step(dt, rider: distance, stretch: carStretch, open: carOpen, route: route, limit: { [landCover] s in
             let p = route.point(at: s)
             return landCover?.landClass(east: p.x, north: p.y) == .urban ? 13.9 : 22.2
-        }, stops: stops, cars: model.settings.cars, bikes: bikeMeshes.count == RoadCyclist.looks && environment.sunElevation > -1 && environment.season != .winter && precipitationKind == .none, grade: { s in
+        }, stops: stops, cars: model.settings.cars, bikes: bikeMeshes.count == RoadCyclist.looks && environment.sunElevation > -1 && environment.season != .winter && precipitationKind == .none,
+           motorcycles: ridesMotorcycles && motorcycleMeshes.count == RoadVehicles.looks, tractors: drivesTractors && tractorMeshes.count == 2 * RoadVehicles.looks, grade: { s in
             // (They ride towards the start.)
             let a = route.point(at: s - 45), b = route.point(at: s + 5)
             return ((sampler?.height(east: a.x, north: a.y) ?? 0) - (sampler?.height(east: b.x, north: b.y) ?? 0)) / 50
@@ -2240,8 +2253,20 @@ final class PlaygroundScene {
         for number in Array(carEntities.keys) where !there.contains(number) {
             carEntities.removeValue(forKey: number)?.removeFromParent()
             for wheel in bikeWheels.removeValue(forKey: number) ?? [] { hazeTargets[ObjectIdentifier(wheel)] = nil }
+            trailers.removeValue(forKey: number)?.removeFromParent()
         }
         for car in traffic.cars {
+            if car.kind == .motorcycle, carEntities[car.number] == nil {
+                guard car.look < motorcycleMeshes.count, let made = vehicle(motorcycleMeshes[car.look]) else { continue }
+                addHeadlights([RoadVehicles.motorcycleLamp], to: made)
+                carEntities[car.number] = made
+            }
+            if car.kind == .tractor, carEntities[car.number] == nil {
+                guard tractorMeshes.count == 2 * RoadVehicles.looks, let made = vehicle(tractorMeshes[car.look]), let trailer = vehicle(tractorMeshes[RoadVehicles.looks + car.number % RoadVehicles.looks]) else { continue }
+                addHeadlights(RoadVehicles.tractorLamps, to: made)
+                carEntities[car.number] = made
+                trailers[car.number] = trailer
+            }
             if car.isBike, carEntities[car.number] == nil {
                 guard let mesh = bikeMeshes[car.look]?.first, let made = vehicle(mesh), let wheelMesh else { continue }
                 bikeWheels[car.number] = [RiderMesh.frontAxle, RiderMesh.rearAxle].compactMap { axle in
@@ -2260,10 +2285,24 @@ final class PlaygroundScene {
             }
             guard let entity = carEntities[car.number] else { continue }
             // (A cyclist keeps to the edge.)
-            let half = surfaces.width(at: car.along) / 2, t = route.tangent(at: car.along), p = route.point(at: car.along) - SIMD2(t.y, -t.x) * (car.isBike ? half - 0.75 : half / 2)
-            let front = laneHeight(route: route, at: car.along - 1.3, oncoming: true), back = laneHeight(route: route, at: car.along + 1.3, oncoming: true)
-            entity.position = SIMD3(Float(p.x), Float((front + back) / 2 + surfaces.lift(at: car.along)), Float(-p.y))
-            entity.orientation = simd_quatf(angle: atan2(Float(t.x), Float(-t.y)), axis: [0, 1, 0]) * simd_quatf(angle: Float(atan2(front - back, 2.6)), axis: [1, 0, 0])
+            func pose(at s: Double, length: Double) -> (position: SIMD3<Float>, orientation: simd_quatf) {
+                let half = surfaces.width(at: s) / 2, t = route.tangent(at: s), p = route.point(at: s) - SIMD2(t.y, -t.x) * (car.isBike ? half - 0.75 : half / 2)
+                let front = laneHeight(route: route, at: s - length / 2, oncoming: true), back = laneHeight(route: route, at: s + length / 2, oncoming: true)
+                return (SIMD3(Float(p.x), Float((front + back) / 2 + surfaces.lift(at: s)), Float(-p.y)),
+                        simd_quatf(angle: atan2(Float(t.x), Float(-t.y)), axis: [0, 1, 0]) * simd_quatf(angle: Float(atan2(front - back, length)), axis: [1, 0, 0]))
+            }
+            let place = pose(at: car.along, length: 2.6)
+            entity.position = place.position
+            entity.orientation = place.orientation
+            if car.kind == .motorcycle {
+                entity.orientation = place.orientation * RoadVehicles.lean(route: route, along: car.along, speed: car.speed)
+            }
+            if let trailer = trailers[car.number] {
+                let behind = pose(at: car.along + RoadVehicles.trailer, length: 2)
+                trailer.position = behind.position
+                trailer.orientation = behind.orientation
+                setClear(trailer, car.clear)
+            }
             setClear(entity, car.clear)
             if car.isBike, let frames = bikeMeshes[car.look], frames.count == RoadCyclist.frames {
                 let frame = frames[RoadCyclist.frame(turns: car.turns)]
@@ -2281,7 +2320,7 @@ final class PlaygroundScene {
     /// The light of the cars on the road in front of them, by night and in tunnels. The surface stays for some metres and the picture slides on it.
     private func updateCarBeams(route: LocalRoute) {
         let isOn = model.settings.carBeams && model.settings.nightLights && ((environment.map { NightSky.lamps(sunElevation: $0.sunElevation) } ?? 0) > 0.3 || tunnelDark > 0.5)
-        let lit = isOn ? traffic.cars.filter { !$0.isBike && carEntities[$0.number] != nil && CarLight.clear(ahead: $0.along - distance) > 0.01 } : [], numbers = Set(lit.map(\.number))
+        let lit = isOn ? traffic.cars.filter { $0.kind == .car && carEntities[$0.number] != nil && CarLight.clear(ahead: $0.along - distance) > 0.01 } : [], numbers = Set(lit.map(\.number))
         for number in Array(carBeams.keys) where !numbers.contains(number) { carBeams.removeValue(forKey: number)?.entity.removeFromParent() }
         guard !lit.isEmpty, let sampler else { return }
         if carBeamMaterial == nil, let texture = try? makeTexture(rgba: CarLight.pixels(), width: BikeLight.columns, height: BikeLight.rows, mipmaps: true, alpha: true) {
@@ -2333,7 +2372,7 @@ final class PlaygroundScene {
     private func updateCarSpray(dt: Double) {
         carSpray.advance(dt)
         guard model.settings.carSpray, precipitationKind == .rain, tunnelDark < 0.5,
-              let car = traffic.cars.filter({ !$0.isBike && $0.along > distance - 25 && $0.along < distance + 130 }).min(by: { abs($0.along - distance - 10) < abs($1.along - distance - 10) }), let entity = carEntities[car.number] else { return }
+              let car = traffic.cars.filter({ $0.kind == .car && $0.along > distance - 25 && $0.along < distance + 130 }).min(by: { abs($0.along - distance - 10) < abs($1.along - distance - 10) }), let entity = carEntities[car.number] else { return }
         spraySide = -spraySide
         carSpray.roll(.carSpray, meters: car.speed * dt, speed: car.speed, at: entity.position + entity.orientation.act(SIMD3(spraySide * Float.random(in: 0.3...0.75), 0.05, 1.7)), forward: entity.orientation.act(SIMD3(0, 0, -1)) * 0.5)
     }
@@ -5105,7 +5144,7 @@ final class PlaygroundScene {
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight, \(aircraftLights.count(where: { $0.entity.isEnabled })) with lights" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near, \(balloons.values.flatMap(\.list).count(where: { $0.flame?.isEnabled == true })) burn" : "off"); light of \(carBeams.count) cars on the road
-        On the way: cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
+        On the way: cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), motorcycles \(settings.motorcycles ? "\(traffic.cars.count { $0.kind == .motorcycle })" : "off"), tractors \(settings.tractors ? "\(traffic.cars.count { $0.kind == .tractor })" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
         On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
         In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
