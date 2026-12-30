@@ -421,8 +421,12 @@ public enum SkyBaker {
         let sunStrength = SunLight.strength(elevation: env.sunElevation + 6)
         let greyAmount: Float = env.season == .winter ? 0.12 : 0
         let fogDimming = 1 - 0.7 * Float(sky.fog)
+        // (The glow of a high sun is small: the wide one of the evening made the whole southern sky white at midday.)
+        let wide = 1 - 0.8 * smoothstep(10, 32, Float(env.sunElevation))
 
         let clouds = sky.cloudCover > 0.001 ? CloudLook(environment: env) : nil
+        let high = layer == .clouds ? 0 : HighClouds.share(sky), highColour = clouds.map { mix($0.lit, zenith, 0.12) } ?? .zero
+        let moonShare = layer == .clouds ? 0 : NightSky.moon(sunElevation: env.sunElevation) * (1 - sky.greyness), moon = NightSky.moonDirection(sunAzimuth: env.sunAzimuth)
         for row in 0..<height {
             let elevation = 90 - 100 * Double(row) / Double(max(height - 1, 1))
             let e = Float(elevation * .pi / 180)
@@ -434,8 +438,10 @@ public enum SkyBaker {
                 let direction = SIMD3<Float>(sin(a) * cos(e), sin(e), -cos(a) * cos(e))
                 let angle = acos(min(max(simd_dot(direction, sun), -1), 1))
                 var colour = base
+                if high > 0 { colour = mix(colour, highColour, HighClouds.alpha(direction) * high) }
+                if moonShare > 0 { colour += NightSky.moonShine(angle: acos(min(max(simd_dot(direction, moon), -1), 1))) * moonShare }
                 if env.sunElevation > -6 {
-                    let glow = (0.55 * exp(-pow(angle / 0.45, 2)) + 0.25 * exp(-pow(angle / 1.1, 2))) * fogDimming
+                    let glow = (0.55 * exp(-pow(angle / 0.45, 2)) + 0.25 * exp(-pow(angle / 1.1, 2))) * wide * fogDimming
                     colour += glowColour * glow * SunLight.strength(elevation: env.sunElevation + 6)
                     if env.sunElevation > 0 {
                         // The disc (about 1.3 degrees) with a soft edge and a small bloom; fog softens it.
@@ -667,7 +673,7 @@ public enum RoadTextureBaker {
 /// The colours of plants and details: one row of colours; meshes point into it with a texture coordinate, so all
 /// of them share one material.
 public enum ObjectPalette {
-    public static let count = 63
+    public static let count = 65
     public enum Index {
         public static let trunk = 0, coniferDark = 1, coniferMid = 2, coniferLight = 3, tuft = 4, tuftLight = 5
         public static let rock = 6, rockDark = 7, flowerYellow = 8, flowerPink = 9, flowerWhite = 10
@@ -688,6 +694,8 @@ public enum ObjectPalette {
         public static let flowerBlue = 59, flowerRed = 60
         /// Water on the way (the scene puts the colour of the sky there, `shadedRGBA(puddle:)`) and the wet earth around it.
         public static let puddle = 61, wetEarth = 62
+        /// Windows with light behind them after sunset (by day like `window`), and the glass of street lamps (by day like `postWhite`).
+        public static let windowLit = 63, lampGlass = 64
     }
 
     public static func uv(_ index: Int) -> SIMD2<Float> { SIMD2((Float(index) + 0.5) / Float(count), 0.5) }
@@ -707,7 +715,8 @@ public enum ObjectPalette {
             rgb(238, 234, 224), rgb(214, 208, 194), rgb(128, 122, 114), rgb(62, 108, 70), rgb(112, 74, 50), rgb(150, 56, 46), rgb(140, 100, 66),
             rgb(206, 190, 158),
             rgb(96, 128, 214), rgb(214, 62, 56),
-            rgb(150, 160, 170), rgb(62, 50, 38)
+            rgb(150, 160, 170), rgb(62, 50, 38),
+            rgb(48, 66, 90), rgb(236, 236, 232)
         ]
         switch season {
         case .spring: c[Index.tuft] = rgb(110, 170, 70); c[Index.tuftLight] = rgb(150, 195, 90); c[Index.larch] = rgb(150, 200, 80)
@@ -721,6 +730,8 @@ public enum ObjectPalette {
         }
         return c
     }
+
+    static let windowLight = rgb(255, 204, 122), lampLight = rgb(255, 240, 205)
 
     /// `count` x 1 pixels, RGBA.
     public static func rgba(season: LiveSeason) -> [UInt8] { colors(season: season).flatMap { bytes($0) } }
@@ -756,13 +767,18 @@ public enum ObjectPalette {
 
     /// The colour table with one row per brightness (`count` x `shadeRows` pixels, RGBA); `factor` darkens everything when the sun is low.
     /// `puddle`: the colour of puddles as it is to be seen (the light of the time of day is in it already).
-    public static func shadedRGBA(season: LiveSeason, factor: Float = 1, puddle: SIMD3<Float>? = nil) -> [UInt8] {
+    /// `night`: how far the lamps and windows shine (`NightSky.lamps`); their light does not follow `factor`.
+    public static func shadedRGBA(season: LiveSeason, factor: Float = 1, puddle: SIMD3<Float>? = nil, night: Float = 0) -> [UInt8] {
         let colours = colors(season: season)
         var result: [UInt8] = []
         result.reserveCapacity(colours.count * shadeRows * 4)
         for brightness in shadeBrightness {
             for (index, colour) in colours.enumerated() {
-                if index == Index.puddle, let puddle { result += bytes(puddle) } else { result += bytes(colour * brightness * factor) }
+                var shown = colour * brightness * factor
+                if index == Index.puddle, let puddle { shown = puddle }
+                if index == Index.windowLit { shown = mix(shown, windowLight, night) }
+                if index == Index.lampGlass { shown = mix(shown, lampLight, night) }
+                result += bytes(shown)
             }
         }
         return result
@@ -785,13 +801,13 @@ public enum ObjectPalette {
     public static func figureRGBA(season: LiveSeason) -> [UInt8] { figureColors(season: season).flatMap { bytes($0) } }
 
     /// The figure's colours with one row per brightness, like `shadedRGBA` (the figure is not dimmed by the time of day, but it is shaded by
-    /// the direction of each face, so that its rounded limbs show their form).
-    public static func figureShadedRGBA(season: LiveSeason) -> [UInt8] {
+    /// the direction of each face, so that its rounded limbs show their form). Only by night it is a little darker (`factor`).
+    public static func figureShadedRGBA(season: LiveSeason, factor: Float = 1) -> [UInt8] {
         let colours = figureColors(season: season)
         var result: [UInt8] = []
         result.reserveCapacity(colours.count * shadeRows * 4)
         for brightness in shadeBrightness {
-            for colour in colours { result += bytes(colour * brightness) }
+            for colour in colours { result += bytes(colour * brightness * factor) }
         }
         return result
     }

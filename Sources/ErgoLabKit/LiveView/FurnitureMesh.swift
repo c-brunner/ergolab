@@ -20,9 +20,12 @@ public enum FurnitureMesh {
         public var labels: [SignLabel] = []
         /// The traffic lights: their lamps are not in the mesh, because they change.
         public var lights: [TrafficLight] = []
+        /// The street lamps, for their light (`LampLight`).
+        public var lamps: [LampLight.Lamp] = []
     }
 
     public static let lampHeight: Float = 6
+    static let lampArm: Float = 1.4
     public static let signalHeight: Float = 3.5
 
     public static func build(into mesh: inout MeshData, base: SIMD3<Float>, facing: SIMD2<Float>, toRoad: SIMD2<Float>, kind: FurnitureKind) {
@@ -40,9 +43,9 @@ public enum FurnitureMesh {
         case .lamp:
             mesh.addOrientedBox(base: base, right: right, forward: forward, halfRight: 0.07, halfForward: 0.07, height: lampHeight, paletteIndex: metal)
             let top = base + SIMD3(0, lampHeight - 0.1, 0)
-            mesh.addBeam(from: top, to: top + road * 1.4, width: 0.08, height: 0.08, paletteIndex: metal)
-            mesh.addOrientedBox(base: top + road * 1.4 - SIMD3(0, 0.14, 0), right: roadRight, forward: road, halfRight: 0.14, halfForward: 0.3,
-                                height: 0.14, paletteIndex: ObjectPalette.Index.postWhite)
+            mesh.addBeam(from: top, to: top + road * lampArm, width: 0.08, height: 0.08, paletteIndex: metal)
+            mesh.addOrientedBox(base: top + road * lampArm - SIMD3(0, 0.14, 0), right: roadRight, forward: road, halfRight: 0.14, halfForward: 0.3,
+                                height: 0.14, paletteIndex: ObjectPalette.Index.lampGlass)
         case .bench:
             // The seat looks at the road, the back is on the far side.
             let wood = ObjectPalette.Index.wallWood
@@ -158,6 +161,10 @@ public enum FurnitureMesh {
                   toRoad: place.toRoad, kind: item.kind)
             if item.kind == .trafficSignal, let along = route.nearest(east: item.position.x, north: item.position.y, limit: reach)?.along {
                 result.lights.append(TrafficLight(base: base, facing: place.facing, along: along))
+            }
+            if item.kind == .lamp, let along = route.nearest(east: item.position.x, north: item.position.y, limit: reach)?.along {
+                let road = simd_length(place.toRoad) > 1e-4 ? simd_normalize(place.toRoad) : SIMD2(1, 0)
+                result.lamps.append(.init(head: base + SIMD3(road.x * lampArm, lampHeight - 0.17, road.y * lampArm), along: along))
             }
             result.count += 1
         }

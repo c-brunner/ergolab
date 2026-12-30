@@ -29,6 +29,10 @@ final class PlaygroundModel {
         var cloudDetail = true
         /// Chippings and cracks on roads, rings of the rain on wet ones (`RoadDetail`).
         var roadDetail = true
+        /// Leaves that fall from the trees in autumn (`FallingLeaves`).
+        var fallingLeaves = true
+        /// Stars, a moon and the light of street lamps after sunset (`NightSky`, `LampLight`).
+        var nightLights = true
         /// Grain, stones and rock layers on the ground near the rider (`GroundDetail`).
         var groundDetail = true
         /// Test: trees, houses and the rider cast shadows on the ground and the road (`PlaygroundScene.groundMaterial`).

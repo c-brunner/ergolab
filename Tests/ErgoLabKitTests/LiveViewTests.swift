@@ -1760,8 +1760,9 @@ struct LiveBuildingTests {
     }
 
     private func windowVertices(_ mesh: MeshData) -> Int {
-        let uv = ObjectPalette.uv(ObjectPalette.Index.window)
-        return mesh.uvs.filter { $0 == uv }.count
+        // (Some have light behind them after sunset.)
+        let uvs = [ObjectPalette.uv(ObjectPalette.Index.window), ObjectPalette.uv(ObjectPalette.Index.windowLit)]
+        return mesh.uvs.filter { uvs.contains($0) }.count
     }
 
     @Test func housesGetWindowsOnEachStorey() {
@@ -1777,8 +1778,8 @@ struct LiveBuildingTests {
     @Test func windowsLookOutwardsAndStayBelowTheRoof() {
         let building = OSMBuilding(ring: rectangle(x: -6, y: -4, width: 12, depth: 8), wallHeight: 5.5, roof: .gabled)
         let mesh = BuildingMesh.build([building]) { _, _ in 0 }.mesh
-        let uv = ObjectPalette.uv(ObjectPalette.Index.window)
-        for (index, position) in mesh.positions.enumerated() where mesh.uvs[index] == uv {
+        let uvs = [ObjectPalette.uv(ObjectPalette.Index.window), ObjectPalette.uv(ObjectPalette.Index.windowLit)]
+        for (index, position) in mesh.positions.enumerated() where uvs.contains(mesh.uvs[index]) {
             #expect(position.y < 5.5 + 2.2)
             #expect(simd_dot(mesh.normals[index], SIMD3<Float>(position.x, 0, position.z)) > 0)
         }
@@ -2674,7 +2675,7 @@ struct LiveMappedWorldTests {
         for season in [LiveSeason.spring, .summer, .autumn, .winter] {
             #expect(ObjectPalette.colors(season: season).count == ObjectPalette.count)
         }
-        #expect(ObjectPalette.Index.platform == 41 && ObjectPalette.Index.roofOrange == 50 && ObjectPalette.Index.wetEarth == ObjectPalette.count - 1)
+        #expect(ObjectPalette.Index.platform == 41 && ObjectPalette.Index.roofOrange == 50 && ObjectPalette.Index.lampGlass == ObjectPalette.count - 1)
     }
 }
 
@@ -3558,14 +3559,14 @@ struct LiveBuildingColourTests {
     @Test func aTwoStoreyHouseHasWindowsOnBothFloors() {
         let building = OSMBuilding(ring: rectangle(x: -6, y: -4, width: 12, depth: 8), wallHeight: 6.3, roof: .gabled)
         let mesh = BuildingMesh.build([building]) { _, _ in 0 }.mesh
-        let window = ObjectPalette.uv(ObjectPalette.Index.window)
-        let heights = mesh.positions.indices.filter { mesh.uvs[$0] == window }.map { mesh.positions[$0].y }
+        let windows = [ObjectPalette.uv(ObjectPalette.Index.window), ObjectPalette.uv(ObjectPalette.Index.windowLit)]
+        let heights = mesh.positions.indices.filter { windows.contains(mesh.uvs[$0]) }.map { mesh.positions[$0].y }
         let lowRow = heights.contains { (y: Float) in y < 2.5 }, highRow = heights.contains { (y: Float) in y > 4.5 }
         #expect(lowRow && highRow)
         // 6.3 m is exactly two storeys, not one because of rounding.
         let three = OSMBuilding(ring: rectangle(x: -6, y: -4, width: 12, depth: 8), wallHeight: 9.2, roof: .gabled)
         let tall = BuildingMesh.build([three]) { _, _ in 0 }.mesh
-        let tallHeights = tall.positions.indices.filter { tall.uvs[$0] == window }.map { tall.positions[$0].y }
+        let tallHeights = tall.positions.indices.filter { windows.contains(tall.uvs[$0]) }.map { tall.positions[$0].y }
         let upperRow = tallHeights.contains { (y: Float) in y > 7.5 }
         #expect(upperRow)
     }

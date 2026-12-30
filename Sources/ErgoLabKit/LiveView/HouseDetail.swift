@@ -28,6 +28,9 @@ struct HouseDetail {
     static let depth = 1.1
     private static let storey = 2.9, doorHeight = 2.05, panel = 0.95
 
+    /// Whether there is light in a window after sunset: in about four of ten, and in none of every sixth house.
+    static func isLit(house: Int, window: Int) -> Bool { WallTexture.hash(house, 0, 81) > 0.17 && WallTexture.hash(house, window, 82) < 0.45 }
+
     private var side: SIMD2<Double> { SIMD2(-axis.y, axis.x) }
     private func roofHeight(_ p: SIMD2<Double>) -> Double {
         level + wall + (rise > 0 ? rise * (1 - min(abs(simd_dot(p - centre, side)) / halfWidth, 1)) : 0)
@@ -132,7 +135,8 @@ struct HouseDetail {
         // The glass doors, in front of a window's frame and sill.
         for x in doors {
             let inside = p(x, -1, 1)
-            for (half, out, top, index) in [(0.52, 0.13, Self.doorHeight + 0.07, Index.frameWhite), (0.44, 0.15, Self.doorHeight, Index.window)] {
+            let glass = Self.isLit(house: seed, window: 100 + Int(floor)) ? Index.windowLit : Index.window
+            for (half, out, top, index) in [(0.52, 0.13, Self.doorHeight + 0.07, Index.frameWhite), (0.44, 0.15, Self.doorHeight, glass)] {
                 mesh.addFlatQuad(p(x - half, out, 0), p(x + half, out, 0), p(x + half, out, top), p(x - half, out, top), uv: ObjectPalette.uv(index),
                                  awayFrom: inside)
             }
@@ -188,7 +192,8 @@ struct HouseDetail {
                 // The board at the front.
                 mesh.addFlatQuad(p(0, rim, top), p(edge, rim, low), p(edge, rim, low - 0.1), p(0, rim, top - 0.1), uv: trim, awayFrom: inside)
             }
-            for (w, out, bottom, height, index) in [(0.50, 0.02, 0.14, 0.86, Index.frameWhite), (0.41, 0.04, 0.22, 0.70, Index.window)] {
+            let glass = Self.isLit(house: seed, window: 200 + Int(place.along * place.side)) ? Index.windowLit : Index.window
+            for (w, out, bottom, height, index) in [(0.50, 0.02, 0.14, 0.86, Index.frameWhite), (0.41, 0.04, 0.22, 0.70, glass)] {
                 mesh.addFlatQuad(p(-w, front + out, foot + bottom), p(w, front + out, foot + bottom), p(w, front + out, foot + bottom + height),
                                  p(-w, front + out, foot + bottom + height), uv: ObjectPalette.uv(index), awayFrom: inside)
             }

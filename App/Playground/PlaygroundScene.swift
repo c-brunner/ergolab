@@ -48,6 +48,19 @@ final class PlaygroundScene {
     private let sky = ModelEntity()
     /// The clouds: a second, slightly smaller dome with a transparent cloud texture that turns slowly (the wind).
     private let cloudSky = ModelEntity()
+    /// Stars and moon between the two domes.
+    private let stars = ModelEntity(), moon = ModelEntity()
+    /// The light of the street lamps of each detail piece, and its material (`nil` by day).
+    private var detailLamps: [Int: ModelEntity] = [:]
+    private var lampMaterial: UnlitMaterial?
+    /// The leaves that fall in autumn: tiles like those of the rain, and the trees they fall from, by road chunk.
+    private let leavesRoot = Entity()
+    private var leafTiles: [ModelEntity] = []
+    private var leafTrees: [Int: [SIMD3<Float>]] = [:]
+    private var leafGraph: ShaderGraphMaterial?
+    private var leafProblem: String?
+    private var leafLoading = false
+    private var leafClock = 0.0, leafCheck = 0.0
     private var cloudAngle = 0.0
     private var cloudNormalMaterial: (any Material)?
     private var cloudFlashMaterial: (any Material)?
@@ -302,6 +315,9 @@ final class PlaygroundScene {
     private var detailComplete: [Int: Bool] = [:]
     private var detailBuilding: Set<Int> = []
     private var detailTileCount: [Int: Int] = [:]
+    /// How many elevation tiles have ever arrived. (Not how many there are: after a jump old ones go while new ones come, and the number can be the
+    /// same again. Houses that were built on coarse heights then hung in the air for good.)
+    private var tilesArrived = 0
     // The other roads in the distance (every usual class within 1.5 km of a 4 km window)
     private var osmFarStatus: [Int: OSMStatus] = [:]
     private var osmFarStreets: [Int: [OSMStreet]] = [:]
@@ -369,6 +385,9 @@ final class PlaygroundScene {
         root.addChild(noEnvironment)
         root.addChild(skyLight)
         sky.addChild(sunDisc)
+        sky.addChild(stars)
+        sky.addChild(moon)
+        root.addChild(leavesRoot)
         root.addChild(sky)
         root.addChild(cloudSky)
         cloudSky.isEnabled = false
@@ -656,6 +675,9 @@ final class PlaygroundScene {
         waterPieceCount = [:]
         for entity in detailEntities.values { entity.removeFromParent() }
         detailEntities = [:]
+        for entity in detailLamps.values { entity.removeFromParent() }
+        detailLamps = [:]
+        leafTrees = [:]
         for entities in detailWallEntities.values { for entity in entities { entity.removeFromParent() } }
         detailWallEntities = [:]
         for rotors in detailRotors.values { for rotor in rotors { rotor.entity.removeFromParent() } }
@@ -700,6 +722,8 @@ final class PlaygroundScene {
         configurePrecipitation(settings.weather.precipitation)
         configureStorm(on: settings.weather.hasLightning)
         updateSun(environment)
+        configureNight(environment)
+        configureLeaves()
         streamingClock = 10          // stream at once
     }
 
@@ -772,7 +796,7 @@ final class PlaygroundScene {
             mirrorColours = settings.reflections ? try? makeTexture(rgba: Array(colourTable(environment).prefix(ObjectPalette.count * 4)),
                                                                        width: ObjectPalette.count, height: 1, mipmaps: false) : nil
             objectMaterial = objectTableMaterial(environment) ?? objectSurface(texture: texture)
-            if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
+            if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season, factor: 1 - 0.45 * NightSky.stars(sunElevation: environment.sunElevation)), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
                 // Lit (sun light plus a glow), the figure still looked washed out, so it is not lit at all: the colours of its palette are drawn as
                 // they are, in sun, fog, rain and snow.
                 figureMaterial = objectSurface(texture: figureTexture)
@@ -788,7 +812,7 @@ final class PlaygroundScene {
     private func colourTable(_ environment: LiveEnvironment) -> [UInt8] {
         let light = SunLight.unlitFactor(elevation: environment.sunElevation)
         let puddle = PuddleMesh.colour(horizon: SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: environment.sky), light: light)
-        return ObjectPalette.shadedRGBA(season: environment.season, factor: light, puddle: puddle)
+        return ObjectPalette.shadedRGBA(season: environment.season, factor: light, puddle: puddle, night: NightSky.lamps(sunElevation: environment.sunElevation))
     }
 
     /// The material of the finest terrain and the road. With shadows on, `shadowShare` of its brightness comes from the sun and the rest is a glow
@@ -1331,7 +1355,7 @@ final class PlaygroundScene {
     /// The road levels around the rider: bridges and tunnels the route follows, found again when the map or the terrain changed or the rider
     /// has moved 1 km on. Sets the dimming of the sun inside a tunnel.
     private func updateRoadLevels(route: LocalRoute) {
-        let bridges = landCover?.bridges.count ?? 0, tunnels = landCover?.tunnels.count ?? 0, tiles = sampler?.tiles.count ?? 0
+        let bridges = landCover?.bridges.count ?? 0, tunnels = landCover?.tunnels.count ?? 0, tiles = tilesArrived
         var unchanged = false
         if let key = roadLevelsKey { unchanged = key.bridges == bridges && key.tunnels == tunnels && key.tiles == tiles && abs(key.centre - distance) < 1000 }
         if !unchanged {
@@ -1348,6 +1372,81 @@ final class PlaygroundScene {
             tunnelDark = dark
             sun.light.intensity = currentSunIntensity(flash: lastFlash)
         }
+    }
+
+    /// Stars and moon, and the material of the lamp light, for the time of day.
+    private func configureNight(_ environment: LiveEnvironment) {
+        let isClear = !environment.sky.hasObjectHaze && model.settings.nightLights
+        func show(_ entity: ModelEntity, _ share: Float, _ mesh: @autoclosure () -> MeshData, _ pixels: @autoclosure () -> [UInt8], _ width: Int, _ height: Int, _ name: String) {
+            entity.model = nil
+            guard isClear, share > 0.01, let resource = try? MeshResource.generate(from: [descriptor(mesh(), name: name)]),
+                  let texture = try? makeTexture(rgba: pixels(), width: width, height: height, mipmaps: false) else { return }
+            var material = UnlitMaterial()
+            material.color = .init(tint: .white, texture: .init(texture))
+            material.faceCulling = .none
+            entity.model = ModelComponent(mesh: resource, materials: [material])
+        }
+        let sun = environment.sunElevation
+        show(stars, NightSky.stars(sunElevation: sun), NightSky.starMesh(radius: 119_700), NightSky.starPixels(environment: environment), NightSky.brightnesses, NightSky.heights, "stars")
+        show(moon, NightSky.moon(sunElevation: sun), NightSky.moonMesh(direction: NightSky.moonDirection(sunAzimuth: environment.sunAzimuth), radius: 119_500),
+             NightSky.moonPixels(environment: environment), NightSky.moonSize, NightSky.moonSize, "moon")
+        lampMaterial = nil
+        let light = NightSky.lamps(sunElevation: sun)
+        guard model.settings.nightLights, light > 0.01,
+              let texture = try? makeTexture(rgba: LampLight.pixels(strength: light), width: LampLight.size * 2, height: LampLight.size, mipmaps: true, alpha: true) else { return }
+        let c = LampLight.colour
+        var material = UnlitMaterial()
+        material.color = .init(tint: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), texture: .init(texture))
+        material.blending = .transparent(opacity: .init(floatLiteral: 1))
+        material.faceCulling = .none
+        material.writesDepth = false          // (or the clear corners of one shine cut a piece out of the next)
+        lampMaterial = material
+    }
+
+    private func configureLeaves() {
+        for tile in leafTiles { tile.removeFromParent() }
+        leafTiles = []
+        guard model.settings.fallingLeaves, let environment, environment.season == .autumn else { return }
+        guard let leafGraph else { return loadLeafGraph() }
+        do {
+            var material = leafGraph
+            let colours = try makeTexture(rgba: Array(colourTable(environment).prefix(ObjectPalette.count * 4)), width: ObjectPalette.count, height: 1, mipmaps: false)
+            try material.setParameter(name: LeafGraph.coloursInput, value: .textureResource(colours))
+            material.faceCulling = .none
+            let mesh = try MeshResource.generate(from: [descriptor(FallingLeaves.mesh(), name: "leaves")])
+            leafTiles = (0..<12).map { _ in
+                let tile = ModelEntity(mesh: mesh, materials: [material])
+                tile.isEnabled = false
+                leavesRoot.addChild(tile)
+                return tile
+            }
+        } catch { leafProblem = String(describing: error) }
+    }
+
+    private func loadLeafGraph() {
+        guard !leafLoading, leafProblem == nil else { return }
+        leafLoading = true
+        Task {
+            do { leafGraph = try await ShaderGraphMaterial(named: LeafGraph.materialPath, from: Data(LeafGraph.usda().utf8)) } catch { leafProblem = String(describing: error) }
+            leafLoading = false
+            if leafGraph != nil { configureLeaves() }
+        }
+    }
+
+    /// Moves the leaves down; twice a second it is looked up again where trees are close by.
+    private func updateLeaves(dt: Double) {
+        guard !leafTiles.isEmpty else { return }
+        leafClock += dt
+        leafCheck -= dt
+        let place = camera.position(relativeTo: root), origins = PrecipitationMesh.tileOrigins(camera: place, time: leafClock, fallSpeed: FallingLeaves.fallSpeed)
+        // (A tile that has gone round to another place has to be looked up at once.)
+        if leafCheck <= 0 || zip(leafTiles, origins).contains(where: { simd_distance($0.position, $1) > 1 }) {
+            leafCheck = 0.5
+            for k in leafTrees.keys where chunks[k] == nil { leafTrees[k] = nil }
+            let near = leafTrees.values.joined().filter { abs($0.x - place.x) < 40 && abs($0.z - place.z) < 40 }
+            for (tile, shows) in zip(leafTiles, FallingLeaves.shown(origins: origins, trees: near)) { tile.isEnabled = shows && tunnelDark < 0.5 }
+        }
+        for (tile, origin) in zip(leafTiles, origins) { tile.position = origin }
     }
 
     /// The disc lies between the sky and the clouds, so clouds and mountains cover it.
@@ -1439,6 +1538,7 @@ final class PlaygroundScene {
         updateCamera(route: route, dt: dt)
         updateGroundContact(from: distanceBefore, phase: phaseBefore, dt: dt)
         updatePrecipitation(dt: dt)
+        updateLeaves(dt: dt)
         updateStorm(dt: dt)
         updateClouds(dt: dt)
         updateRotors(dt: dt)
@@ -1891,8 +1991,8 @@ final class PlaygroundScene {
             let from = Double(k) * OSMWindows.length - 800, to = Double(k + 1) * OSMWindows.length + 800
             let pieces = OSMDetails.indices(route: route, from: max(from, 0), to: to).filter { osmDetailData[$0] != nil }
             if waterComplete[k] == true, waterPieceCount[k] == pieces.count { continue }
-            if let seen = waterTileCount[k], seen == sampler.tiles.count, waterPieceCount[k] == pieces.count { continue }
-            waterTileCount[k] = sampler.tiles.count
+            if let seen = waterTileCount[k], seen == tilesArrived, waterPieceCount[k] == pieces.count { continue }
+            waterTileCount[k] = tilesArrived
             waterPieceCount[k] = pieces.count
             waterBuilding.insert(k)
             let snapshot = sampler
@@ -2211,8 +2311,8 @@ final class PlaygroundScene {
         for k in keep.sorted() {
             guard let streets = osmFarStreets[k], !streets.isEmpty else { continue }
             if farComplete[k] == true { continue }
-            if let seen = farTileCount[k], seen == sampler.tiles.count { continue }
-            farTileCount[k] = sampler.tiles.count
+            if let seen = farTileCount[k], seen == tilesArrived { continue }
+            farTileCount[k] = tilesArrived
             farBuilding.insert(k)
             let snapshot = sampler
             let started = generation
@@ -2272,8 +2372,8 @@ final class PlaygroundScene {
             guard let data = osmDetailData[j], !(data.buildings.isEmpty && data.streets.isEmpty && data.railways.isEmpty && data.bridges.isEmpty
                                                  && data.barriers.isEmpty && data.signs.isEmpty && data.wires.isEmpty && data.cliffs.isEmpty && data.boulders.isEmpty && data.furniture.isEmpty && data.polygons.isEmpty && data.landmarks.isEmpty && data.piers.isEmpty && data.destinations.isEmpty && pieceStairs[j] == nil) else { continue }
             if detailComplete[j] == true { continue }
-            if let seen = detailTileCount[j], seen == sampler.tiles.count { continue }
-            detailTileCount[j] = sampler.tiles.count
+            if let seen = detailTileCount[j], seen == tilesArrived { continue }
+            detailTileCount[j] = tilesArrived
             detailBuilding.insert(j)
             let snapshot = sampler
             let started = generation
@@ -2283,7 +2383,7 @@ final class PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment)
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, land = landCover
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
@@ -2311,6 +2411,13 @@ final class PlaygroundScene {
                 mesh.append(rocks.mesh)
                 let furniture = FurnitureMesh.build(furniture: data.furniture, route: route, heightAt: heightAt)
                 mesh.append(furniture.mesh)
+                // (A lamp near the end of a piece is in the data of both.)
+                let lamps = isNight ? furniture.lamps.filter { Int($0.along / OSMDetails.length) == j } : []
+                var lampLight = MeshData()
+                if let first = lamps.map(\.along).min(), let last = lamps.map(\.along).max() {
+                    let levels = land.map { RoadLevels.make(route: route, landCover: $0, from: first - 300, to: last + 300, heightAt: { snapshot.height(east: $0, north: $1) }) } ?? RoadLevels()
+                    lampLight = LampLight.mesh(lamps: lamps, route: route, surfaces: way, levels: levels, heightAt: heightAt)
+                }
                 let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route)
                 mesh.append(crops.mesh)
                 let landmarks = LandmarkMesh.build(landmarks: data.landmarks, route: route, spinning: true, heightAt: heightAt)
@@ -2329,7 +2436,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -2345,13 +2452,14 @@ final class PlaygroundScene {
         detailRotors[j] = nil
         for light in detailLights.removeValue(forKey: j) ?? [] { for lamp in light.lamps { lamp.removeFromParent() } }
         detailClimbs[j] = nil
+        detailLamps.removeValue(forKey: j)?.removeFromParent()
         detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
         chunkTriangles[-10_000 - j] = nil
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -2406,6 +2514,12 @@ final class PlaygroundScene {
             if !climbs.isEmpty { detailClimbs[j] = climbs }
             if !lights.isEmpty { addLights(lights, j) }
             if let lettering { addLettering(lettering, j) }
+            if !lampLight.isEmpty, let lampMaterial, let resource = try? MeshResource.generate(from: [descriptor(lampLight, name: "lamp light \(j)")]) {
+                let entity = ModelEntity(mesh: resource, materials: [lampMaterial])
+                sceneryRoot.addChild(entity)
+                detailLamps[j] = entity
+                triangles += lampLight.triangleCount
+            }
             if !lifts.isEmpty {
                 detailLifts[j] = lifts
                 assembleLifts()
@@ -2503,6 +2617,7 @@ final class PlaygroundScene {
         _ = loadedGeneration
         if let tile {
             sampler?.tiles[id] = tile
+            tilesArrived += 1
             tileStatus[id] = .loaded
         } else {
             tileStatus[id] = .failed(Date())
@@ -3032,6 +3147,7 @@ final class PlaygroundScene {
         }
         if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add(data.puddles, material, "puddles \(k)", haze: .water) }
         chunks[k] = entities
+        leafTrees[k] = data.leafTrees.isEmpty ? nil : data.leafTrees
         var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
                                  distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)
         if plants.showsNear { plants.near = addPlants(data.objects, data.trees, k) } else { plants.distant = addPlants(data.distant, data.distantTrees, k) }
@@ -3257,6 +3373,8 @@ final class PlaygroundScene {
         Road: \(settings.roadDetail ? (roadProblem ?? (roadGraphs == nil ? "loading" : "chippings and cracks")) : "plain")
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
+        Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
+        Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h

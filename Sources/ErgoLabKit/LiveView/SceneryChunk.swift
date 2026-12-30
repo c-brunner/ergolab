@@ -106,6 +106,8 @@ public struct SceneryChunkData: Sendable {
     public var distant = MeshData()
     /// The trees in `objects` and in `distant`, for the wind (`PlantDetail`).
     public var trees: [PlantDetail.Tree] = [], distantTrees: [PlantDetail.Tree] = []
+    /// The feet of the broadleaf trees, for the leaves that fall in autumn (`FallingLeaves`).
+    public var leafTrees: [SIMD3<Float>] = []
     /// Puddles on the way (`PuddleMesh`).
     public var puddles = MeshData()
     public init() {}
@@ -347,6 +349,7 @@ public enum SceneryChunk {
             }
         }
         func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool) {
+            if params.season == .autumn { data.leafTrees.append(foot) }
             tree(foot) {
                 PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full)
                 if full {

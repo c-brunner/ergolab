@@ -91,7 +91,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 |---|---|---|
 | Frame, tiles, route | `LiveViewBasics` | `LocalFrame` (local metres), `TileMath`, Terrarium decoding, `TerrainSampler`, `LocalRoute` (smoothing, `distanceToRoute`, `nearest`), `ChaseCamera` |
 | Environment | `LiveEnvironment`, `LiveNoise` | Season, snow line, tree line (1,900 m in the Alps), sun position, time of day, noise |
-| Ground, sky | `GroundBaker`, `GroundDetail` (`GroundGraph`: grain, stones and rock layers, fog by distance), `RoadDetail` (`RoadGraph`: chippings, cracks, rain rings), `SkyWeather`, `CloudDetail` (`CloudLook`, `CloudGraph`: the clouds), `CoarseTerrain` | Ground/road/sky textures as RGBA, relief shading and cast shadows, haze, holes in the coarse rings |
+| Ground, sky | `GroundBaker`, `GroundDetail` (`GroundGraph`: grain, stones and rock layers, fog by distance), `RoadDetail` (`RoadGraph`: chippings, cracks, rain rings), `NightSky` (stars, moon, `HighClouds`), `LampLight`, `FallingLeaves` (`LeafGraph`), `SkyWeather`, `CloudDetail` (`CloudLook`, `CloudGraph`: the clouds), `CoarseTerrain` | Ground/road/sky textures as RGBA, relief shading and cast shadows, haze, holes in the coarse rings |
 | Meshes, palette | `MeshBuilders`, `FigureParts` | Terrain with skirts, road ribbon, sky dome, beams, cones, lofts; `ObjectPalette` (61 colours), figure colours |
 | Route scenery | `SceneryChunk`, `RoadLevels`, `KilometreSign` | 250 m chunks: road, guard rails, plants, markers, bridges, tunnels, pavements, kilometre signs; `SceneryRules` |
 | Grass | `GrassMesh` (`GroundPicture`, `GrassGraph`) | Dense grass near the rider in the colours of the drawn ground, its moving material |
@@ -221,7 +221,9 @@ Determinism: positions, kinds, colours, storeys, shutters, chimneys all come fro
 - **Weather** (`WeatherChoice`): clear, few clouds (22 %), partly cloudy (50 %, default), overcast, fog, rain, snowfall, thunderstorm; `SkyConditions` gives sun visibility, greyness and haze per ring.
 - **Rain and snow:** no particle system; one tile 16 x 10 x 16 m with 650 streaks or 1,000 flakes, 12 entities (2 x 3 x 2 tiles) on a world grid around the camera, shifted by fall speed x time; about 31,000 triangles for rain, 48,000 for snow; road tint wet/white.
 - **Thunderstorm:** a strike every about 14 s at 600 to 6,000 m from a seed (repeatable), flash of 2 to 4 flickers (sky texture swap, sun light, screen veil up to 50 %), a jagged bolt ribbon from 1.9 km, thunder after distance / 343 s synthesised as mono samples, rain loop; sound follows Me > Workout sounds. Restrictions: mono thunder (no direction), every strike has bolt and thunder, no effect on fog and clouds, no snow settling.
-- Not done: stars, moon, shore foam, a smooth fog gradient inside a band.
+- **Night:** stars and a full moon at made-up places, opaque between the two sky domes; windows and lamp glass are palette colours that glow by the height of the sun; pools of lamp light are see-through surfaces, nothing is really lit.
+- **Pieces built on coarse heights** are built again when tiles have arrived (`tilesArrived`), not when their number differs.
+- Not done: shore foam, a smooth fog gradient inside a band.
 
 ## 11. Map objects (everything the detail query brings)
 
@@ -288,7 +290,7 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 
 **Screen stays on:** `PlaygroundView` sets `isIdleTimerDisabled` while it is on screen and restores the previous value when it goes away (no setting).
 
-`PlaygroundModel.Settings` (not stored between launches): season (auto or forced), time of day (golden hour default, custom hour), weather, road surface (fallback when the map has none), near grid step (1 = fine, default), plant density (0.1 to 1), dense grass (on), ground detail (on), leaves and wind in the trees (on), sharp clouds (on), road from close by (on), `flipV` (default on, test switch). Outside `Settings`: speed, cadence, camera mode, sport, play/pause, side map on/off, cache size limit, "Clear tile and map cache". **Always on, no switch:** land cover, glaciers, water, other roads, road surface from the map, download in advance, map turning with the direction of travel.
+`PlaygroundModel.Settings` (not stored between launches): season (auto or forced), time of day (golden hour default, custom hour), weather, road surface (fallback when the map has none), near grid step (1 = fine, default), plant density (0.1 to 1), dense grass (on), ground detail (on), leaves and wind in the trees (on), sharp clouds (on), road from close by (on), falling leaves (on), stars, moon and lamps (on), `flipV` (default on, test switch). Outside `Settings`: speed, cadence, camera mode, sport, play/pause, side map on/off, cache size limit, "Clear tile and map cache". **Always on, no switch:** land cover, glaciers, water, other roads, road surface from the map, download in advance, map turning with the direction of travel.
 
 ## 15. Measurement
 
@@ -306,7 +308,7 @@ Overlay and "Copy report": fps (average, 1 % low, worst second), memory (now and
 **Data:** public servers for light use; patchy OSM worldwide (fallback rules from altitude and slope); the Austrian priority-road sign and the end-of-town sign are not read; elevation under lakes and rivers may show the water surface.
 **Accuracy:** objects are exact only where the fine terrain (zoom 14) is drawn; a route from a routing service can lie up to 12 m beside the mapped road (offsets over 12 m are not corrected); junction patches are straight; ground colour is 20 m coarse; lake shores step by 3 m.
 **Look:** unlit only (no real light, shadows from objects only with the test switch, no normal maps; the sky in water and wet roads only with the test switch); flat roofs, dormers and towers without texture; one lane in each direction, whatever the map says (lane arrows show the lane the ride takes); only wind turbine blades, windmill sails, lift cabins and chairs, clouds, running water, the dense grass and the trees move; no level of detail for houses and map objects; no frame cap.
-**Weather:** mono thunder, rain rings only on roads, no snow settling, wind only in grass and trees (not from the map or a real forecast), no stars or moon.
+**Weather:** mono thunder, rain rings only on roads, no snow settling, wind only in grass and trees (not from the map or a real forecast); stars and moon are not the real ones, lamps light only the ground, fallen leaves do not lie on it.
 **Platform:** RealityKit's texture origin and the opacity of the clouds are unverified (device); settings are not stored between launches.
 **Release:** a wide release needs an own map extract or tile server; the App Store privacy answers and description must mention the network use; credits are built (Me > Credits and licences); open points are in `Plans/release-rights-review.md`.
 

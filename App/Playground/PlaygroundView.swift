@@ -254,6 +254,8 @@ struct PlaygroundView: View {
                 Toggle("Sharp clouds", isOn: $model.settings.cloudDetail)
                 Toggle("Road from close by (grain, cracks, rain rings)", isOn: $model.settings.roadDetail)
                 Toggle("Dense grass beside the way", isOn: $model.settings.denseGrass)
+                Toggle("Falling leaves in autumn", isOn: $model.settings.fallingLeaves)
+                Toggle("Stars, moon and lamps at night", isOn: $model.settings.nightLights)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)
 
                 HStack {

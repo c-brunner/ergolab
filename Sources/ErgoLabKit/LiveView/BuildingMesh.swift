@@ -211,7 +211,8 @@ public enum BuildingMesh {
         let roofIndex = building.roofPalette ?? [ObjectPalette.Index.roofRed, ObjectPalette.Index.roofGrey, ObjectPalette.Index.roofBrown][(seed / 4) % 3]
         let wallUV = ObjectPalette.uv(wallIndex), roofUV = ObjectPalette.uv(roofIndex)
 
-        let windowUV = ObjectPalette.uv(ObjectPalette.Index.window)
+        // Light in some of the windows after sunset, and in some houses in none.
+        let windowUV = ObjectPalette.uv(ObjectPalette.Index.window), litUV = ObjectPalette.uv(ObjectPalette.Index.windowLit)
         // Details that vary with the place: frame colour, shutters (on houses, in one of three colours), a stone plinth, floor bands.
         let trimUV = ObjectPalette.uv(ObjectPalette.Index.trimLight)
         let plinthUV = ObjectPalette.uv(ObjectPalette.Index.plinth)
@@ -334,7 +335,7 @@ public enum BuildingMesh {
                         }
                     }
                     mesh.addFlatQuad(scene(left, bottom), scene(right, bottom), scene(right, top), scene(left, top),
-                                     uv: windowUV, awayFrom: inside)
+                                     uv: HouseDetail.isLit(house: seed, window: windowCount) ? litUV : windowUV, awayFrom: inside)
                     windowCount += 1
                 }
             }

@@ -114,7 +114,9 @@ public struct CloudLook: Sendable, Equatable {
         let day = smoothstep(-8, 12, Float(env.sunElevation)), dimmed = 1 - 0.3 * sky.greyness
         let grey: Float = env.season == .winter ? 0.12 : 0
         func finished(_ c: SIMD3<Float>) -> SIMD3<Float> { mix(c, SIMD3(repeating: (c.x + c.y + c.z) / 3), grey) }
-        lit = finished(mix(glow, SIMD3(repeating: 1), 0.35) * (0.22 + 0.78 * day) * dimmed)
+        // (Long after sunset only the moon is on them: no trace of orange.)
+        let night = smoothstep(4, 11, Float(-env.sunElevation))
+        lit = finished(mix(mix(glow, SIMD3(repeating: 1), 0.35) * (0.22 + 0.78 * day), SIMD3(0.17, 0.19, 0.25), night) * dimmed)
         // (Hardly any of the blue of the sky: blue shade looks like a hole in the cloud.)
         let around = mix(colours.zenith, colours.horizon, 0.5), even = SIMD3<Float>(repeating: (around.x + around.y + around.z) / 3)
         shade = finished((mix(around, even, 0.65) * 0.8 + SIMD3(repeating: 0.05 * day)) * dimmed)
