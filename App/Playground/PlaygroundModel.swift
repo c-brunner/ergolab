@@ -33,7 +33,9 @@ final class PlaygroundModel {
         var waterShine = true
         /// Leaves that fall from the trees in autumn (`FallingLeaves`).
         var fallingLeaves = true
-        /// Stars, a moon and the light of street lamps after sunset (`NightSky`, `LampLight`).
+        /// Smoke from chimneys when it is cold (`ChimneySmoke`).
+        var chimneySmoke = true
+        /// Stars, a moon, the light of street lamps and of the bike after sunset (`NightSky`, `LampLight`, `BikeLight`).
         var nightLights = true
         /// Grain, stones and rock layers on the ground near the rider (`GroundDetail`).
         var groundDetail = true

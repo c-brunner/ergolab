@@ -114,6 +114,8 @@ public enum BuildingMesh {
         /// With `texturedWalls`: the walls, one mesh per wall colour of the palette, with texture coordinates for the tiled wall textures
         /// (`WallTexture`), and the sloping roofs, one mesh per roof colour; everything else (flat roofs, windows, doors, trim) is in `mesh`.
         public var walls: [Int: MeshData] = [:]
+        /// The tops of the chimneys (`ChimneySmoke`).
+        public var chimneys: [SIMD3<Float>] = []
         /// Buildings left out because the terrain heights there are not loaded yet.
         public var skipped = 0
     }
@@ -137,6 +139,7 @@ public enum BuildingMesh {
             if let route, touchesRoute(building, route: route, clearance: clearance) { continue }
             guard let part = parts(building, heightAt: heightAt, chimneys: chimneys, textured: texturedWalls, isOpen: isOpen) else { result.skipped += 1; continue }
             result.mesh.append(part.mesh)
+            if let top = part.chimney { result.chimneys.append(top) }
             if !part.walls.isEmpty { result.walls[part.wallIndex, default: MeshData()].append(part.walls) }
             if !part.roof.isEmpty { result.walls[part.roofIndex, default: MeshData()].append(part.roof) }
         }
@@ -166,6 +169,7 @@ public enum BuildingMesh {
         /// The slopes of the roof, likewise.
         var roof = MeshData()
         var roofIndex = 0
+        var chimney: SIMD3<Float>?
     }
 
     /// The building in its parts; `textured` puts the walls into their own mesh with coordinates for the tiled wall texture.
@@ -355,10 +359,12 @@ public enum BuildingMesh {
 
         // Chimney: a small stone box rising out of the ridge, a little off the middle (not on every house, not on L-shapes that leave
         // the outline there).
+        var smoke: SIMD3<Float>?
         if chimneys, gabled, seed % 3 != 0 {
             let reach = ring.map { abs((($0.x - cx) * ux) + (($0.y - cy) * uy)) }.max() ?? 0
             let spot = SIMD2<Double>(cx, cy) + SIMD2(ux, uy) * (reach * 0.35 * (seed % 2 == 0 ? 1 : -1))
             if PolygonTriangulator.contains(ring, spot) {
+                smoke = SIMD3(Float(spot.x), Float(level + wall + rise + 1.1), Float(-spot.y))
                 mesh.append(chimney(at: spot, base: level + wall + rise - 0.4, top: level + wall + rise + 1.1, uv: ObjectPalette.uv(ObjectPalette.Index.wallStone)))
             }
         }
@@ -444,7 +450,7 @@ public enum BuildingMesh {
                 }
             }
         }
-        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex)
+        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex, chimney: smoke)
     }
 
     /// Roofs of buildings with more corners than this (after reducing the outline) get no overhang.

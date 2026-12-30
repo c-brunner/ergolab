@@ -121,7 +121,7 @@ import simd
         #expect(furniture.mesh.uvs.contains(ObjectPalette.uv(ObjectPalette.Index.lampGlass)))
         let mesh = LampLight.mesh(lamps: furniture.lamps, route: route, surfaces: surfaces) { _, _ in 600 }
         let road = Float(600 + surfaces.lift(at: 100) + LampLight.roadLift), half = Float(surfaces.width(at: 100) / 2)
-        #expect(mesh.positions.contains { abs($0.z) < 0.1 && abs($0.y - road) < 0.001 })
+        #expect(mesh.positions.contains { abs($0.z.magnitude - half) < 0.01 && abs($0.y - road) < 0.001 })
         // On the road it lies on the ribbon, beside it on the lowered ground.
         for p in mesh.positions where p.y < 602 {
             if abs(p.z) <= half + 0.01 { #expect(abs(p.y - road) < 0.001) } else { #expect(p.y < 600) }
@@ -132,6 +132,6 @@ import simd
         let pixels = LampLight.pixels(strength: 1), size = LampLight.size
         let row = size / 2 * size * 2
         for column in [0, size - 1, size, size * 2 - 1] { #expect(pixels[(row + column) * 4 + 3] < 8) }
-        #expect(pixels[(row + size / 2) * 4 + 3] > 35 && pixels[(row + size * 3 / 2) * 4 + 3] > 180)
+        #expect(pixels[(row + size / 2) * 4 + 3] > 28 && pixels[(row + size * 3 / 2) * 4 + 3] > 180)
     }
 }

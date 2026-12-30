@@ -52,6 +52,16 @@ final class PlaygroundScene {
     private let stars = ModelEntity(), moon = ModelEntity()
     /// The light of the street lamps of each detail piece, and its material (`nil` by day).
     private var detailLamps: [Int: ModelEntity] = [:]
+    /// Smoke of the chimneys by detail piece, and its material.
+    private var detailSmoke: [Int: ModelEntity] = [:]
+    private var smokeGraph: ShaderGraphMaterial?
+    private var smokeMaterial: ShaderGraphMaterial?
+    private var smokeProblem: String?
+    private var smokeLoading = false
+    /// The beam of the bike, where its surface starts (m along the route), and the red light.
+    private let bikeBeam = ModelEntity(), tailLight = ModelEntity()
+    private var beamMaterial: UnlitMaterial?
+    private var beamStart: Double?, beamTiles = 0
     private var lampMaterial: UnlitMaterial?
     /// The leaves that fall in autumn: tiles like those of the rain, and the trees they fall from, by road chunk.
     private let leavesRoot = Entity()
@@ -418,6 +428,9 @@ final class PlaygroundScene {
         frontWheel.position = RiderMesh.frontAxle
         rearWheel.position = RiderMesh.rearAxle
         rider.addChild(frontWheel)
+        rider.addChild(tailLight)
+        bikeBeam.isEnabled = false
+        root.addChild(bikeBeam)
         rider.addChild(rearWheel)
         updateRiderModel()
 
@@ -680,7 +693,8 @@ final class PlaygroundScene {
         waterPieceCount = [:]
         for entity in detailEntities.values { entity.removeFromParent() }
         detailEntities = [:]
-        for entity in detailLamps.values { entity.removeFromParent() }
+        for entity in Array(detailLamps.values) + Array(detailSmoke.values) { entity.removeFromParent() }
+        detailSmoke = [:]
         detailLamps = [:]
         leafTrees = [:]
         for entities in detailWallEntities.values { for entity in entities { entity.removeFromParent() } }
@@ -730,6 +744,8 @@ final class PlaygroundScene {
         configureNight(environment)
         configureLeaves()
         configureShine()
+        configureBikeLight()
+        configureSmoke()
         streamingClock = 10          // stream at once
     }
 
@@ -1467,6 +1483,93 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: The light of the bike
+
+    private func configureBikeLight() {
+        beamMaterial = nil
+        beamStart = nil
+        tailLight.model = nil
+        guard model.settings.nightLights,
+              let beam = try? makeTexture(rgba: BikeLight.pixels(), width: BikeLight.columns, height: BikeLight.rows, mipmaps: true, alpha: true),
+              let glow = try? makeTexture(rgba: LampLight.pixels(strength: 1), width: LampLight.size * 2, height: LampLight.size, mipmaps: true, alpha: true) else { return }
+        func material(_ colour: SIMD3<Float>, _ texture: TextureResource) -> UnlitMaterial {
+            var material = UnlitMaterial()
+            material.color = .init(tint: UIColor(red: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1), texture: .init(texture, sampler: Self.edgeSampler))
+            material.blending = .transparent(opacity: .init(floatLiteral: 1))
+            material.faceCulling = .none
+            material.writesDepth = false
+            return material
+        }
+        beamMaterial = material(BikeLight.colour, beam)
+        if let mesh = try? MeshResource.generate(from: [descriptor(BikeLight.tailMesh(), name: "tail light")]) {
+            tailLight.model = ModelComponent(mesh: mesh, materials: [material(BikeLight.tail, glow)])
+        }
+    }
+
+    /// On after sunset and in tunnels. The surface under the beam stays where it is for some metres, the picture on it moves with the bike.
+    private func updateBikeLight(route: LocalRoute, sport: LiveSport) {
+        let light = environment.map { NightSky.lamps(sunElevation: $0.sunElevation) } ?? 0
+        let isOn = beamMaterial != nil && sport == .cycling && (light > 0.3 || tunnelDark > 0.5)
+        tailLight.isEnabled = isOn
+        guard isOn, var material = beamMaterial, let sampler else { bikeBeam.isEnabled = false; beamStart = nil; return }
+        let front = distance + BikeLight.start
+        // (Also when better heights have arrived: on the coarse ones it can lie under the road.)
+        if beamTiles != tilesArrived || beamStart.map({ front < $0 || front > $0 + BikeLight.spare }) ?? true {
+            beamTiles = tilesArrived
+            let mesh = BikeLight.mesh(from: front, route: route, surfaces: surfaces, levels: roadLevels) { sampler.height(east: $0, north: $1) }
+            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "beam")]) else { bikeBeam.isEnabled = false; return }
+            bikeBeam.model = ModelComponent(mesh: resource, materials: [material])
+            beamStart = front
+        }
+        guard let beamStart else { return }
+        bikeBeam.isEnabled = true
+        // (The offset counts from the top of the picture, the coordinates of the mesh from its bottom.)
+        material.textureCoordinateTransform = .init(offset: SIMD2(0, Float((front - beamStart) / BikeLight.reach)))
+        bikeBeam.model?.materials = [material]
+    }
+
+    // MARK: Smoke
+
+    private var smokeAmount: Float {
+        guard model.settings.chimneySmoke, let environment else { return 0 }
+        return ChimneySmoke.strength(season: environment.season, sunElevation: environment.sunElevation, precipitation: model.settings.weather.precipitation)
+    }
+
+    private func configureSmoke() {
+        smokeMaterial = nil
+        let amount = smokeAmount
+        if amount > 0, let environment {
+            guard let smokeGraph else { return loadSmokeGraph() }
+            do {
+                var material = smokeGraph
+                let sky = environment.sky, light = CGFloat(0.9 * SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)))
+                func set(_ input: SmokeGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+                try set(.colour, .color(CGColor(colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!, components: [light, light, light * 1.03, 1])!))
+                try set(.strength, .float(amount))
+                try set(.fogLength, .float(sky.hasObjectHaze ? Float(sky.hazeLength) : 5000))
+                material.writesDepth = false
+                material.faceCulling = .none
+                smokeMaterial = material
+            } catch { smokeProblem = String(describing: error) }
+        }
+        for entity in detailSmoke.values { show(smokeOf: entity) }
+    }
+
+    private func show(smokeOf entity: ModelEntity) {
+        entity.isEnabled = smokeMaterial != nil
+        if let smokeMaterial { entity.model?.materials = [smokeMaterial] }
+    }
+
+    private func loadSmokeGraph() {
+        guard !smokeLoading, smokeProblem == nil else { return }
+        smokeLoading = true
+        Task {
+            do { smokeGraph = try await ShaderGraphMaterial(named: SmokeGraph.materialPath, from: Data(SmokeGraph.usda().utf8)) } catch { smokeProblem = String(describing: error) }
+            smokeLoading = false
+            if smokeGraph != nil { configureSmoke() }
+        }
+    }
+
     private func loadLeafGraph() {
         guard !leafLoading, leafProblem == nil else { return }
         leafLoading = true
@@ -1840,6 +1943,7 @@ final class PlaygroundScene {
         let spin = simd_quatf(angle: -Float(wheelAngle.truncatingRemainder(dividingBy: 2 * .pi)), axis: [1, 0, 0])
         frontWheel.orientation = spin
         rearWheel.orientation = spin
+        updateBikeLight(route: route, sport: sport)
         if let environment { sun.look(at: rider.position, from: rider.position + environment.sunDirection * 100, relativeTo: nil) }
     }
 
@@ -2438,7 +2542,7 @@ final class PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, land = landCover
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, land = landCover, smokes = smokeAmount > 0
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
@@ -2473,6 +2577,7 @@ final class PlaygroundScene {
                     let levels = land.map { RoadLevels.make(route: route, landCover: $0, from: first - 300, to: last + 300, heightAt: { snapshot.height(east: $0, north: $1) }) } ?? RoadLevels()
                     lampLight = LampLight.mesh(lamps: lamps, route: route, surfaces: way, levels: levels, heightAt: heightAt)
                 }
+                let smoke = smokes ? ChimneySmoke.mesh(chimneys: houses.chimneys, near: route) : MeshData()
                 let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route)
                 mesh.append(crops.mesh)
                 let landmarks = LandmarkMesh.build(landmarks: data.landmarks, route: route, spinning: true, heightAt: heightAt)
@@ -2491,7 +2596,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, smoke, lettering, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -2508,13 +2613,14 @@ final class PlaygroundScene {
         for light in detailLights.removeValue(forKey: j) ?? [] { for lamp in light.lamps { lamp.removeFromParent() } }
         detailClimbs[j] = nil
         detailLamps.removeValue(forKey: j)?.removeFromParent()
+        detailSmoke.removeValue(forKey: j)?.removeFromParent()
         detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
         chunkTriangles[-10_000 - j] = nil
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -2574,6 +2680,15 @@ final class PlaygroundScene {
                 sceneryRoot.addChild(entity)
                 detailLamps[j] = entity
                 triangles += lampLight.triangleCount
+            }
+            if !smoke.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(smoke, name: "smoke \(j)")]) {
+                let entity = ModelEntity(mesh: resource, materials: [])
+                entity.model?.boundsMargin = ChimneySmoke.margin
+                entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                sceneryRoot.addChild(entity)
+                detailSmoke[j] = entity
+                show(smokeOf: entity)
+                triangles += smoke.triangleCount
             }
             if !lifts.isEmpty {
                 detailLifts[j] = lifts
@@ -3430,7 +3545,8 @@ final class PlaygroundScene {
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
-        Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces")" : "off")
+        Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
+        Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h

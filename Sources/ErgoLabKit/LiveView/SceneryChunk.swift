@@ -471,6 +471,7 @@ public enum SceneryChunk {
                 let foot = scenePoint(position, h, sink: 0.05)
                 data.objects.addBeam(from: foot, to: foot + SIMD3<Float>(0, 0.75, 0), width: 0.09, height: 0.09, paletteIndex: ObjectPalette.Index.postWhite)
                 data.objects.addBeam(from: foot + SIMD3<Float>(0, 0.75, 0), to: foot + SIMD3<Float>(0, 1.0, 0), width: 0.09, height: 0.09, paletteIndex: ObjectPalette.Index.postRed)
+                data.objects.addBeam(from: foot + SIMD3<Float>(0, 0.8, 0), to: foot + SIMD3<Float>(0, 0.95, 0), width: 0.1, height: 0.1, paletteIndex: ObjectPalette.Index.reflector)
             }
         }
 

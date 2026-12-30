@@ -673,7 +673,7 @@ public enum RoadTextureBaker {
 /// The colours of plants and details: one row of colours; meshes point into it with a texture coordinate, so all
 /// of them share one material.
 public enum ObjectPalette {
-    public static let count = 65
+    public static let count = 66
     public enum Index {
         public static let trunk = 0, coniferDark = 1, coniferMid = 2, coniferLight = 3, tuft = 4, tuftLight = 5
         public static let rock = 6, rockDark = 7, flowerYellow = 8, flowerPink = 9, flowerWhite = 10
@@ -696,6 +696,8 @@ public enum ObjectPalette {
         public static let puddle = 61, wetEarth = 62
         /// Windows with light behind them after sunset (by day like `window`), and the glass of street lamps (by day like `postWhite`).
         public static let windowLit = 63, lampGlass = 64
+        /// The reflector of a marker post: like `postRed` by day, bright in the light of the bike by night.
+        public static let reflector = 65
     }
 
     public static func uv(_ index: Int) -> SIMD2<Float> { SIMD2((Float(index) + 0.5) / Float(count), 0.5) }
@@ -716,7 +718,7 @@ public enum ObjectPalette {
             rgb(206, 190, 158),
             rgb(96, 128, 214), rgb(214, 62, 56),
             rgb(150, 160, 170), rgb(62, 50, 38),
-            rgb(48, 66, 90), rgb(236, 236, 232)
+            rgb(48, 66, 90), rgb(236, 236, 232), rgb(205, 40, 40)
         ]
         switch season {
         case .spring: c[Index.tuft] = rgb(110, 170, 70); c[Index.tuftLight] = rgb(150, 195, 90); c[Index.larch] = rgb(150, 200, 80)
@@ -731,7 +733,7 @@ public enum ObjectPalette {
         return c
     }
 
-    static let windowLight = rgb(255, 204, 122), lampLight = rgb(255, 240, 205)
+    static let windowLight = rgb(255, 204, 122), lampLight = rgb(255, 240, 205), reflectorLight = rgb(255, 150, 92)
 
     /// `count` x 1 pixels, RGBA.
     public static func rgba(season: LiveSeason) -> [UInt8] { colors(season: season).flatMap { bytes($0) } }
@@ -778,6 +780,7 @@ public enum ObjectPalette {
                 if index == Index.puddle, let puddle { shown = puddle }
                 if index == Index.windowLit { shown = mix(shown, windowLight, night) }
                 if index == Index.lampGlass { shown = mix(shown, lampLight, night) }
+                if index == Index.reflector { shown = mix(shown, reflectorLight, night) }
                 result += bytes(shown)
             }
         }
