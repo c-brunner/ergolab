@@ -98,6 +98,8 @@ public enum BurnerFlame {
 public enum CarLight {
     public static let reach = 42.0, start = 2.4, spare = 60.0
     static let halfWidth = 4.6
+    /// 0 ... 1: how much of the 24 m around a car lies in a tunnel. By day only that lets its light be seen, wherever the rider is.
+    public static func inTunnel(along: Double, isTunnel: (Double) -> Bool) -> Float { Float((0...16).count { isTunnel(along - 12 + Double($0) * 1.5) }) / 17 }
     /// From how far on the light on the road is seen (m).
     public static func clear(ahead: Double) -> Float { smoothstep(280, 220, Float(ahead)) }
 

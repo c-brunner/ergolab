@@ -672,6 +672,8 @@ Cost in the simulator: not measurable (6.7 to 7.2 ms a frame with and without).
 - **Seeds** (`Floaters`): small white dots that drift 9 m with the wind over meadows of the map, in spring and summer, dry and by day. They look equally small near and far. One mesh, made on another thread every 9 m. The graph `FloaterGraph` moves seeds and moths and turns them to the eye. *Limits:* the wind always blows to the east; bats do not avoid single trees.
 
 **Turning wheels and snow behind cars (30 Dec 2026, `RoadTraffic.wheel`, `GroundPuffKind.carSnow`; seen in the simulator, not on a device).** The four wheels of a car are entities of their own with five light spokes and turn with the way of the car (switch, on; off: they are part of the car as before). Behind the nearest car snow whirls up where the road lies above the snow line (by the height of the car, not of the rider) and in snowfall; in rain it is water as before; nothing in a tunnel (switch "Spray and snow behind cars"). No dust: cars only drive on asphalt. *Limits:* the wheels of motorcycles and tractors do not turn; only one car at a time throws something up.
+
+**Light of cars by day (30 Dec 2026).** By day a car lights the road only while it is in a tunnel itself (`CarLight.inTunnel`, the share of the 24 m around it) and the rider is in the dark too. Before, the darkness around the rider alone decided, so a car in full daylight lit the road when the rider was just leaving a tunnel.
 - **Known limits of the spike:** no runner figure, no OpenStreetMap data, no HUD, no fps cap, texture orientation is switchable because RealityKit's texture origin was not verified, nothing was run on a device when this was written (CI only compiles and runs the logic tests).
 
 ## 10. Risks & open questions

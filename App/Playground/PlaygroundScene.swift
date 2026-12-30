@@ -2472,8 +2472,9 @@ final class PlaygroundScene {
             guard let beam = carBeams[car.number] else { continue }
             material.textureCoordinateTransform = .init(offset: SIMD2(0, Float((beam.start - front) / CarLight.reach)))
             beam.entity.model?.materials = [material]
-            // (By day only in a tunnel, coming up with its darkness.)
-            setClear(beam.entity, car.clear * CarLight.clear(ahead: car.along - distance) * max(lamps, min(max(Float(tunnelDark) * 2 - 1, 0), 1)))
+            // (By day only when the car is in a tunnel and the rider too, coming up with the darkness.)
+            let share = lamps > 0.99 ? 1 : max(lamps, min(max(Float(tunnelDark) * 2 - 1, 0), 1) * CarLight.inTunnel(along: car.along) { roadLevels.resolve(at: $0, ground: 0).mode == .tunnel })
+            setClear(beam.entity, car.clear * CarLight.clear(ahead: car.along - distance) * share)
         }
     }
 

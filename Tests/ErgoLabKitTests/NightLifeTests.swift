@@ -42,6 +42,11 @@ import simd
         #expect(BurnerFlame.glow(sunElevation: 2) > BurnerFlame.glow(sunElevation: 20) && HotAirBalloons.clear(away: 3400) == 0 && HotAirBalloons.clear(away: 1000) == 1)
     }
 
+    @Test func byDayACarLightsTheRoadOnlyInATunnel() {
+        let tunnel = 100.0...160, shares = stride(from: 60.0, through: 200, by: 1).map { CarLight.inTunnel(along: $0, isTunnel: tunnel.contains) }
+        #expect(shares.first == 0 && shares.last == 0 && shares[70] == 1 && zip(shares, shares.dropFirst()).allSatisfy { abs($0 - $1) < 0.13 })
+    }
+
     @Test func theLightOfACarLiesInItsLaneTowardsTheRider() {
         let route = SkyAndShoreTests.long, surfaces = RouteSurfaces(fallback: .asphalt)
         let mesh = CarLight.mesh(from: 500, route: route, surfaces: surfaces, levels: RoadLevels()) { _, _ in 100 }
