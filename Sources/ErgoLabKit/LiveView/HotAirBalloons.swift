@@ -69,6 +69,9 @@ public enum HotAirBalloons {
         return balloon.start + balloon.way * t + SIMD3(0, 9 * sin(t * 0.02 + balloon.own * 6), 0)
     }
 
+    /// It comes out of the haze and goes into it again.
+    public static func clear(away: Float, age: Double = 60) -> Float { smoothstep(3300, 2700, away) * smoothstep(0, 3, Float(age)) }
+
     /// The colours of the gores of a look.
     static func colours(_ look: Int) -> [Int] {
         typealias I = ObjectPalette.Index

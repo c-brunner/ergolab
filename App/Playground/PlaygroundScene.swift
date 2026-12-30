@@ -57,10 +57,12 @@ final class PlaygroundScene {
     private var farGraph: ShaderGraphMaterial?, farLoading = false, farProblem: String?
     /// Rainbow, aircraft with trails, balloons by piece of the way. The trails are drawn before the clouds, which cover them.
     private let rainbow = ModelEntity(), skyOrder = ModelSortGroup(depthPass: nil)
+    private var aircraftLights: [(entity: Entity, flash: ModelEntity)] = []
     private var aircraft: [ModelEntity] = [], flightClock = 260.0
     /// Oncoming cars (`RoadTraffic`): the simulation, what is drawn, and what is looked up now and then: the usable stretch, roundabouts by detail piece.
     private var traffic = RoadTraffic(), carEntities: [Int: ModelEntity] = [:], carMeshes: [Int: MeshResource] = [:]
     /// The cyclists among them: frames of the legs by look, the wheels of each, the spray behind the nearest car.
+    private var carBeams: [Int: (entity: ModelEntity, start: Double, tiles: Int)] = [:], carBeamMaterial: UnlitMaterial?
     private var bikeMeshes: [Int: [MeshResource]] = [:], bikesBuilding = false, bikeWheels: [Int: [ModelEntity]] = [:], carSpray = GroundPuffs(), spraySide: Float = 1
     /// Snow that drifts over the road, and leaves behind the wheel.
     private var drift = SnowDrift(), driftEntities: [ModelEntity] = [], driftMaterials: [UnlitMaterial] = [], driftOpen = false, driftCheck = 0.0
@@ -87,7 +89,8 @@ final class PlaygroundScene {
     private var meteorClock = 30.0, meteorSlot = Int.min, meteorAhead = 0.0, meteorsFall = false
     /// Processor time of `step` (ms a frame): the mean of the last half second, the mean since the last change of settings, the longest frame of the half second.
     private var stepTime = (sum: 0.0, frames: 0, longest: 0.0), stepText = "-"
-    private var balloons: [Int: (since: Double, list: [(entity: ModelEntity, balloon: HotAirBalloons.Balloon)])] = [:]
+    private var balloons: [Int: (since: Double, list: [(entity: ModelEntity, flame: ModelEntity?, balloon: HotAirBalloons.Balloon)])] = [:]
+    private var flame: (mesh: MeshResource, material: UnlitMaterial)?
     private var balloonMeshes: [MeshResource] = [], balloonClock = 0.0, balloonCheck = 0.0
     /// Boats by window of the map, and the animals of the chunks near the rider (`HerdLife`) with the parts that move.
     /// Paragliders by piece of the way, and the shine of the sun in front of the eye.
@@ -1735,6 +1738,7 @@ final class PlaygroundScene {
     private func configureAircraft(_ environment: LiveEnvironment) {
         for entity in aircraft { entity.removeFromParent() }
         aircraft = []
+        configureAircraftLights(environment)
         guard model.settings.aircraft, HighFlight.flies(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation) else { return }
         // Up there the light is that of a higher sun, and by day the air in between makes it pale.
         let light = SunLight.color(elevation: environment.sunElevation + 6), colour = simd_mix(light, SIMD3(repeating: 1), SIMD3(repeating: 0.35))
@@ -1755,6 +1759,35 @@ final class PlaygroundScene {
             entity.isEnabled = false
             root.addChild(entity)
             aircraft.append(entity)
+        }
+    }
+
+    /// By night only the lamps of the airliners are seen.
+    private func configureAircraftLights(_ environment: LiveEnvironment) {
+        for one in aircraftLights { one.entity.removeFromParent() }
+        aircraftLights = []
+        guard model.settings.aircraft, model.settings.aircraftLights, AircraftLights.show(sunElevation: environment.sunElevation, sky: environment.sky),
+              let texture = try? makeTexture(rgba: RoadTraffic.shine(), width: RoadTraffic.shineSize, height: RoadTraffic.shineSize, mipmaps: true, alpha: true) else { return }
+        let share = AircraftLights.strength(sunElevation: environment.sunElevation)
+        let lamps = AircraftLights.Lamp.allCases.compactMap { lamp -> (mesh: MeshResource, material: UnlitMaterial)? in
+            guard let mesh = try? MeshResource.generate(from: [descriptor(AircraftLights.mesh(lamp), name: "aircraft lamp")]) else { return nil }
+            var material = seeThrough(texture)
+            let c = AircraftLights.colour(lamp)
+            material.color.tint = UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
+            material.blending = .transparent(opacity: .init(floatLiteral: share))
+            return (mesh, material)
+        }
+        guard lamps.count == AircraftLights.Lamp.allCases.count else { return }
+        for _ in 0..<4 {
+            let plane = Entity(), parts = lamps.map { ModelEntity(mesh: $0.mesh, materials: [$0.material]) }
+            for part in parts {
+                part.components.set(ModelSortGroupComponent(group: skyOrder, order: 0))
+                part.components.set(DynamicLightShadowComponent(castsShadow: false))
+                plane.addChild(part)
+            }
+            plane.isEnabled = false
+            root.addChild(plane)
+            aircraftLights.append((plane, parts[AircraftLights.Lamp.flash.rawValue]))
         }
     }
 
@@ -1789,6 +1822,7 @@ final class PlaygroundScene {
         for piece in balloons.values { for one in piece.list { one.entity.removeFromParent() } }
         balloons = [:]
         balloonMeshes = []
+        flame = nil
         balloonCheck = 0
     }
 
@@ -1796,9 +1830,22 @@ final class PlaygroundScene {
         let eye = camera.position(relativeTo: root), isOutside = tunnelDark < 0.5
         rainbow.position = eye
         updateMeteors(dt: dt, eye: eye)
-        if !aircraft.isEmpty {
+        if !aircraft.isEmpty || !aircraftLights.isEmpty {
             flightClock += dt
             let flights = HighFlight.flights(time: flightClock)
+            for (k, one) in aircraftLights.enumerated() {
+                one.entity.isEnabled = k < flights.count && isOutside
+                guard k < flights.count else { continue }
+                one.entity.position = eye
+                one.entity.components.set(OpacityComponent(opacity: flights[k].clear))
+                for (part, lamp) in zip(one.entity.children, AircraftLights.Lamp.allCases) {
+                    let place = AircraftLights.place(lamp, flight: flights[k])
+                    part.position = place.position
+                    part.orientation = place.orientation
+                    part.scale = SIMD3(repeating: place.scale)
+                }
+                one.flash.isEnabled = AircraftLights.flashes(number: flights[k].number, time: flightClock)
+            }
             for (k, entity) in aircraft.enumerated() {
                 entity.isEnabled = k < flights.count && isOutside
                 guard k < flights.count else { continue }
@@ -1813,8 +1860,11 @@ final class PlaygroundScene {
             balloonCheck = 2
             let fly = model.settings.balloons && HotAirBalloons.fly(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation)
             let wanted = fly ? HotAirBalloons.pieces(at: distance, total: route.totalMeters) : []
-            for k in Array(balloons.keys) where !wanted.contains(k) { for one in balloons.removeValue(forKey: k)?.list ?? [] { one.entity.removeFromParent() } }
-            if fly, balloonMeshes.isEmpty { balloonMeshes = (0..<HotAirBalloons.looks).compactMap { try? MeshResource.generate(from: [figureDescriptor(HotAirBalloons.mesh(look: $0), name: "balloon \($0)")]) } }
+            for k in Array(balloons.keys) where !wanted.contains(k) && (!fly || balloons[k]!.list.allSatisfy { HotAirBalloons.clear(away: simd_distance($0.entity.position, rider.position)) < 0.01 }) { for one in balloons.removeValue(forKey: k)?.list ?? [] { one.entity.removeFromParent() } }
+            if fly, balloonMeshes.isEmpty { buildAnimalMeshes("balloon", into: \.balloonMeshes) { (0..<HotAirBalloons.looks).map(HotAirBalloons.mesh) } }
+            if fly, flame == nil, model.settings.burnerFlames,
+               let texture = try? makeTexture(rgba: BurnerFlame.pixels(glow: BurnerFlame.glow(sunElevation: environment.sunElevation)), width: BurnerFlame.width, height: BurnerFlame.rows, mipmaps: true, alpha: true),
+               let mesh = try? MeshResource.generate(from: [descriptor(BurnerFlame.mesh(), name: "flame")]) { flame = (mesh, seeThrough(texture)) }
             for k in wanted where balloons[k] == nil && balloonMeshes.count == HotAirBalloons.looks {
                 guard let list = HotAirBalloons.balloons(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1, zoom: 12) }) else { continue }
                 balloons[k] = (balloonClock, list.map { balloon in
@@ -1822,11 +1872,29 @@ final class PlaygroundScene {
                     entity.components.set(DynamicLightShadowComponent(castsShadow: false))
                     entity.orientation = simd_quatf(angle: balloon.own * 6, axis: [0, 1, 0])
                     sceneryRoot.addChild(entity)
-                    return (entity, balloon)
+                    let fire = flame.map { ModelEntity(mesh: $0.mesh, materials: [$0.material]) }
+                    if let fire {
+                        fire.components.set(DynamicLightShadowComponent(castsShadow: false))
+                        fire.isEnabled = false
+                        entity.addChild(fire)
+                    }
+                    return (entity, fire, balloon)
                 })
             }
         }
-        for piece in balloons.values { for one in piece.list { one.entity.position = HotAirBalloons.position(one.balloon, time: balloonClock - piece.since) } }
+        for piece in balloons.values {
+            for one in piece.list {
+                let time = balloonClock - piece.since
+                one.entity.position = HotAirBalloons.position(one.balloon, time: time)
+                let clear = HotAirBalloons.clear(away: simd_distance(one.entity.position, rider.position), age: time)
+                one.entity.isEnabled = clear > 0.005
+                setClear(one.entity, clear)
+                guard let fire = one.flame else { continue }
+                let burns = BurnerFlame.burns(one.balloon, time: time)
+                fire.isEnabled = burns > 0.01
+                if burns > 0.01 { fire.components.set(OpacityComponent(opacity: burns)) }
+            }
+        }
     }
 
     // MARK: Paragliders and the glare of the sun
@@ -2089,6 +2157,9 @@ final class PlaygroundScene {
     private func clearTraffic() {
         for entity in carEntities.values { entity.removeFromParent() }
         carEntities = [:]
+        for beam in carBeams.values { beam.entity.removeFromParent() }
+        carBeams = [:]
+        carBeamMaterial = nil
         bikeWheels = [:]
         carSpray.reset()
         clearRoadBits()
@@ -2201,9 +2272,42 @@ final class PlaygroundScene {
                 for wheel in bikeWheels[car.number] ?? [] { wheel.orientation = spin }
             }
         }
+        updateCarBeams(route: route)
         lastGround = keptGround
         updateCarSpray(dt: dt)
         if bikeMeshes.isEmpty, model.settings.cyclists, carStretch != nil { buildCyclists() }
+    }
+
+    /// The light of the cars on the road in front of them, by night and in tunnels. The surface stays for some metres and the picture slides on it.
+    private func updateCarBeams(route: LocalRoute) {
+        let isOn = model.settings.carBeams && model.settings.nightLights && ((environment.map { NightSky.lamps(sunElevation: $0.sunElevation) } ?? 0) > 0.3 || tunnelDark > 0.5)
+        let lit = isOn ? traffic.cars.filter { !$0.isBike && carEntities[$0.number] != nil && CarLight.clear(ahead: $0.along - distance) > 0.01 } : [], numbers = Set(lit.map(\.number))
+        for number in Array(carBeams.keys) where !numbers.contains(number) { carBeams.removeValue(forKey: number)?.entity.removeFromParent() }
+        guard !lit.isEmpty, let sampler else { return }
+        if carBeamMaterial == nil, let texture = try? makeTexture(rgba: CarLight.pixels(), width: BikeLight.columns, height: BikeLight.rows, mipmaps: true, alpha: true) {
+            carBeamMaterial = seeThrough(texture)
+            carBeamMaterial?.color.tint = UIColor(red: 1, green: 0.95, blue: 0.84, alpha: 1)
+        }
+        guard var material = carBeamMaterial else { return }
+        var isBuilt = false
+        for car in lit {
+            let front = car.along - CarLight.start
+            // (One new surface in a frame at most.)
+            if carBeams[car.number].map({ front > $0.start || front < $0.start - CarLight.spare || $0.tiles != tilesArrived }) ?? true, !isBuilt {
+                isBuilt = true
+                let mesh = CarLight.mesh(from: front, route: route, surfaces: surfaces, levels: roadLevels) { sampler.height(east: $0, north: $1) }
+                guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "car beam")]) else { continue }
+                let entity = carBeams[car.number]?.entity ?? ModelEntity()
+                entity.model = ModelComponent(mesh: resource, materials: [material])
+                entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                if entity.parent == nil { sceneryRoot.addChild(entity) }
+                carBeams[car.number] = (entity, front, tilesArrived)
+            }
+            guard let beam = carBeams[car.number] else { continue }
+            material.textureCoordinateTransform = .init(offset: SIMD2(0, Float((beam.start - front) / CarLight.reach)))
+            beam.entity.model?.materials = [material]
+            setClear(beam.entity, car.clear * CarLight.clear(ahead: car.along - distance))
+        }
     }
 
     /// The legs of the cyclists in all colours: on another thread, one after the other, before the first one comes.
@@ -5000,7 +5104,7 @@ final class PlaygroundScene {
         At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
-        In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
+        In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight, \(aircraftLights.count(where: { $0.entity.isEnabled })) with lights" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near, \(balloons.values.flatMap(\.list).count(where: { $0.flame?.isEnabled == true })) burn" : "off"); light of \(carBeams.count) cars on the road
         On the way: cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
         On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
         In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")

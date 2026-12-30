@@ -17,17 +17,19 @@ public enum BikeLight {
     public static let tailPlace = SIMD3<Float>(0, 0.84, 0.27)
 
     /// White with the beam as its opacity: the last row is nearest to the bike (`uv.y` = 0 is the bottom of a picture).
-    public static func pixels() -> [UInt8] {
+    public static func pixels() -> [UInt8] { pixels(reach: reach, halfWidth: halfWidth, strength: 0.24, narrow: 0.5) }
+    /// `narrow`: half the width of the beam where it begins (m).
+    static func pixels(reach: Double, halfWidth: Double, strength: Float, narrow: Float) -> [UInt8] {
         var pixels: [UInt8] = []
         for row in 0..<rows {
             let d = (1 - (Float(row) + 0.5) / Float(rows)) * Float(reach)
             for column in 0..<columns {
-                let x = ((Float(column) + 0.5) / Float(columns) * 2 - 1) * Float(halfWidth), wide = 0.5 + 0.085 * d, side = x / wide
+                let x = ((Float(column) + 0.5) / Float(columns) * 2 - 1) * Float(halfWidth), wide = narrow + 0.085 * d, side = x / wide
                 // Brightest a few metres ahead, with a soft end; a little stray light beside the beam.
                 let along = min(d / 4, 1) * pow(max(1 - d / Float(reach), 0), 1.3)
                 let across = 0.9 * exp(-side * side) + 0.1 * exp(-side * side / 5)
                 let edge = min(max((Float(halfWidth) - abs(x)) / 1.2, 0), 1)
-                pixels += [255, 255, 255, UInt8(min(0.24 * along * across * edge, 1) * 255)]
+                pixels += [255, 255, 255, UInt8(min(strength * along * across * edge, 1) * 255)]
             }
         }
         return pixels

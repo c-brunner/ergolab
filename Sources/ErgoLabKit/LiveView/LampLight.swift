@@ -15,8 +15,8 @@ public enum LampLight {
     }
 
     static let radius = 8.5, shine: Float = 1.3
-    /// Above the road (it has the same triangles) and above the ground.
-    static let roadLift = 0.05, groundLift = 0.12
+    /// Above the road (it has the same triangles; the patch of a joining street can stand out of it by some centimetres and hid the light) and above the ground.
+    static let roadLift = 0.14, groundLift = 0.12
     public static let colour = SIMD3<Float>(1, 0.84, 0.56)
     public static let size = 64
 
