@@ -163,7 +163,7 @@ public enum FloaterGraph {
                                                       "float in3 -> " + b.plus(south, b.times(over(dx, flat), b.times(across, -1)))])
         let far = length(b.times(b.plus(x, -0.5), 2), b.times(b.plus(y, -0.5), 2)), dot = not(step(far, kind == .seeds ? 0.1 : 0.25, 1))
         // (None right before the eye, where a dot would be a disc.)
-        let distance = b.times(step(flat, 3, 7), not(step(flat, reach * 0.6, reach)))
+        let distance = b.times(step(flat, kind == .seeds ? 3 : 1.2, kind == .seeds ? 7 : 2.5), not(step(flat, reach * 0.6, reach)))
         let opacity = b.clamp(b.times(b.times(b.times(dot, shown), distance), 0.9), 0, 1)
         let colour = b.colour("ND_combine3_color3", ["float in1 -> \(light)", "float in2 -> " + b.times(light, kind == .seeds ? 0.98 : 0.86), "float in3 -> " + b.times(light, kind == .seeds ? 0.93 : 0.62)])
         let vertex = b.add("ND_realitykit_geometrymodifier_2_0_vertexshader", [("token", "out")], ["float3 modelPositionOffset -> \(offset)"]) + "out"

@@ -31,8 +31,8 @@ import simd
         let things = [OSMLandmark(position: SIMD2(100, 200), kind: .windTurbine, height: 90), OSMLandmark(position: SIMD2(150, 200), kind: .tower, height: 60), OSMLandmark(position: SIMD2(200, 200), kind: .tower, height: 12),
                       OSMLandmark(position: SIMD2(250, 200), kind: .waterTower, height: 50), OSMLandmark(position: SIMD2(280, 200), kind: .tower)]
         let result = LandmarkMesh.build(landmarks: things, route: route, spinning: true) { _, _ in 500 }
-        #expect(result.beacons.count == 2 && result.count == 5)
-        #expect(result.beacons.map { ($0.y - 500).rounded() } == [92, 61] && result.beacons.map(\.x) == [100, 150])
+        #expect(result.beacons.count == 3 && result.count == 5)
+        #expect(result.beacons.map { ($0.y - 500).rounded() } == [92, 61, 36] && result.beacons.map(\.x) == [100, 150, 280])
         let on = (0..<300).map { WarningLights.glow(time: Double($0) / 100) }
         #expect(on.max() == 1 && on.min() == 0 && on.count(where: { $0 > 0.5 }) > 130 && on.count(where: { $0 > 0.5 }) < 170)
         #expect(WarningLights.show(sunElevation: -10) && !WarningLights.show(sunElevation: 10) && WarningLights.size(away: 10) == 1.1 && WarningLights.size(away: 2000) == 13)

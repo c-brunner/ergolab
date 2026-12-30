@@ -663,7 +663,7 @@ Cost in the simulator: not measurable (6.7 to 7.2 ms a frame with and without).
 
 **Ring around the sun and the moon, warning lights, lamps in fog (30 Dec 2026, `SkyLights`; seen in the simulator, not on a device).** Three switches, all on.
 - **Ring** (`SkyHalo`): 22 degrees around the sun by day and the full moon by night, only with thin high clouds (weather "partly cloudy"), dry and without fog; stronger where the high clouds are dense, reddish inside (moonlight: hardly). It stands 118 km away in the sorting group of the sky, so the other clouds and the mountains cover it.
-- **Warning lights** (`WarningLights`): a red lamp on wind turbines, and on masts and chimneys whose height is in the map and at least 35 m, on and off together every 1.5 s, by night. `LandmarkMesh.Result.beacons` holds the places; the lamps face the eye and never look smaller than a bright star; fog dims them.
+- **Warning lights** (`WarningLights`): a red lamp on wind turbines, and on masts and chimneys that are drawn at least 35 m high (without a height in the map a mast is drawn 35 m, a chimney 40 m high, so these have one too), on and off together every 1.5 s, by night. `LandmarkMesh.Result.beacons` holds the places; the lamps face the eye and never look smaller than a bright star; fog dims them.
 - **Lamps in fog** (`FogGlow`): a soft ball of light of 4 m around street lamps and 2 m around the lamps of vehicles, by night and in fog. A graph draws it and fades it out between 26 and 4 m from the eye, or it would fill the picture beside a lamp. *Limit:* the balls stand across the way, seen from the side they are flat.
 
 **Bats, moths and floating seeds (30 Dec 2026, `SmallFliers`; seen in the simulator, not on a device).** Three switches, all on.
