@@ -66,6 +66,8 @@ final class PlaygroundModel {
         var bats = true, seeds = true, moths = true
         /// The ring around the sun and the moon (`SkyHalo`), red lamps on masts (`WarningLights`), light around lamps in fog (`FogGlow`).
         var skyHalo = true, warningLights = true, fogGlow = true
+        /// Crystals that glint on snow (`SnowGlints`), icicles under the eaves (`Icicles`), snow that slides off conifers (`SnowSlides`).
+        var snowGlints = true, icicles = true, snowSlides = true
         var aircraftLights = true, burnerFlames = true, carBeams = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true

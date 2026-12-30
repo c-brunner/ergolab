@@ -113,6 +113,8 @@ public struct SceneryChunkData: Sendable {
     public var herds: [FieldLife.Animal] = []
     /// The feet of the broadleaf trees, for the leaves that fall in autumn (`FallingLeaves`).
     public var leafTrees: [FallingLeaves.Tree] = []
+    /// The near conifers that carry snow (`SnowSlides`).
+    public var snowTrees: [SnowSlides.Tree] = []
     /// Puddles on the way (`PuddleMesh`).
     public var puddles = MeshData()
     public init() {}
@@ -344,6 +346,7 @@ public enum SceneryChunk {
             data.distantTrees.append(.init(vertices: firstDistant..<data.distant.positions.count, foot: foot.y))
         }
         func addConifer(_ foot: SIMD3<Float>, _ height: Float, _ radius: Float, full: Bool, lower: Int, upper: Int, rotation: Float) {
+            if full, upper == ObjectPalette.Index.snow { data.snowTrees.append(.init(foot: foot, height: height, radius: radius)) }
             tree(foot) {
                 PlantMesh.conifer(into: &data.objects, base: foot, height: height, radius: radius, full: full, lower: lower, upper: upper, rotation: rotation)
                 if full {

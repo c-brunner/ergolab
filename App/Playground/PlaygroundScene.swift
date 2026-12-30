@@ -120,6 +120,13 @@ final class PlaygroundScene {
     /// Bats by piece of the way; seeds over the meadows; the material of the moths around the lamps (their meshes belong to the light of the lamps).
     private var bats: [Int: [(entity: ModelEntity, bat: Bats.Bat)]] = [:], batMeshes: [MeshResource] = [], batCheck = 0.0
     private let seeds = ModelEntity()
+    /// Crystals that glint on the snow, and the snow that slides off conifers (the trees by road chunk).
+    private let glints = ModelEntity()
+    private var glintGraph: ShaderGraphMaterial?, glintProblem: String?, glintLoading = false, glintsShine = false, glintPlace: Double?, glintTiles = 0, glintCount = 0, glintsBuilding = false, glintOpen: Float = 0, glintWanted: Float = 0, glintStep = -1, glintCheck = 0.0
+    private var slides = SnowSlides(), slideSnow = GroundPuffs(), snowTrees: [Int: [SnowSlides.Tree]] = [:]
+    /// What else belongs to a detail piece.
+    private struct DetailExtras: Sendable { var icicles = 0 }
+    private var detailExtras: [Int: DetailExtras] = [:]
     private var floaterGraphs: [Floaters.Kind: ShaderGraphMaterial] = [:], floatersLoading: Set<Floaters.Kind> = [], floaterProblem: String?, seedsFly = false, seedPlace: Double?, seedTiles = 0, seedCount = 0, seedsBuilding = false, mothsFly = false
     /// Rings of the rain and of fish on the lakes.
     private let rings = ModelEntity()
@@ -511,6 +518,7 @@ final class PlaygroundScene {
         root.addChild(insects)
         root.addChild(rings)
         root.addChild(seeds)
+        root.addChild(glints)
         rainbow.isEnabled = false
         cloudSky.isEnabled = false
         root.addChild(terrainRoot)
@@ -818,6 +826,10 @@ final class PlaygroundScene {
         detailSmoke = [:]
         detailLamps = [:]
         leafTrees = [:]
+        snowTrees = [:]
+        detailExtras = [:]
+        slides.reset()
+        slideSnow.reset()
         for entities in detailWallEntities.values { for entity in entities { entity.removeFromParent() } }
         detailWallEntities = [:]
         for rotors in detailRotors.values { for rotor in rotors { rotor.entity.removeFromParent() } }
@@ -898,6 +910,7 @@ final class PlaygroundScene {
         configureInsects(environment)
         configureRings(environment)
         configureFloaters(environment)
+        configureGlints(environment)
         streamingClock = 10          // stream at once
     }
 
@@ -3173,6 +3186,82 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: Glints on snow, snow that slides off trees
+
+    private func configureGlints(_ environment: LiveEnvironment) {
+        glints.isEnabled = false
+        glints.model = nil
+        (glintPlace, glintCount, glintOpen, glintWanted, glintStep, glintCheck) = (nil, 0, 0, 0, -1, 0)
+        glintsShine = model.settings.snowGlints && SnowGlints.shine(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation)
+        guard glintsShine, glintGraph == nil, glintProblem == nil, !glintLoading else { return }
+        glintLoading = true
+        Task {
+            do {
+                var material = try await ShaderGraphMaterial(named: SnowGlintGraph.materialPath, from: Data(SnowGlintGraph.usda().utf8))
+                material.writesDepth = false
+                material.faceCulling = .none
+                glintGraph = material
+            } catch { glintProblem = String(describing: error) }
+            glintLoading = false
+        }
+    }
+
+    private func updateGlints(dt: Double) {
+        guard glintsShine, var material = glintGraph, let route, let sampler, let environment else { return }
+        let sun = environment.sunDirection, eye = camera.position(relativeTo: root)
+        // Not in the shade of a mountain, and not in a tunnel. (Between trees there is always some sun.)
+        glintCheck -= dt
+        if glintCheck <= 0 {
+            glintCheck = 0.4
+            glintWanted = tunnelDark > 0.1 ? 0 : SunGlare.open(eye: SIMD3<Double>(eye), direction: SIMD3<Double>(sun), heightAt: { sampler.height(east: $0, north: $1) }, isWood: { _, _ in false })
+        }
+        glintOpen += (glintWanted - glintOpen) * Float(min(dt * 3, 1))
+        let step = Int((glintOpen * 12).rounded())
+        glints.isEnabled = glints.model != nil && step > 0
+        if step != glintStep, step > 0 {
+            glintStep = step
+            let flat = simd_normalize(SIMD2(sun.x, sun.z) + SIMD2(1e-6, 0))
+            do {
+                try material.setParameter(name: SnowGlintGraph.Input.light.rawValue, value: .float(Float(step) / 12 * 2.5))
+                try material.setParameter(name: SnowGlintGraph.Input.sunEast.rawValue, value: .float(flat.x))
+                try material.setParameter(name: SnowGlintGraph.Input.sunSouth.rawValue, value: .float(flat.y))
+                glintGraph = material
+                if glints.model != nil { glints.model?.materials = [material] }
+            } catch { glintProblem = String(describing: error) }
+        }
+        let here = distance
+        if glintsBuilding { return }
+        if let glintPlace, abs(glintPlace - here) < SnowGlints.renew, glintTiles == tilesArrived { return }
+        guard let landCover else { return }
+        glintPlace = here
+        glintTiles = tilesArrived
+        glintsBuilding = true
+        let started = generation, serial = courseSerial, way = surfaces, snowLine = environment.snowLine
+        Task {
+            let (mesh, count) = await Task.detached(priority: .utility) {
+                let spots = SnowGlints.spots(route: route, at: here, snowLine: snowLine, halfWidth: { way.width(at: $0) / 2 }, isOpen: { [.meadow, .farmland, .scrub, .unknown, .glacier].contains(landCover.landClass(east: $0, north: $1)) },
+                                             heightAt: { east, north in sampler.nearHeight(east: east, north: north).map { $0 - way.trench(route: route, east: east, north: north) } })
+                return (SnowGlints.mesh(spots), spots.count)
+            }.value
+            glintsBuilding = false
+            guard started == generation, serial == courseSerial, glintsShine else { return }
+            glintCount = count
+            guard !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "glints")]), started == generation, serial == courseSerial, glintsShine, let current = glintGraph else {
+                if mesh.isEmpty { glints.model = nil }
+                return
+            }
+            glints.model = ModelComponent(mesh: resource, materials: [current])
+            glints.components.set(DynamicLightShadowComponent(castsShadow: false))
+        }
+    }
+
+    private func updateSnowSlides(dt: Double) {
+        slideSnow.advance(dt)
+        guard model.settings.snowSlides, tunnelDark < 0.1, SnowSlides.canFall(precipitation: precipitationKind), !snowTrees.isEmpty else { return }
+        for k in snowTrees.keys where chunks[k] == nil { snowTrees[k] = nil }
+        for place in slides.step(dt, rider: rider.position, forward: rider.orientation.act(SIMD3(0, 0, -1)), trees: { snowTrees.values.flatMap { $0 } }) { slideSnow.fall(at: place) }
+    }
+
     // MARK: Rings on the lakes
 
     private func configureRings(_ environment: LiveEnvironment) {
@@ -3499,6 +3588,8 @@ final class PlaygroundScene {
         updateInsects()
         updateRings()
         updateSeeds()
+        updateGlints(dt: dt)
+        updateSnowSlides(dt: dt)
         updateBats(dt: dt)
         updateMist()
         updateSnow(dt: dt)
@@ -3620,7 +3711,7 @@ final class PlaygroundScene {
 
     /// Every puff has an entity of its own, made when it is first needed and hidden when the puff is gone.
     private func drawPuffs() {
-        let all = puffs.puffs + breath.puffs + carSpray.puffs
+        let all = puffs.puffs + breath.puffs + carSpray.puffs + slideSnow.puffs
         while puffEntities.count < all.count {
             let entity = ModelEntity(mesh: .generatePlane(width: 1, height: 1))
             entity.isEnabled = false
@@ -3653,6 +3744,7 @@ final class PlaygroundScene {
                 var material = UnlitMaterial()
                 material.color = .init(tint: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), texture: .init(puffTexture))
                 material.blending = .transparent(opacity: .init(floatLiteral: Float(step) / Float(steps) * Self.puffStrongest))
+                material.writesDepth = false          // (The picture effects would shade the whole square.)
                 return material
             }
         }
@@ -4417,7 +4509,7 @@ final class PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0, hasIcicles = model.settings.icicles && environment?.season == .winter
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
@@ -4432,6 +4524,8 @@ final class PlaygroundScene {
                 var mesh = MeshData()
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
+                var extras = DetailExtras()
+                if hasIcicles { let ice = Icicles.mesh(eaves: houses.eaves, near: route); mesh.append(ice); extras.icicles = ice.triangleCount / 4 }
                 let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
                                                bridges: data.bridges, tunnels: data.tunnels, surfaces: way, textured: true, snowLine: snowLine)
                 mesh.append(streets.mesh)
@@ -4473,7 +4567,7 @@ final class PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, moths, landmarks.beacons, smoke, lettering, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, moths, landmarks.beacons, smoke, lettering, extras, flights, way, skippedParts,
                                             started, serial)
             }
             return
@@ -4494,11 +4588,12 @@ final class PlaygroundScene {
         detailSmoke.removeValue(forKey: j)?.removeFromParent()
         detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
+        detailExtras[j] = nil
         chunkTriangles[-10_000 - j] = nil
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ moths: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ moths: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ extras: DetailExtras, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -4510,6 +4605,7 @@ final class PlaygroundScene {
                 detailTileCount[j] = nil
             }
             removeDetailMesh(j)
+            detailExtras[j] = extras
             var triangles = 0
             if !mesh.isEmpty, let objectMaterial,
                let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "details \(j)", shaded: true, receives: true)]) {
@@ -5316,6 +5412,7 @@ final class PlaygroundScene {
         if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add(data.puddles, material, "puddles \(k)", haze: .water) }
         chunks[k] = entities
         leafTrees[k] = data.leafTrees.isEmpty ? nil : data.leafTrees
+        snowTrees[k] = data.snowTrees.isEmpty ? nil : data.snowTrees
         removeHerd(k)
         herds[k] = data.herds.isEmpty ? nil : data.herds
         herdCheck = 0
@@ -5561,6 +5658,7 @@ final class PlaygroundScene {
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
+        In the snow: glints \(settings.snowGlints ? (glintProblem ?? (glintsShine ? "\(glintCount), light \(glintStep) of 12" : "none now")) : "off"), icicles \(settings.icicles ? (environment?.season == .winter ? "\(detailExtras.values.map(\.icicles).reduce(0, +))" : "none now") : "off"), trees with snow \(settings.snowSlides ? "\(snowTrees.values.map(\.count).reduce(0, +)), \(slides.count) slides" : "off")
         Lights: ring around the sun or moon \(settings.skyHalo ? (halo.isEnabled ? "on" : "none now") : "off"), warning lights \(settings.warningLights ? "\(detailBeacons.values.map(\.children.count).reduce(0, +))" : "off"), lamps in fog \(settings.fogGlow ? (veilProblem ?? (veilMaterial == nil ? "none now" : "glow")) : "off")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms

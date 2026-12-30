@@ -109,6 +109,8 @@ extension OverpassParser {
 
 /// Houses, barns, churches and blocks as simple meshes: walls up to the roof edge and a flat or gabled roof.
 public enum BuildingMesh {
+    public struct Eave: Sendable, Equatable { public var a: SIMD3<Float>, b: SIMD3<Float> }
+
     public struct Result: Sendable {
         public var mesh = MeshData()
         /// With `texturedWalls`: the walls, one mesh per wall colour of the palette, with texture coordinates for the tiled wall textures
@@ -116,6 +118,8 @@ public enum BuildingMesh {
         public var walls: [Int: MeshData] = [:]
         /// The tops of the chimneys (`ChimneySmoke`).
         public var chimneys: [SIMD3<Float>] = []
+        /// The lower edges of the sloping roofs, without the gable ends (`Icicles`).
+        public var eaves: [Eave] = []
         /// Buildings left out because the terrain heights there are not loaded yet.
         public var skipped = 0
     }
@@ -140,6 +144,7 @@ public enum BuildingMesh {
             guard let part = parts(building, heightAt: heightAt, chimneys: chimneys, textured: texturedWalls, isOpen: isOpen) else { result.skipped += 1; continue }
             result.mesh.append(part.mesh)
             if let top = part.chimney { result.chimneys.append(top) }
+            result.eaves += part.eaves
             if !part.walls.isEmpty { result.walls[part.wallIndex, default: MeshData()].append(part.walls) }
             if !part.roof.isEmpty { result.walls[part.roofIndex, default: MeshData()].append(part.roof) }
         }
@@ -170,6 +175,7 @@ public enum BuildingMesh {
         var roof = MeshData()
         var roofIndex = 0
         var chimney: SIMD3<Float>?
+        var eaves: [Eave] = []
     }
 
     /// The building in its parts; `textured` puts the walls into their own mesh with coordinates for the tiled wall texture.
@@ -405,6 +411,7 @@ public enum BuildingMesh {
 
         // Overhang: a gabled roof reaches past the walls (eaves along the long sides, the verge at the gable ends) with its slope continued,
         // a wooden underside (seen from the road, which lies below the eaves) and a thin fascia board at the rim.
+        var eaves: [Eave] = []
         if gabled, ring.count <= overhangMaxCorners {
             let reach = min(0.5, 0.25 + halfWidth * 0.03)
             var normals: [SIMD2<Double>] = []
@@ -447,10 +454,12 @@ public enum BuildingMesh {
                     strip(m, ring[j], m2, outer[j])
                 } else {
                     strip(ring[i], ring[j], outer[i], outer[j])
+                    let a = scene(outer[i], eave(outer[i]) - 0.14), b = scene(outer[j], eave(outer[j]) - 0.14)
+                    if abs(a.y - b.y) < 0.25 * simd_distance(a, b) { eaves.append(Eave(a: a, b: b)) }
                 }
             }
         }
-        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex, chimney: smoke)
+        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex, chimney: smoke, eaves: eaves)
     }
 
     /// Roofs of buildings with more corners than this (after reducing the outline) get no overhang.

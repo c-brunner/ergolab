@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 17:03. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 17:33. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -155,6 +155,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 16:53 | **Fixed: a car in daylight lit the road** while the rider was leaving a tunnel. Seen in the simulator (Grossglockner road, km 0.77), the same car now passes without light. A car inside a tunnel by day did not come by, so its light there has not been looked at. All tests pass (830 + 13). | `CarLight`, `PlaygroundScene`, `NightLifeTests` |
 | 30 Dec 16:59 | **Review of the ten features.** Fixed: the **bats had no wings when seen from below** (the entry about the bats above was wrong: only their bodies had been seen; now looked at close up, wings up and down); the light in fog and the moths stay hidden until their material is loaded (they could have been drawn as striped squares); masts and chimneys without a height in the map carry no warning light any more. All tests pass (830 + 13). Not seen on a device. | `PlaygroundScene`, `LandmarkMesh`, `SkyLightTests` |
 | 30 Dec 17:03 | **Corrected after another look:** masts without a height in the map carry their warning light again (otherwise none was left along the Wörthersee); moths are seen from closer than the seeds (they had vanished within 3 to 7 m of the eye). Both looked at in the simulator. All tests pass (830 + 13). | `LandmarkMesh`, `SmallFliers`, `SkyLightTests` |
+| 30 Dec 17:33 | **Winter: glints, icicles, snow slides** (you asked for the next ten features; these are 1 to 3). Snow glints in the sun when the rider moves, icicles hang under the eaves near the way, now and then snow slides off a conifer. Looked at in the simulator at Heiligenblut. **Fixed on the way:** with *Picture effects (test)* the breath and the spray were drawn as dark squares. Graphics time in the snowy village with all three on 6.2/7.0 ms, off 6.8/6.5 ms (simulator); processor 0.32 against 0.26 ms. All tests pass (834 + 13). | `WinterDetails`, `BuildingMesh`, `SceneryChunk`, `RideGround`, `PlaygroundScene`, `WinterDetailTests` |
 
 ## Open and unverified
 
