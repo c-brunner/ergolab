@@ -190,7 +190,8 @@ public enum LandmarkMesh {
             }
             guard let h = heightAt(position.x, position.y) else { result.skipped += 1; continue }
             let base = SIMD3<Float>(Float(position.x), Float(h) - 0.05, Float(-position.y))
-            let top: Double? = switch landmark.kind { case .windTurbine: min(max(landmark.height ?? defaultTurbineHeight, 20), 200); case .tower: min(max(landmark.height ?? defaultTowerHeight, 8), 300); case .chimney: min(max(landmark.height ?? defaultChimneyHeight, 8), 300); default: nil }
+            // (Masts and chimneys only when the map says how high they are.)
+            let top: Double? = switch landmark.kind { case .windTurbine: min(max(landmark.height ?? defaultTurbineHeight, 20), 200); case .tower, .chimney: landmark.height.map { min(max($0, 8), 300) }; default: nil }
             if let top, let lamp = WarningLights.height(landmark.kind, top: Float(top)) { result.beacons.append(base + SIMD3(0, lamp, 0)) }
             if let spec = buildBody(into: &result.mesh, base: base, facing: facing, kind: landmark.kind, height: landmark.height) {
                 if spinning {

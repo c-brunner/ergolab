@@ -29,9 +29,9 @@ import simd
     @Test func highThingsCarryAWarningLight() {
         let frame = LocalFrame(origin: GeoPoint(latitude: 47, longitude: 13)), route = LocalRoute(points: [0.0, 300].map { frame.geo(east: $0, north: 0) }.map { GeoPoint(latitude: $0.latitude, longitude: $0.longitude) }, frame: frame)
         let things = [OSMLandmark(position: SIMD2(100, 200), kind: .windTurbine, height: 90), OSMLandmark(position: SIMD2(150, 200), kind: .tower, height: 60), OSMLandmark(position: SIMD2(200, 200), kind: .tower, height: 12),
-                      OSMLandmark(position: SIMD2(250, 200), kind: .waterTower, height: 50)]
+                      OSMLandmark(position: SIMD2(250, 200), kind: .waterTower, height: 50), OSMLandmark(position: SIMD2(280, 200), kind: .tower)]
         let result = LandmarkMesh.build(landmarks: things, route: route, spinning: true) { _, _ in 500 }
-        #expect(result.beacons.count == 2 && result.count == 4)
+        #expect(result.beacons.count == 2 && result.count == 5)
         #expect(result.beacons.map { ($0.y - 500).rounded() } == [92, 61] && result.beacons.map(\.x) == [100, 150])
         let on = (0..<300).map { WarningLights.glow(time: Double($0) / 100) }
         #expect(on.max() == 1 && on.min() == 0 && on.count(where: { $0 > 0.5 }) > 130 && on.count(where: { $0 > 0.5 }) < 170)

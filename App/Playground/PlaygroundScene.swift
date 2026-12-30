@@ -1768,7 +1768,11 @@ final class PlaygroundScene {
         material.writesDepth = false
         material.faceCulling = .none
         veilMaterial = material
-        for lamps in detailLamps.values { (lamps.findEntity(named: "veil") as? ModelEntity)?.model?.materials = [material] }
+        for lamps in detailLamps.values {
+            guard let veil = lamps.findEntity(named: "veil") as? ModelEntity else { continue }
+            veil.model?.materials = [material]
+            veil.isEnabled = true
+        }
     }
 
     private func configureHalo(_ environment: LiveEnvironment) {
@@ -3085,8 +3089,13 @@ final class PlaygroundScene {
                     return [SIMD2(0, 0), SIMD2(within, 0), SIMD2(-within, 0), SIMD2(0, within), SIMD2(0, -within)].allSatisfy { landCover?.landClass(east: p.x + $0.x, north: p.y + $0.y) != .forest }
                         && !houses.contains { house in PolygonTriangulator.contains(house.ring, p) || house.ring.contains { simd_distance($0, p) < within + 3 } }
                 }, heightAt: { sampler.nearHeight(east: $0, north: $1) }) else { continue }
-                bats[k] = made.compactMap { bat in
-                    guard let entity = vehicle(batMeshes[0]) else { return nil }
+                // (Seen from below and with wings that go up and down: from both sides. Not a `vehicle`, whose material would be put back.)
+                guard var material: any Material = figureMaterial else { continue }
+                if var plain = material as? UnlitMaterial { plain.faceCulling = .none; material = plain } else if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; material = lit }
+                bats[k] = made.map { bat in
+                    let entity = ModelEntity(mesh: batMeshes[0], materials: [material])
+                    entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    sceneryRoot.addChild(entity)
                     entity.isEnabled = false
                     return (entity, bat)
                 }
@@ -3123,7 +3132,13 @@ final class PlaygroundScene {
                 material.faceCulling = .none
                 floaterGraphs[kind] = material
                 // (The lamps that are there already.)
-                if kind == .moths { for lamps in detailLamps.values { (lamps.findEntity(named: "moths") as? ModelEntity)?.model?.materials = [material] } }
+                if kind == .moths {
+                    for lamps in detailLamps.values {
+                        guard let moths = lamps.findEntity(named: "moths") as? ModelEntity else { continue }
+                        moths.model?.materials = [material]
+                        moths.isEnabled = true
+                    }
+                }
             } catch { floaterProblem = String(describing: error) }
             floatersLoading.remove(kind)
         }
@@ -4545,11 +4560,13 @@ final class PlaygroundScene {
                 if !veil.isEmpty, let ball = try? MeshResource.generate(from: [descriptor(veil, name: "fog light \(j)")]) {
                     let glow = ModelEntity(mesh: ball, materials: veilMaterial.map { [$0] } ?? [])
                     glow.name = "veil"
+                    glow.isEnabled = veilMaterial != nil          // (without a material it would be drawn in stripes)
                     entity.addChild(glow)
                 }
                 if !moths.isEmpty, let swarm = try? MeshResource.generate(from: [descriptor(moths, name: "moths \(j)")]) {
                     let around = ModelEntity(mesh: swarm, materials: floaterGraphs[.moths].map { [$0] } ?? [])
                     around.name = "moths"
+                    around.isEnabled = floaterGraphs[.moths] != nil
                     around.model?.boundsMargin = 2
                     entity.addChild(around)
                 }
