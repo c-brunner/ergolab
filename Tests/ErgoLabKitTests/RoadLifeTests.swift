@@ -30,6 +30,20 @@ import simd
         #expect(RoadVehicles.lean(speed: 20, turn: 0) == 0 && RoadVehicles.lean(speed: 15, turn: 0.02) > 0.3 && RoadVehicles.lean(speed: 30, turn: 0.1) <= 0.6 && RoadVehicles.lean(speed: 15, turn: -0.02) < -0.3)
     }
 
+    @Test func aTrailerDoesNotVanishBesideTheRider() {
+        // The road becomes too narrow for cars just as the tractor passes.
+        let route = SkyAndShoreTests.long
+        var traffic = RoadTraffic(), last: RoadTraffic.Car?, rider = 1000.0
+        for _ in 0..<(30 * 400) {
+            rider += 5.0 / 30
+            let isNear = (traffic.cars.first?.along ?? .infinity) < rider + 4
+            traffic.step(1 / 30, rider: rider, stretch: isNear ? nil : 0...19_000, open: rider + 1300, route: route, limit: { _ in 20 }, cars: false, tractors: true)
+            if let gone = last, !traffic.cars.contains(where: { $0.number == gone.number }) { #expect(gone.along + gone.back < rider - 5); break }
+            last = traffic.cars.first
+        }
+        #expect(last?.kind == .tractor)
+    }
+
     @Test func motorcyclesLeanIntoTheBend() {
         for side in [1.0, -1] {
             // Most of a circle of 60 m, once to the left and once to the right.

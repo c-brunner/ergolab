@@ -92,7 +92,7 @@ public struct RoadTraffic: Sendable {
             if isBike, cars[i].speed < RoadCyclist.rolls { cars[i].turns += cars[i].speed * dt / RoadCyclist.gear }
         }
         let floor = stretch?.lowerBound ?? rider
-        cars.removeAll { $0.along + $0.back < rider - Self.behind + Self.length / 2 || ($0.along < max(floor, 3) && $0.along < rider - 8) }
+        cars.removeAll { $0.along + $0.back < rider - Self.behind + Self.length / 2 || ($0.along < max(floor, 3) && $0.along + $0.back - Self.length / 2 < rider - 8) }
         wait -= dt
         guard wait <= 0, hasCars || hasBikes || hasMotorcycles || hasTractors, let stretch, cars.count < Self.capacity else { return }
         let start = min(rider + Self.far, stretch.upperBound - 5, open - 10)

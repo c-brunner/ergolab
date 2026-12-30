@@ -2326,7 +2326,8 @@ final class PlaygroundScene {
 
     /// The light of the cars on the road in front of them, by night and in tunnels. The surface stays for some metres and the picture slides on it.
     private func updateCarBeams(route: LocalRoute) {
-        let isOn = model.settings.carBeams && model.settings.nightLights && ((environment.map { NightSky.lamps(sunElevation: $0.sunElevation) } ?? 0) > 0.3 || tunnelDark > 0.5)
+        let lamps = environment.map { NightSky.lamps(sunElevation: $0.sunElevation) } ?? 0
+        let isOn = model.settings.carBeams && model.settings.nightLights && (lamps > 0.01 || tunnelDark > 0.5)
         let lit = isOn ? traffic.cars.filter { $0.kind == .car && carEntities[$0.number] != nil && CarLight.clear(ahead: $0.along - distance) > 0.01 } : [], numbers = Set(lit.map(\.number))
         for number in Array(carBeams.keys) where !numbers.contains(number) { carBeams.removeValue(forKey: number)?.entity.removeFromParent() }
         guard !lit.isEmpty, let sampler else { return }
@@ -2352,7 +2353,8 @@ final class PlaygroundScene {
             guard let beam = carBeams[car.number] else { continue }
             material.textureCoordinateTransform = .init(offset: SIMD2(0, Float((beam.start - front) / CarLight.reach)))
             beam.entity.model?.materials = [material]
-            setClear(beam.entity, car.clear * CarLight.clear(ahead: car.along - distance))
+            // (By day only in a tunnel, coming up with its darkness.)
+            setClear(beam.entity, car.clear * CarLight.clear(ahead: car.along - distance) * max(lamps, min(max(Float(tunnelDark) * 2 - 1, 0), 1)))
         }
     }
 
@@ -3695,7 +3697,7 @@ final class PlaygroundScene {
             let snapshot = sampler
             let started = generation
             let serial = courseSerial
-            let clip = OSMWindows.bounds(route: route, index: k, padding: 800), levelsNow = lakeLevels
+            let clip = OSMWindows.bounds(route: route, index: k, padding: 800), levelsNow = lakeLevels, isFrozen = model.settings.lakeIce && environment?.season == .winter
             let houses = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.buildings.map { $0.ring } }
             // (No birds where the houses and piers are not known yet.)
             let piers = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.piers.map(\.points) }
@@ -3716,13 +3718,13 @@ final class PlaygroundScene {
                 } : []
                 let fleet = result.lakes.flatMap { LakeBoats.boats(on: $0, clip: clip, wayDistance: far) }
                 let birds = WaterBirds.groups(banks: result.banks, lakes: result.lakes, houses: houses + piers, isKnown: { p in !missing.contains { p.x > $0.minEast && p.x < $0.maxEast && p.y > $0.minNorth && p.y < $0.maxNorth } }, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1, limit: 200) })
-                await self.finishWater(k, result, banks, fleet, birds, fine, started, serial)
+                await self.finishWater(k, result, banks, fleet, birds, fine, isFrozen ? [LakeIce.layer(result.mesh), LakeIce.rim(result.shore)] : [], started, serial)
             }
             return
         }
     }
 
-    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ fine: Set<LakeKey>, _ started: Int, _ serial: Int) {
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ fine: Set<LakeKey>, _ ice: [MeshData], _ started: Int, _ serial: Int) {
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -3766,7 +3768,7 @@ final class PlaygroundScene {
                 sceneryRoot.addChild(lakes)
                 waterEntities[k] = lakes
                 addShine(WaterShine.layer(result.mesh, shore: result.shore), to: lakes)
-                windowIce[k] = model.settings.lakeIce && environment?.season == .winter ? [LakeIce.layer(result.mesh), LakeIce.rim(result.shore)] : nil
+                windowIce[k] = model.settings.lakeIce && environment?.season == .winter ? ice : nil
                 if let layers = windowIce[k] { addIce(layers, to: lakes) }
             }
             if let streams = add(result.streams, "streams", streamMaterial(band: 0), haze: .stream) {
