@@ -63,6 +63,9 @@ final class PlaygroundScene {
     private var mistProblem: String?
     private var mistLoading = false, mistBuilding = false
     private var mistPlace: SIMD2<Double>?, mistTiles = 0
+    /// How long it has been snowing (s), and how white everything is by now (`SettlingSnow.step`).
+    private var snowClock = 0.0, snowStep = 0
+    private var plainMask: TextureResource?
     /// Smoke of the chimneys by detail piece, and its material.
     private var detailSmoke: [Int: ModelEntity] = [:]
     private var smokeGraph: ShaderGraphMaterial?
@@ -761,6 +764,7 @@ final class PlaygroundScene {
         configureSmoke()
         configureMist()
         clearBirds()
+        (snowClock, snowStep) = (0, 0)
         streamingClock = 10          // stream at once
     }
 
@@ -849,7 +853,8 @@ final class PlaygroundScene {
     private func colourTable(_ environment: LiveEnvironment) -> [UInt8] {
         let light = SunLight.unlitFactor(elevation: environment.sunElevation)
         let puddle = PuddleMesh.colour(horizon: SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: environment.sky), light: light)
-        return ObjectPalette.shadedRGBA(season: environment.season, factor: light, puddle: puddle, night: NightSky.lamps(sunElevation: environment.sunElevation))
+        let table = ObjectPalette.shadedRGBA(season: environment.season, factor: light, puddle: puddle, night: NightSky.lamps(sunElevation: environment.sunElevation))
+        return SettlingSnow.whiten(table: table, amount: SettlingSnow.amount(step: snowStep), light: light)
     }
 
     /// The material of the finest terrain and the road. With shadows on, `shadowShare` of its brightness comes from the sun and the rest is a glow
@@ -1028,7 +1033,8 @@ final class PlaygroundScene {
         let key = RoadKey(look: look, band: fogged ? min(band, hazeAmounts.count - 1) : 0)
         if let cached = roadMaterials[key] { return cached }
         // Wet in rain, whitened in snowfall.
-        let wet = model.settings.weather.precipitation.roadTint
+        var wet = model.settings.weather.precipitation.roadTint
+        if snowSettles { wet.amount = SettlingSnow.road(amount: SettlingSnow.amount(step: snowStep)) }
         let isFine = look.surface == .asphalt && model.settings.roadDetail
         let width = look.isStreets ? StreetTexture.width : (isFine ? 512 : 128), height = look.isStreets ? StreetTexture.height : (look.surface.isPath || isFine ? 512 : 256)
         var pixels = look.isStreets ? StreetTexture.pixels
@@ -1074,6 +1080,7 @@ final class PlaygroundScene {
         let cacheKey = index + (environment.season == .winter ? 1000 : 0)
         var pixels = wallPixelCache[cacheKey] ?? WallTexture.bake(palette: index, size: size, season: environment.season)
         wallPixelCache[cacheKey] = pixels
+        pixels = HazeTint.apply(rgba: pixels, colour: SettlingSnow.colour(light: 1), amount: SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep))
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
         guard let texture = try? makeTexture(rgba: pixels, width: size, height: size, mipmaps: true) else { return nil }
         let material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
@@ -1792,6 +1799,7 @@ final class PlaygroundScene {
         updateStreams(dt: dt)
         updateBirds(dt: dt)
         updateMist()
+        updateSnow(dt: dt)
         updateLights()
         updatePicture()
         updateLifts(dt: dt)
@@ -2997,7 +3005,7 @@ final class PlaygroundScene {
                     var coarse = UnlitMaterial()
                     coarse.color = .init(tint: .white, texture: surface)
                     coarseMaterials[id] = coarse
-                    material = coarse
+                    material = coarseGround(id) ?? coarse
                 }
                 let entity = ModelEntity()
                 if !mesh.isEmpty {
@@ -3036,7 +3044,7 @@ final class PlaygroundScene {
             let mesh = cut(tile.mesh, id, cover)
             if mesh.isEmpty {
                 entity.model = nil
-            } else if let material = coarseMaterials[id], let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")]) {
+            } else if let material: any Material = coarseGround(id) ?? coarseMaterials[id], let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")]) {
                 entity.model = ModelComponent(mesh: resource, materials: [material])
             } else { continue }
             coarseTiles[id] = (tile.mesh, cover)
@@ -3185,10 +3193,87 @@ final class PlaygroundScene {
                 try set(.fogBaked, .float(min(sky.haze(base: ring.haze), 0.9)))
                 try set(.fogColour, .simd3Float(hazeColour))
             }
+            try setSnow(on: &material)
             return material
         } catch {
             groundProblem = String(describing: error)
             return nil
+        }
+    }
+
+    // MARK: Snow that settles
+
+    /// Only with the material of the ground that can show it; in winter there is snow already.
+    private var snowSettles: Bool {
+        guard let environment else { return false }
+        return model.settings.settlingSnow && model.settings.groundDetail && groundMaterials != nil && groundProblem == nil
+            && model.settings.weather.precipitation == .snow && environment.season != .winter && environment.sky.hasObjectHaze
+    }
+
+    private func setSnow(on material: inout ShaderGraphMaterial, linear: Bool = false) throws {
+        guard snowStep > 0, let environment else { return }
+        let colour = SettlingSnow.colour(light: SunLight.unlitFactor(elevation: environment.sunElevation))
+        if linear {
+            try material.setParameter(name: GrassGraph.snowInput, value: .float(SettlingSnow.amount(step: snowStep)))
+            try material.setParameter(name: GrassGraph.snowColourInput, value: .color(CGColor(srgbRed: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1)))
+        } else {
+            try material.setParameter(name: GroundGraph.Input.snow.rawValue, value: .float(SettlingSnow.amount(step: snowStep)))
+            try material.setParameter(name: GroundGraph.Input.snowColour.rawValue, value: .simd3Float(colour))
+        }
+    }
+
+    /// A coarse tile with snow on it: the material of the fine ones without its detail; `nil` while there is no snow.
+    private func coarseGround(_ id: TileID) -> (any Material)? {
+        guard snowStep > 0, let groundMaterials, let groundPattern, let picture = coarseMaterials[id]?.color.texture?.resource else { return nil }
+        if plainMask == nil { plainMask = try? makeTexture(rgba: [128, 0, 0, 255], width: 1, height: 1, mipmaps: false, isData: true) }
+        guard let plainMask else { return nil }
+        var material = groundMaterials.unlit
+        do {
+            try material.setParameter(name: GroundGraph.Input.base.rawValue, value: .textureResource(picture))
+            try material.setParameter(name: GroundGraph.Input.mask.rawValue, value: .textureResource(plainMask))
+            try material.setParameter(name: GroundGraph.Input.pattern.rawValue, value: .textureResource(groundPattern))
+            try material.setParameter(name: GroundGraph.Input.strength.rawValue, value: .float(0))
+            if let sky = environment?.sky, let ring = Self.rings[id.zoom] {
+                // (The fog of the picture is under the snow now, so the snow needs its own.)
+                try material.setParameter(name: GroundGraph.Input.fog.rawValue, value: .float(Float(sky.fog)))
+                try material.setParameter(name: GroundGraph.Input.fogLength.rawValue, value: .float(Float(sky.hazeLength)))
+                try material.setParameter(name: GroundGraph.Input.fogBaked.rawValue, value: .float(min(sky.haze(base: ring.haze), 0.9)))
+                try material.setParameter(name: GroundGraph.Input.fogColour.rawValue, value: .simd3Float(hazeColour))
+            }
+            try setSnow(on: &material)
+            return material
+        } catch { return nil }
+    }
+
+    /// The next step of the snow. Everything that is drawn gets its new material bit by bit, some of it in each frame.
+    private func updateSnow(dt: Double) {
+        guard isShown, snowSettles else { return }
+        snowClock += dt
+        let step = SettlingSnow.step(seconds: snowClock)
+        guard step > snowStep, let environment, let base = objectMaterial as? UnlitMaterial else { return }
+        snowStep = step
+        let started = generation
+        enqueue("snow") { [self] in if started == generation { buildHazeMaterials(environment, base: base) } }
+        for id in Array(terrainEntities.keys) {
+            enqueue("snow") { [self] in
+                guard started == generation, let entity = terrainEntities[id], entity.model != nil, let material = id.zoom == 14 ? detailedGround(id) : coarseGround(id) else { return }
+                entity.model?.materials = [material]
+            }
+        }
+        for key in Array(hazeTargets.keys) {
+            enqueue("snow") { [self] in
+                guard started == generation, var target = hazeTargets[key], target.entity.parent != nil else { return }
+                target.band = -1
+                applyHaze(&target)
+                hazeTargets[key] = target
+            }
+        }
+        for k in Array(grassPieces.keys) {
+            enqueue("snow") { [self] in
+                guard started == generation, let entity = grassPieces[k]?.entity, var material = entity.model?.materials.first as? ShaderGraphMaterial else { return }
+                try? setSnow(on: &material, linear: true)
+                entity.model?.materials = [material]
+            }
         }
     }
 
@@ -3216,6 +3301,7 @@ final class PlaygroundScene {
                 try material.setParameter(name: GrassGraph.textureInput, value: .textureResource(texture))
                 try material.setParameter(name: GrassGraph.windInput, value: .float(model.settings.weather.grassSway))
                 if shadowShare > 0 { try material.setParameter(name: GrassGraph.glowInput, value: .float(1 - shadowShare)) }
+                try setSnow(on: &material, linear: true)
                 return material
             } catch { grassProblem = String(describing: error) }
         }
@@ -3648,6 +3734,7 @@ final class PlaygroundScene {
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
+        Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms

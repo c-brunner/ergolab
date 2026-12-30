@@ -132,8 +132,8 @@ public enum GroundGraph {
     public static let materialPath = "/Root/Ground"
     /// The values that the app sets: the ground colours of the tile, its mask, the pattern, how often that repeats, how strong it is, and (only in the
     /// lit form) how much of the colour glows. Then the fog: how thick it is, the metres in which it closes, how much of it the picture of the
-    /// tile already has, and its colour (sRGB numbers).
-    public enum Input: String, CaseIterable, Sendable { case base, mask, pattern, flatRepeats, faceRepeats, strength, glow, fog, fogLength, fogBaked, fogColour }
+    /// tile already has, and its colour (sRGB numbers). Last the fresh snow (`SettlingSnow`): how much, and its colour (sRGB numbers).
+    public enum Input: String, CaseIterable, Sendable { case base, mask, pattern, flatRepeats, faceRepeats, strength, glow, fog, fogLength, fogBaked, fogColour, snow, snowColour }
 
     /// How much lighter or darker than the ground each kind gets at most.
     static let grass: Float = 0.75, rock: Float = 1.15, loose: Float = 0.95
@@ -189,7 +189,18 @@ public enum GroundGraph {
         let wanted = b.clamp(b.times(b.plus(b.times(closed, -1), 1), path(.fog)), 0, 0.95)
         let missing = b.clamp(b.plus(b.times(b.number("ND_divide_float", ["float in1 -> " + b.plus(b.times(wanted, -1), 1), "float in2 -> " + b.plus(b.times(path(.fogBaked), -1), 1)]), -1), 1), 0, 1)
         func power(_ v: String, _ e: Float) -> String { b.vector("ND_power_vector3FA", ["float3 in1 -> \(v)", "float in2 = \(e)"]) }
-        let numbers = power(b.vector("ND_convert_color3_vector3", ["color3f in -> \(clear)"]), 1 / 2.2)
+        let bare = power(b.vector("ND_convert_color3_vector3", ["color3f in -> \(clear)"]), 1 / 2.2)
+        // Snow comes in patches that grow together; rock faces keep less of it. The light and shade of the picture stays visible in it.
+        func noise(_ scale: Float) -> String {
+            b.number("ND_noise3d_float", ["float3 position -> " + b.vector("ND_combine3_vector3", [
+                "float in1 -> " + b.times(position.x, scale), "float in2 -> " + b.times(position.y, scale), "float in3 -> " + b.times(position.z, scale)])])
+        }
+        let patch = b.clamp(b.plus(b.plus(b.times(noise(0.8), 0.3), b.times(noise(0.06), 0.4)), 0.4), 0.05, 0.8)
+        let lying = b.minus(b.times(path(.snow), 1.3), b.times(b.plus(mask.g, mask.b), 0.5))
+        let cover = b.times(b.number("ND_smoothstep_float", ["float in -> \(lying)", "float low -> \(patch)", "float high -> " + b.plus(patch, 0.4)]), 0.94)
+        let relief = b.plus(b.times(b.number("ND_smoothstep_float", ["float in -> " + b.parts(bare).y, "float low = 0.12", "float high = 0.45"]), 0.3), 0.7)
+        let snow = b.vector("ND_multiply_vector3FA", ["float3 in1 -> \(path(.snowColour))", "float in2 -> \(relief)"])
+        let numbers = b.vector("ND_mix_vector3", ["float3 fg -> \(snow)", "float3 bg -> \(bare)", "float mix -> \(cover)"])
         let foggy = power(b.vector("ND_mix_vector3", ["float3 fg -> \(path(.fogColour))", "float3 bg -> \(numbers)", "float mix -> \(missing)"]), 2.2)
         let colour = b.colour("ND_convert_vector3_color3", ["float3 in -> \(foggy)"])
         let surface: String
@@ -223,6 +234,8 @@ public enum GroundGraph {
                 float inputs:fogLength = 900
                 float inputs:fogBaked = 0
                 float3 inputs:fogColour = (1, 1, 1)
+                float inputs:snow = 0
+                float3 inputs:snowColour = (1, 1, 1)
                 token outputs:mtlx:surface.connect = <\(surface)>
 
         \(b.nodes.joined(separator: "\n\n"))

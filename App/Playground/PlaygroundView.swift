@@ -258,6 +258,7 @@ struct PlaygroundView: View {
                 Toggle("Falling leaves in autumn", isOn: $model.settings.fallingLeaves)
                 Toggle("Birds over the valley", isOn: $model.settings.birds)
                 Toggle("Mist in the valleys in the morning", isOn: $model.settings.valleyMist)
+                Toggle("Snow settles while it snows", isOn: $model.settings.settlingSnow)
                 Toggle("Smoke from chimneys when it is cold", isOn: $model.settings.chimneySmoke)
                 Toggle("Stars, moon, lamps and bike light at night", isOn: $model.settings.nightLights)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)

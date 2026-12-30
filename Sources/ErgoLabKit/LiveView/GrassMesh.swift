@@ -238,6 +238,8 @@ public enum GrassGraph {
     public static let textureInput = "blades", windInput = "wind"
     /// Only in the lit one: how much of the colour glows, and how much takes the light of the sun.
     public static let glowInput = "glow"
+    /// Fresh snow (`SettlingSnow`): how much, and its colour (linear).
+    public static let snowInput = "snow", snowColourInput = "snowColour"
 
     public static func usda(lit: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
@@ -249,7 +251,9 @@ public enum GrassGraph {
         let texture = b.add("ND_RealityKitTexture2D_color4", [("color4f", "out")],
                             ["float2 texcoord -> \(pixel)", "asset file -> \(materialPath).inputs:\(textureInput)", "string u_wrap_mode = \"clamp_to_edge\"", "string v_wrap_mode = \"clamp_to_edge\"",
                              "string mip_filter = \"none\""]) + "out"
-        let colour = b.colour("ND_convert_color4_color3", ["color4f in -> \(texture)"])
+        // Snow lies on the tips more than at the foot.
+        let white = b.times(b.plus(b.times(b.clamp(b.plus(uv, -GrassMesh.footV), 0, 1), 0.45), 0.4), "\(materialPath).inputs:\(snowInput)")
+        let colour = b.colour("ND_mix_color3", ["color3f fg -> \(materialPath).inputs:\(snowColourInput)", "color3f bg -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(texture)"]), "float mix -> \(white)"])
         let surface: String
         if lit {
             let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(colour)", "float in2 -> \(materialPath).inputs:\(glowInput)"])
@@ -284,6 +288,8 @@ public enum GrassGraph {
                 asset inputs:\(textureInput)
                 float inputs:\(windInput) = 0
                 float inputs:\(glowInput) = 1
+                float inputs:\(snowInput) = 0
+                color3f inputs:\(snowColourInput) = (1, 1, 1)
                 token outputs:mtlx:surface.connect = <\(surface)>
                 token outputs:realitykit:vertex.connect = <\(vertex)>
 
