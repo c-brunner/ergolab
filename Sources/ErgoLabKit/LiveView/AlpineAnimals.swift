@@ -15,7 +15,8 @@ public enum AlpineAnimals {
     }
 
     /// Metres of the way that share one group, and how far before and behind the rider the groups exist.
-    static let length = 150.0, marmotsAhead = 135.0, chamoisAhead = 620.0, back = 160.0
+    public static let length = 150.0
+    static let chamoisAhead = 620.0, back = 160.0
     /// Drawn somewhat larger than real ones, so that a marmot can be made out.
     static let marmotSize: Float = 1.35
 

@@ -17,6 +17,7 @@ import simd
                 #expect(group.count >= 1 && group.count <= 3 && group.look < TrailWalkers.looks)
                 if let before = last[group.number] {
                     #expect(before.along - group.along >= 0 && before.along - group.along < 0.05 && abs(before.aside - group.aside) < 0.03)
+                    #expect(group.along > rider || group.aside >= before.aside)
                 } else { #expect(group.along > rider + 140 && group.along < 2500 && group.clear < 0.01) }
                 if abs(group.along - rider) < 1 {
                     met.insert(group.number)

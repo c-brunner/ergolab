@@ -62,7 +62,7 @@ final class PlaygroundScene {
     private var traffic = RoadTraffic(), carEntities: [Int: ModelEntity] = [:], carMeshes: [Int: MeshResource] = [:]
     private var carStretch: ClosedRange<Double>?, carOpen = 0.0, carCheck = 0.0, roundabouts: [Int: [ClosedRange<Double>]] = [:]
     /// Hikers on the trails (`TrailWalkers`): the simulation, the entities and the side that each group steps to, the frames of the stride by look (the last one stands).
-    private var walkers = TrailWalkers(), hikerEntities: [Int: [ModelEntity]] = [:], hikerSides: [Int: Double] = [:], hikerMeshes: [Int: [MeshResource]] = [:]
+    private var walkers = TrailWalkers(), hikerEntities: [Int: [ModelEntity]] = [:], hikerSides: [Int: Double] = [:], hikerMeshes: [Int: [MeshResource]] = [:], hikersBuilding = false
     /// Marmots and chamois (`AlpineAnimals`) by piece of the way. `rise`: 0 on all fours ... 1 upright.
     private struct AlpineOne { var body: ModelEntity, head: ModelEntity?, animal: AlpineAnimals.Animal, rise: Float = 0, isUp = false }
     private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
@@ -2141,7 +2141,31 @@ final class PlaygroundScene {
         alpineCheck = 0
     }
 
-    private func removeAlpine(_ k: Int) { for one in alpine.removeValue(forKey: k) ?? [] { one.body.removeFromParent() } }
+    private func removeAlpine(_ k: Int) {
+        for one in alpine.removeValue(forKey: k) ?? [] {
+            one.body.removeFromParent()
+            if let head = one.head { hazeTargets[ObjectIdentifier(head)] = nil }          // (it still has a parent)
+        }
+    }
+
+    /// The frames of all looks: on another thread, one after the other, before the first hiker comes.
+    private func buildHikers() {
+        guard !hikersBuilding else { return }
+        hikersBuilding = true
+        let started = generation
+        Task {
+            var made: [Int: [MeshResource]] = [:]
+            for look in 0..<TrailWalkers.looks {
+                let frames = await Task.detached(priority: .utility) { (0...HikerMesh.frames).map { HikerMesh.build(phase: $0 == HikerMesh.frames ? nil : Double($0) / Double(HikerMesh.frames), look: look) } }.value
+                for frame in frames {
+                    guard started == generation else { break }
+                    if let mesh = try? await MeshResource(from: [figureDescriptor(frame, name: "hiker \(look)")]) { made[look, default: []].append(mesh) }
+                }
+            }
+            hikersBuilding = false
+            if started == generation { hikerMeshes = made }
+        }
+    }
 
     /// Whether hikers can be at a place of the ride: a path on the ground, not planks, stairs, a bridge or a tunnel.
     private func isTrail(_ s: Double, route: LocalRoute) -> Bool {
@@ -2154,10 +2178,11 @@ final class PlaygroundScene {
         guard model.settings.hikers, let route, let environment else { return }
         let keptGround = lastGround
         defer { lastGround = keptGround }
+        if hikerMeshes.isEmpty, environment.season != .winter, isTrail(distance, route: route) || isTrail(distance + 200, route: route) { buildHikers() }
         var k = max(Int(distance / Self.chunkLength), 0)
         while chunks[k] != nil { k += 1 }
         walkers.step(dt, rider: distance, total: route.totalMeters, open: Double(k) * Self.chunkLength,
-                     areOut: environment.season != .winter && TrailWalkers.areOut(sunElevation: environment.sunElevation, precipitation: model.settings.weather.precipitation)) { self.isTrail($0, route: route) }
+                     areOut: hikerMeshes.count == TrailWalkers.looks && environment.season != .winter && TrailWalkers.areOut(sunElevation: environment.sunElevation, precipitation: model.settings.weather.precipitation)) { self.isTrail($0, route: route) }
         let there = Set(walkers.groups.map(\.number))
         for number in Array(hikerEntities.keys) where !there.contains(number) {
             for entity in hikerEntities.removeValue(forKey: number) ?? [] { entity.removeFromParent() }
@@ -2165,13 +2190,6 @@ final class PlaygroundScene {
         }
         for group in walkers.groups {
             if hikerEntities[group.number] == nil {
-                for n in 0..<group.count {
-                    let look = (group.look + n) % TrailWalkers.looks
-                    guard hikerMeshes[look] == nil else { continue }
-                    hikerMeshes[look] = (0...HikerMesh.frames).compactMap { f in
-                        try? MeshResource.generate(from: [figureDescriptor(HikerMesh.build(phase: f == HikerMesh.frames ? nil : Double(f) / Double(HikerMesh.frames), look: look), name: "hiker \(look)")])
-                    }
-                }
                 hikerEntities[group.number] = (0..<group.count).compactMap { n in hikerMeshes[(group.look + n) % TrailWalkers.looks]?.last.flatMap { vehicle($0) } }
             }
             // They step to the side where the ground is more level. (To the right: 1.)
@@ -2215,6 +2233,9 @@ final class PlaygroundScene {
             let pieces = AlpineAnimals.pieces(at: distance, total: route.totalMeters), treeline = SeasonRules.treeline(latitude: frame.origin.latitude)
             for k in Array(alpine.keys) where !pieces.contains(k) { removeAlpine(k) }
             for k in pieces where alpine[k] == nil {
+                // (The map has to be there first: they would stand in a lake or in a wood.)
+                let middle = min((Double(k) + 0.5) * AlpineAnimals.length, route.totalMeters)
+                guard case .loaded? = osmStatus[OSMWindows.index(atDistance: middle, route: route)], osmDetailData[Int(middle / OSMDetails.length)] != nil else { continue }
                 guard let animals = AlpineAnimals.animals(piece: k, route: route, season: environment.season, isDay: environment.sunElevation > -3, treeline: treeline, isOpen: { [.meadow, .scrub, .scree, .rock, .unknown].contains(landCover.landClass(east: $0, north: $1)) },
                                                           heightAt: drawnGround) else { continue }
                 if !animals.isEmpty, alpineMeshes.isEmpty {

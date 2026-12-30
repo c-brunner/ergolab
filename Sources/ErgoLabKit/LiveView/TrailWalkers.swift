@@ -5,7 +5,7 @@ import Foundation
 import simd
 
 /// People who walk on the paths and trails towards the rider, alone or up to three behind each other. When the rider comes
-/// near they step aside, off the path, and wait. A small simulation like `RoadTraffic`.
+/// near they step aside, off the path, and wait there until they are out of sight. A small simulation like `RoadTraffic`.
 public struct TrailWalkers: Sendable {
     public struct Group: Sendable, Equatable {
         public var number: Int, count: Int, look: Int
@@ -38,7 +38,8 @@ public struct TrailWalkers: Sendable {
     public mutating func step(_ dt: Double, rider: Double, total: Double, open: Double, areOut: Bool, isTrail: (Double) -> Bool) {
         let dt = min(max(dt, 0), 0.1)
         for i in groups.indices {
-            let gap = groups[i].along - rider, isClose = gap < Self.waitsFrom && gap > -6
+            let gap = groups[i].along - rider, isClose = gap < Self.waitsFrom
+            // (They stay aside behind the rider too: on the way back they would have to turn round.)
             groups[i].stands = isClose || !isTrail(groups[i].along - 2)
             groups[i].aside = min(max(groups[i].aside + (isClose ? dt : -dt) / Self.stepsAside, 0), 1)
             groups[i].age += dt
