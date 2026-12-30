@@ -40,7 +40,7 @@ public enum PlantDetail {
         for index in 0..<ObjectPalette.count { pixels[index * 4 + 3] = 255 }
         for index in [Index.leaf, Index.leafLight, Index.bush] { pixels[index * 4] = 255 }
         for index in [Index.coniferDark, Index.coniferMid, Index.coniferLight, Index.larch] { pixels[index * 4 + 1] = 255 }
-        for index in [Index.trunk, Index.birch, Index.bare, Index.rock, Index.rockDark] { pixels[index * 4 + 2] = 255 }
+        for index in [Index.trunk, Index.birch, Index.bare, Index.rock, Index.rockDark, Index.tunnelWall] { pixels[index * 4 + 2] = 255 }
         return pixels
     }
 

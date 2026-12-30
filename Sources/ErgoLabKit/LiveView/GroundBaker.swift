@@ -673,7 +673,7 @@ public enum RoadTextureBaker {
 /// The colours of plants and details: one row of colours; meshes point into it with a texture coordinate, so all
 /// of them share one material.
 public enum ObjectPalette {
-    public static let count = 66
+    public static let count = 68
     public enum Index {
         public static let trunk = 0, coniferDark = 1, coniferMid = 2, coniferLight = 3, tuft = 4, tuftLight = 5
         public static let rock = 6, rockDark = 7, flowerYellow = 8, flowerPink = 9, flowerWhite = 10
@@ -698,6 +698,8 @@ public enum ObjectPalette {
         public static let windowLit = 63, lampGlass = 64
         /// The reflector of a marker post: like `postRed` by day, bright in the light of the bike by night.
         public static let reflector = 65
+        /// The inside of a tunnel: no snow, neither in winter nor while it snows.
+        public static let tunnelRoof = 66, tunnelWall = 67
     }
 
     public static func uv(_ index: Int) -> SIMD2<Float> { SIMD2((Float(index) + 0.5) / Float(count), 0.5) }
@@ -718,7 +720,8 @@ public enum ObjectPalette {
             rgb(206, 190, 158),
             rgb(96, 128, 214), rgb(214, 62, 56),
             rgb(150, 160, 170), rgb(62, 50, 38),
-            rgb(48, 66, 90), rgb(236, 236, 232), rgb(205, 40, 40)
+            rgb(48, 66, 90), rgb(236, 236, 232), rgb(205, 40, 40),
+            rgb(66, 68, 74), rgb(98, 94, 92)
         ]
         switch season {
         case .spring: c[Index.tuft] = rgb(110, 170, 70); c[Index.tuftLight] = rgb(150, 195, 90); c[Index.larch] = rgb(150, 200, 80)

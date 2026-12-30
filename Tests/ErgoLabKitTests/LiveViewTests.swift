@@ -1069,7 +1069,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         #expect(!over.isEmpty && !through.isEmpty)
         #expect(over.allSatisfy { $0 > 50 })                               // without the map the road climbs over the hill
         #expect(through.allSatisfy { abs($0 - 0.45) < 0.05 })              // with it the road stays level, 60 m under the top
-        let roof = ObjectPalette.uv(ObjectPalette.Index.roofDark)
+        let roof = ObjectPalette.uv(ObjectPalette.Index.tunnelRoof)
         let roofParts = with?.objects.uvs.filter { $0 == roof }.count ?? 0
         let roofPartsWithout = without?.objects.uvs.filter { $0 == roof }.count ?? 0
         #expect(roofParts > 0)
@@ -2675,7 +2675,7 @@ struct LiveMappedWorldTests {
         for season in [LiveSeason.spring, .summer, .autumn, .winter] {
             #expect(ObjectPalette.colors(season: season).count == ObjectPalette.count)
         }
-        #expect(ObjectPalette.Index.platform == 41 && ObjectPalette.Index.roofOrange == 50 && ObjectPalette.Index.reflector == ObjectPalette.count - 1)
+        #expect(ObjectPalette.Index.platform == 41 && ObjectPalette.Index.roofOrange == 50 && ObjectPalette.Index.tunnelWall == ObjectPalette.count - 1)
     }
 }
 

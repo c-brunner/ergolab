@@ -48,11 +48,11 @@ public enum TunnelMesh {
         for side in [Float(-1), 1] {
             let from = a.center + lateral(a) * (side * (inner + thickness / 2)) + SIMD3(0, wallHeight / 2 - 0.5, 0)
             let to = b.center + lateral(b) * (side * (inner + thickness / 2)) + SIMD3(0, wallHeight / 2 - 0.5, 0)
-            mesh.addBeam(from: from, to: to, width: thickness, height: wallHeight, paletteIndex: ObjectPalette.Index.rockDark)
+            mesh.addBeam(from: from, to: to, width: thickness, height: wallHeight, paletteIndex: ObjectPalette.Index.tunnelWall)
         }
         let roofFrom = a.center + SIMD3(0, clearHeight + thickness / 2, 0)
         let roofTo = b.center + SIMD3(0, clearHeight + thickness / 2, 0)
-        mesh.addBeam(from: roofFrom, to: roofTo, width: 2 * (inner + thickness), height: thickness, paletteIndex: ObjectPalette.Index.roofDark)
+        mesh.addBeam(from: roofFrom, to: roofTo, width: 2 * (inner + thickness), height: thickness, paletteIndex: ObjectPalette.Index.tunnelRoof)
         guard lamp else { return }
         let along = b.center - a.center
         let length = simd_length(along)

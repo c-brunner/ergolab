@@ -753,6 +753,7 @@ final class PlaygroundScene {
         root.components.set(OcclusionCullingComponent(isEnabled: settings.occlusionCulling))
         // (With it the body of the rider went missing: the figure is always drawn.)
         rider.components.set(OcclusionCullingComponent(isEnabled: false))
+        (snowClock, snowStep) = (0, 0)          // (before the colours are made)
         applyLookMaterials(environment)
         configurePrecipitation(settings.weather.precipitation)
         configureStorm(on: settings.weather.hasLightning)
@@ -764,7 +765,6 @@ final class PlaygroundScene {
         configureSmoke()
         configureMist()
         clearBirds()
-        (snowClock, snowStep) = (0, 0)
         streamingClock = 10          // stream at once
     }
 

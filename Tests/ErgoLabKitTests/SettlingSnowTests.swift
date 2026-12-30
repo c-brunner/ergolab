@@ -21,7 +21,7 @@ import simd
         for index in [Index.roofRed, Index.coniferDark, Index.leaf, Index.rock, Index.tuft] {
             for row in 0..<ObjectPalette.shadeRows { #expect(sum(snowy, index, row) > sum(table, index, row) + 40) }
         }
-        for index in [Index.wallWood, Index.postRed, Index.jersey, Index.windowLit, Index.lampGlass, Index.water] { #expect(sum(snowy, index) == sum(table, index)) }
+        for index in [Index.wallWood, Index.postRed, Index.jersey, Index.windowLit, Index.lampGlass, Index.water, Index.tunnelRoof, Index.tunnelWall] { #expect(sum(snowy, index) == sum(table, index)) }
         // Never brighter than snow in this light.
         #expect(sum(snowy, Index.roofRed) <= Int(0.8 * 255 * 3))
         #expect(stride(from: 3, to: snowy.count, by: 4).allSatisfy { snowy[$0] == table[$0] })
