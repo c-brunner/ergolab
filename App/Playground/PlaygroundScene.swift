@@ -76,6 +76,12 @@ final class PlaygroundScene {
     private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
     /// Swans and ducks: the groups by window of the map, and those that swim.
     private var animalMeshesBuilding = Set<String>()
+    /// People and flags at the finish: groups with some positions of the arms, one entity with all flags.
+    private struct Crowd {
+        var isPlaced = false, isBuilding = false, clock = 0.0, next = 0.0, count = 0
+        var origin = SIMD3<Float>.zero, people: [[MeshResource]] = [], groups: [ModelEntity] = [], shapes: [MeshResource] = [], flags: ModelEntity?
+    }
+    private var crowd = Crowd()
     /// Snow and cracks on frozen lakes: the pictures (made once), their materials for the light of now, and the layers of each window of the map.
     private var icePixels: ([UInt8], [UInt8])?, iceMaterials: [UnlitMaterial]?, iceBuilding = false, windowIce: [Int: [MeshData]] = [:]
     private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeLevels: [LakeKey: Double] = [:], windowLakes: [Int: [LakeKey: Double]] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
@@ -858,6 +864,7 @@ final class PlaygroundScene {
         clearTraffic()
         clearTrailLife()
         clearWaterBirds()
+        clearFinishCrowd()
         waterBirdMeshes = []
         hikerMeshes = [:]
         alpineMeshes = []
@@ -2753,6 +2760,88 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: People and flags at the finish
+
+    private func clearFinishCrowd() {
+        for entity in crowd.groups + [crowd.flags].compactMap({ $0 }) { entity.removeFromParent() }
+        crowd = Crowd()
+    }
+
+    private func updateFinishCrowd(dt: Double) {
+        guard model.settings.spectators || model.settings.finishFlags, let route, let sampler, let environment else { return }
+        let ahead = route.totalMeters - distance
+        guard ahead < FinishCrowd.sight + 400 else { if crowd.isPlaced { clearFinishCrowd() }; return }
+        crowd.clock += dt
+        if !crowd.isPlaced, !crowd.isBuilding, crowd.clock > crowd.next { placeFinishCrowd(route: route, sampler: sampler, environment: environment) }
+        let clear = tunnelDark < 0.5 ? FinishCrowd.clear(ahead: ahead) : 0, cheers = ahead < FinishCrowd.cheer
+        for (n, entity) in crowd.groups.enumerated() {
+            entity.isEnabled = clear > 0.005
+            guard clear > 0.005 else { continue }
+            let pose = FinishCrowd.pose(group: n, time: crowd.clock, cheers: cheers), mesh = crowd.people[n][pose.index]
+            if entity.model?.mesh !== mesh { entity.model?.mesh = mesh }
+            entity.position = crowd.origin + SIMD3(0, pose.bounce, 0)
+            setClear(entity, clear)
+        }
+        if let flags = crowd.flags {
+            flags.isEnabled = clear > 0.005
+            let mesh = crowd.shapes[FinishCrowd.shape(time: crowd.clock)]
+            if flags.model?.mesh !== mesh { flags.model?.mesh = mesh }
+            setClear(flags, clear)
+        }
+    }
+
+    /// Looks for the places when the map and the fine ground at the finish are there, and makes the meshes on another thread.
+    private func placeFinishCrowd(route: LocalRoute, sampler: TerrainSampler, environment: LiveEnvironment) {
+        crowd.next = crowd.clock + 1
+        let end = route.totalMeters, place = route.point(at: end), index = OSMDetails.index(atDistance: end, route: route)
+        guard case .loaded? = osmStatus[OSMWindows.index(atDistance: end, route: route)], let data = osmDetailData[index], let landCover, let ground = sampler.nearHeight(east: place.x, north: place.y) else { return }
+        let level = roadLevels.resolve(at: end, ground: ground)
+        // (Nobody stands beside a bridge or in a tunnel.)
+        guard level.mode == .ground else { crowd.isPlaced = true; return }
+        let surfaces = surfaces, streets = data.streets.filter { street in !street.points.allSatisfy { route.distanceToRoute(east: $0.x, north: $0.y, limit: 60) < 5 } }
+        let found = FinishCrowd.scene(route: route, halfWidth: surfaces.width(at: end) / 2, roadHeight: level.height, isFree: { east, north in
+            let p = SIMD2(east, north)
+            return landCover.landClass(east: east, north: north) != .water && !data.buildings.contains { WaterBirds.isNear($0.ring, p, 0.8) }
+                && !streets.contains { street in zip(street.points, street.points.dropFirst()).contains { a, b in
+                    let way = b - a, t = min(max(simd_dot(p - a, way) / max(simd_length_squared(way), 1e-6), 0), 1)
+                    return simd_distance(a + way * t, p) < street.kind.width / 2 + 0.5
+                } }
+        }, heightAt: { east, north in sampler.nearHeight(east: east, north: north).map { $0 - surfaces.trench(route: route, east: east, north: north) } })
+        guard var scene = found else { return }
+        if !model.settings.spectators || !FinishCrowd.come(sunElevation: environment.sunElevation, precipitation: precipitationKind) { scene.people = [] }
+        if !model.settings.finishFlags { scene.flags = [] }
+        guard !scene.isEmpty else { crowd.isPlaced = true; return }
+        crowd.isBuilding = true
+        let started = generation, isCold = environment.season == .winter, made = scene
+        Task {
+            let data = await Task.detached(priority: .utility) { () -> (people: [[MeshData]], flags: [MeshData]) in
+                (made.people.isEmpty ? [] : (0..<FinishCrowd.groups).map { group in (0..<FinishCrowd.poses).map { FinishCrowd.people(made, group: group, pose: $0, isCold: isCold) } }.filter { !$0[0].isEmpty },
+                 made.flags.isEmpty ? [] : (0..<FinishCrowd.shapes).map { FinishCrowd.flags(made, shape: $0) })
+            }.value
+            var people: [[MeshResource]] = [], shapes: [MeshResource] = []
+            for group in data.people {
+                var poses: [MeshResource] = []
+                for mesh in group { if let one = try? await MeshResource(from: [figureDescriptor(mesh, name: "spectators")]) { poses.append(one) } }
+                if poses.count == FinishCrowd.poses { people.append(poses) }
+            }
+            for mesh in data.flags { if let one = try? await MeshResource(from: [figureDescriptor(mesh, name: "flags")]) { shapes.append(one) } }
+            guard started == generation, crowd.isBuilding else { return }
+            crowd.isBuilding = false
+            crowd.isPlaced = true
+            crowd.origin = made.origin
+            crowd.count = made.people.count
+            crowd.people = people
+            crowd.groups = people.compactMap { vehicle($0[0]) }
+            if crowd.groups.count != people.count { return clearFinishCrowd() }
+            if shapes.count == FinishCrowd.shapes, let flags = vehicle(shapes[0]) {
+                crowd.shapes = shapes
+                crowd.flags = flags
+                flags.position = made.origin
+            }
+            for entity in crowd.groups + [crowd.flags].compactMap({ $0 }) { entity.isEnabled = false }
+        }
+    }
+
     // MARK: Swans and ducks
 
     private func clearWaterBirds() {
@@ -3127,6 +3216,7 @@ final class PlaygroundScene {
         updateAlpineAnimals(dt: dt)
         updateWaterBirds(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
+        updateFinishCrowd(dt: dt)
 
         metricsClock += dt
         if metricsClock >= 0.5 {
@@ -5144,6 +5234,7 @@ final class PlaygroundScene {
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight, \(aircraftLights.count(where: { $0.entity.isEnabled })) with lights" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near, \(balloons.values.flatMap(\.list).count(where: { $0.flame?.isEnabled == true })) burn" : "off"); light of \(carBeams.count) cars on the road
+        At the finish: \(settings.spectators ? "\(crowd.count) people" : "people off"), flags \(settings.finishFlags ? (crowd.flags == nil ? "not yet" : "wave") : "off")
         On the way: cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), motorcycles \(settings.motorcycles ? "\(traffic.cars.count { $0.kind == .motorcycle })" : "off"), tractors \(settings.tractors ? "\(traffic.cars.count { $0.kind == .tractor })" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
         On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
         In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")

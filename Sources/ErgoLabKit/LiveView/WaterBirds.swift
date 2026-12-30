@@ -59,7 +59,7 @@ public enum WaterBirds {
         (0..<12).map { let a = Double($0) * .pi / 6; return middle + SIMD2(cos(a), sin(a)) * radius }
     }
     /// Is a wall of the house within `radius` of the place (or the place inside the house)?
-    static func isNear(_ house: [SIMD2<Double>], _ place: SIMD2<Double>, _ radius: Double) -> Bool {
+    public static func isNear(_ house: [SIMD2<Double>], _ place: SIMD2<Double>, _ radius: Double) -> Bool {
         guard let first = house.first, simd_distance(first, place) < radius + 400 else { return false }
         if PolygonTriangulator.contains(house, place) { return true }
         return house.indices.contains { n in

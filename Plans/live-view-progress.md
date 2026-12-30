@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 14:45. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 14:54. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -146,6 +146,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 14:19 | **Water** (features 1, 2 and 10 of the next ten): one level for a lake in all map windows (the seam and the sunken ducks are gone), the path of the moon on lakes and streams, snow and cracks on frozen lakes. Ice only at the edges, as first planned, was dropped: the lakes are frozen all over in winter. Checked in the simulator at the Wörthersee (km 3.8, 23.5, 25.5, 26.5; summer, night, winter): no road or house is flooded. All tests pass (808 + 13). CI: `1806558` green; `3331490` failed because the runner could not reach its simulator, the same code passed with `1806558`. Not seen on a device. | `WaterMesh`, `WaterShine`, `LakeIce`, `WaterBirds`, `PlaygroundScene`, `LakeLevelTests` |
 | 30 Dec 14:37 | **Lights** (features 3, 4 and 5 of the ten): lamps of aircraft by night, burner flames of the balloons, light of the cars on the road. Found and fixed on the way: a joining street cut a dark hole into the light of the bike (Grossglockner road, km 6), all light on the road now lies higher; balloons fade instead of appearing at once. Checked in the simulator in the evening and by night. All tests pass (811 + 13). Not seen on a device. | `NightLights`, `LampLight`, `BikeLight`, `HotAirBalloons`, `PlaygroundScene`, `NightLifeTests` |
 | 30 Dec 14:45 | **Motorcycles and tractors** (features 6 and 7 of the ten) among the oncoming cars; the traffic now knows the real length of everything, trailers included. Checked in the simulator on the straight and in the hairpins of the Grossglockner road. All tests pass (814 + 13). Not seen on a device. | `RoadVehicles`, `RoadTraffic`, `PlaygroundScene`, `RoadLifeTests` |
+| 30 Dec 14:54 | **People and flags at the finish** (features 8 and 9; the ten are finished). Checked in the simulator at the finish of the Grossglockner road (116 people), the Gerlitzen trail (86) and the Wörthersee loop in winter (95). All tests pass (817 + 13). Not seen on a device. | `FinishCrowd`, `PlaygroundScene`, `FinishCrowdTests` |
 
 ## Open and unverified
 
