@@ -293,6 +293,13 @@ struct PlaygroundView: View {
                 Toggle("Sprinklers on fields in summer", isOn: $model.settings.sprinklers)
                 Toggle("Laundry beside houses", isOn: $model.settings.laundry)
                 Toggle("Scarecrows on fields", isOn: $model.settings.scarecrows)
+                Group {
+                    SkyGroupToggles(settings: $model.settings.skyGroup)
+                    AnimalGroupToggles(settings: $model.settings.animalGroup)
+                    VillageGroupToggles(settings: $model.settings.villageGroup)
+                    RoadGroupToggles(settings: $model.settings.roadGroup)
+                    LandGroupToggles(settings: $model.settings.landGroup)
+                }
                 Toggle("People at the finish", isOn: $model.settings.spectators)
                 Toggle("Flags at the finish", isOn: $model.settings.finishFlags)
                 Toggle("Motorcycles", isOn: $model.settings.motorcycles)

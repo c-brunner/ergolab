@@ -38,6 +38,10 @@ final class PlaygroundScene {
     private enum TileStatus { case loading, loaded, failed(Date) }
 
     private let model: PlaygroundModel
+    /// Groups of features with files of their own.
+    private lazy var groups: [any SceneGroup] = { let stage = SceneStage(self); return [SkyGroup(stage: stage), AnimalGroup(stage: stage), VillageGroup(stage: stage), RoadGroup(stage: stage), LandGroup(stage: stage)] }()
+    /// What the groups draw now, for pictures while testing.
+    var sights: [SceneSight] { groups.flatMap(\.sights) }
 
     // Scene graph
     let root = Entity()
@@ -921,6 +925,7 @@ final class PlaygroundScene {
         clearWaterBirds()
         clearFinishCrowd()
         clearBats()
+        for group in groups { group.clear() }
         batMeshes = []
         waterBirdMeshes = []
         heronMeshes = []
@@ -3659,6 +3664,7 @@ final class PlaygroundScene {
             clearTraffic()
             clearTrailLife()
             clearConfetti()
+            for group in groups { group.jumped() }
         }
 
         let distanceBefore = distance, phaseBefore = crankPhase
@@ -3725,6 +3731,7 @@ final class PlaygroundScene {
         updateHerons(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
         updateFinishCrowd(dt: dt)
+        for group in groups { group.step(dt) }
 
         metricsClock += dt
         if metricsClock >= 0.5 {
@@ -5887,6 +5894,7 @@ final class PlaygroundScene {
         Water that flies: \(movingProblem.map { $0 + ", " } ?? "")fountains \(settings.fountains ? "\(detailExtras.values.map(\.fountains).reduce(0, +))" : "off"), sprinklers \(settings.sprinklers ? "\(yards.values.map(\.sprinklers).reduce(0, +))" : "off"); in the yards and fields: laundry \(settings.laundry ? "\(yards.values.map(\.lines).reduce(0, +)) lines" : "off"), scarecrows \(settings.scarecrows ? "\(yards.values.map(\.scarecrows).reduce(0, +))" : "off")
         Lights: ring around the sun or moon \(settings.skyHalo ? (halo.isEnabled ? "on" : "none now") : "off"), warning lights \(settings.warningLights ? "\(detailBeacons.values.map(\.children.count).reduce(0, +))" : "off"), lamps in fog \(settings.fogGlow ? (veilProblem ?? (veilMaterial == nil ? "none now" : "glow")) : "off")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
+        \(groups.map(\.report).joined(separator: "\n"))
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
         Processor for the scene: \(stepText)
@@ -5904,3 +5912,125 @@ final class PlaygroundScene {
     }
 }
 
+extension PlaygroundScene {
+    /// What a group of features (`SceneGroup`) knows of the scene and how it draws in it. Places: x east, y up, z south (-north); moving things look along -z.
+    @MainActor
+    final class Stage {
+        private unowned let scene: PlaygroundScene
+        fileprivate init(_ scene: PlaygroundScene) { self.scene = scene }
+
+        // MARK: What is there
+
+        var settings: PlaygroundModel.Settings { scene.model.settings }
+        /// Season, height of the sun, snow line, sky; `nil` before a course is loaded.
+        var environment: LiveEnvironment? { scene.environment }
+        var precipitation: PrecipitationKind { scene.precipitationKind }
+        var frame: LocalFrame? { scene.frame }
+        var route: LocalRoute? { scene.route }
+        /// How far the rider is along the course (m), how fast it goes (km/h), and whether it moves.
+        var distance: Double { scene.distance }
+        var speedKmh: Double { scene.model.speedKmh }
+        var isRiding: Bool { scene.model.isPlaying && !scene.waitingNow }
+        var rider: SIMD3<Float> { scene.rider.position }
+        var forward: SIMD3<Float> { scene.rider.orientation.act(SIMD3(0, 0, -1)) }
+        var eye: SIMD3<Float> { scene.camera.position(relativeTo: nil) }
+        /// 0 in the open, 1 in a tunnel.
+        var tunnelDark: Double { scene.tunnelDark }
+        /// Surface, width, ditches and lifts of the ride's way.
+        var surfaces: RouteSurfaces { scene.surfaces }
+        /// The ground without what is dug and lifted at the way; safe to take along to another thread (as `route`, `surfaces` and `landCover` are).
+        var sampler: TerrainSampler? { scene.sampler }
+        var landCover: LandCoverMap? { scene.landCover }
+        /// The map of a piece of the way (`OSMDetails.length`): houses, streets, trees ...; `nil` until it is there.
+        func details(_ piece: Int) -> OSMData? { scene.osmDetailData[piece] }
+        /// Whether the land cover between two distances is there.
+        func hasLand(from start: Double, to end: Double) -> Bool {
+            guard let route else { return false }
+            return OSMWindows.indices(route: route, from: max(start, 0), to: min(end, route.totalMeters)).allSatisfy { k in
+                if case .loaded? = scene.osmStatus[k] { return true } else { return false }
+            }
+        }
+        /// The lakes of the windows of the map that are built. A window is built again and again during a ride, the same lake comes with more than one window:
+        /// keep what you place by a cell of the world, not by the lake.
+        var lakes: [LakeBoats.Lake] { scene.ringLakes.keys.sorted().flatMap { scene.ringLakes[$0] ?? [] } }
+        /// Goes up with every tile of heights that arrives.
+        var tilesArrived: Int { scene.tilesArrived }
+        /// Whether the way at a distance is built (road and plants).
+        func isBuilt(at distance: Double) -> Bool { scene.chunks[max(Int(distance / PlaygroundScene.chunkLength), 0)] != nil }
+        /// Light of unlit things now (linear, 0 ... 1), and how bright lamps are (0 by day ... 1 by night).
+        var light: Float { environment.map { Float(SunLight.linear(SunLight.unlitFactor(elevation: $0.sunElevation))) } ?? 1 }
+        var lamps: Double { environment.map { Double(NightSky.lamps(sunElevation: $0.sunElevation)) } ?? 0 }
+
+        /// What was true when work on another thread began: compare it afterwards and drop the result if it differs.
+        struct Moment: Equatable { fileprivate var generation: Int, course: Int }
+        var now: Moment { Moment(generation: scene.generation, course: scene.courseSerial) }
+
+        // MARK: Heights
+
+        /// The ground as it is drawn near the way (with its ditch); `nil` where the fine heights are not there yet.
+        func drawnGround(east: Double, north: Double) -> Double? {
+            guard let route, let height = sampler?.nearHeight(east: east, north: north) else { return nil }
+            return height - surfaces.trench(route: route, east: east, north: north)
+        }
+        /// The top of the road (also on bridges and in tunnels) at a place on it and its distance along the course.
+        func road(east: Double, north: Double, at distance: Double) -> Double {
+            let kept = scene.lastGround
+            defer { scene.lastGround = kept }
+            return scene.roadHeight(east: east, north: north, at: distance) + surfaces.lift(at: distance)
+        }
+
+        // MARK: Drawing
+
+        /// Meshes for things that move or are few (`body`), made on another thread. Nothing comes back when the scene was built again meanwhile.
+        func meshes(_ name: String, _ make: @escaping @Sendable () -> [MeshData]) async -> [MeshResource]? {
+            let started = now
+            var made: [MeshResource] = []
+            for mesh in await Task.detached(priority: .utility, operation: make).value {
+                guard let resource = try? await MeshResource(from: [scene.figureDescriptor(mesh, name: name)]) else { return nil }
+                made.append(resource)
+            }
+            return started == now ? made : nil
+        }
+        /// A thing that moves, in the colours of `ObjectPalette`, softly shaded, in the light of the hour and in the fog; it is in the scene at once.
+        func body(_ mesh: MeshResource) -> ModelEntity? { scene.vehicle(mesh) }
+        /// Many things that stand, in one mesh with places of the world; shaded and fogged as houses and map objects are.
+        func standing(_ mesh: MeshData, name: String) async -> ModelEntity? {
+            let started = now
+            guard !mesh.isEmpty, let resource = try? await MeshResource(from: [scene.descriptor(mesh, name: name, shaded: true, receives: true)]), started == now, let material = scene.objectMaterial else { return nil }
+            let entity = ModelEntity(mesh: resource, materials: [material])
+            scene.sceneryRoot.addChild(entity)
+            scene.registerHaze(entity, kind: .palette)
+            return entity
+        }
+        /// A mesh as it is (its own `uv` and normals), for materials of your own.
+        func plain(_ mesh: MeshData, name: String) async -> MeshResource? { try? await MeshResource(from: [scene.descriptor(mesh, name: name)]) }
+        /// Adds an entity with a material of its own. It casts no shadow.
+        func add(_ entity: Entity) {
+            entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+            scene.sceneryRoot.addChild(entity)
+        }
+        /// Takes an entity with all its children out of the scene.
+        func remove(_ entity: Entity) {
+            func forget(_ one: Entity) {
+                scene.hazeTargets[ObjectIdentifier(one)] = nil
+                for child in one.children { forget(child) }
+            }
+            forget(entity)
+            entity.removeFromParent()
+        }
+        /// 0: invisible ... 1: solid.
+        func setClear(_ entity: ModelEntity, _ clear: Float) { scene.setClear(entity, clear) }
+        /// How much of a thing the fog hides at a distance (for materials that the scene does not fog).
+        func haze(_ distance: Double) -> Double { Double(environment?.sky.objectHaze(distance: distance) ?? 0) }
+
+        func texture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool = true, alpha: Bool = false) -> TextureResource? {
+            try? scene.makeTexture(rgba: rgba, width: width, height: height, mipmaps: mipmaps, alpha: alpha)
+        }
+        /// An unlit, transparent material seen from both sides that writes no depth.
+        func seeThrough(_ texture: TextureResource) -> UnlitMaterial { scene.seeThrough(texture) }
+        /// The order of things in the sky: behind the clouds.
+        var skyOrder: ModelSortGroup { scene.skyOrder }
+    }
+}
+
+typealias SceneStage = PlaygroundScene.Stage

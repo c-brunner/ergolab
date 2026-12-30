@@ -74,6 +74,12 @@ final class PlaygroundModel {
         var laundry = true, scarecrows = true
         /// Dogs of the hikers (`TrailDog`), herons at the lakes (`Herons`).
         var dogs = true, herons = true
+        /// The switches of the groups of features that have files of their own (`SceneGroup`).
+        var skyGroup = SkyGroup.Settings()
+        var animalGroup = AnimalGroup.Settings()
+        var villageGroup = VillageGroup.Settings()
+        var roadGroup = RoadGroup.Settings()
+        var landGroup = LandGroup.Settings()
         var aircraftLights = true, burnerFlames = true, carBeams = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true

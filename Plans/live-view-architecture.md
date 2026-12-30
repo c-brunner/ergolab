@@ -114,6 +114,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 |---|---|
 | `PlaygroundScene` (about 1,900 lines) | The renderer: scene graph, streaming, materials, haze bands, camera, rider, weather, work queue, metrics, report |
 | `PlaygroundView` | Screen, controls, side map, status box, flash veil |
+| `SceneGroup`, `SceneStage`, `SkyGroup`, `AnimalGroup`, `VillageGroup`, `RoadGroup`, `LandGroup` | Groups of features outside the scene file, and what they may read and draw; new features go here |
 | `PlaygroundModel` | `Settings`, speed, cadence, camera mode, sport, live metrics |
 | `TerrainTileLoader`, `OverpassLoader`, `LiveDataCache` | Network and disk (actors/async), server list, retries, cache |
 | `PictureEffect` | Passes on the finished picture (test) |
