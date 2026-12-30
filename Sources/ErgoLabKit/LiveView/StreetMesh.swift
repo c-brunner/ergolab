@@ -161,6 +161,16 @@ public enum StreetMesh {
         return result
     }
 
+    /// How far the railway bridges over the ride are raised, and the ramps of the lines that lead to them (as in `build`, for the trains).
+    static func railRises(_ railways: [OSMRailway], route: LocalRoute, tunnels: [OSMTunnel], bridges: [OSMBridge], heightAt: (Double, Double) -> Double?) -> (raises: [Int: Double], ramps: Overpass.Ramps) {
+        let over = railways.indices.filter { railways[$0].isBridge && !railways[$0].isPlatform && isNear(resample(railways[$0].points, spacing: 2), route: route, reach: 4) }
+        guard !over.isEmpty else { return ([:], Overpass.Ramps()) }
+        let inTunnel = TunnelMesh.routeIntervals(route: route, tunnels: tunnels, from: 0, to: route.totalMeters), onBridge = BridgeMesh.routeIntervals(route: route, bridges: bridges, from: 0, to: route.totalMeters)
+        var raises: [Int: Double] = [:]
+        for i in over { raises[i] = Overpass.raise(of: railways[i].points, lift: 0.28, route: route, tunnels: inTunnel, bridges: onBridge, heightAt: heightAt) ?? 0 }
+        return (raises, Overpass.Ramps(ways: railways.filter { !$0.isPlatform && !$0.isTunnel && !$0.isBridge }.map(\.points), bridges: raises.map { (railways[$0.key].points, $0.value) }, length: 120, route: nil))
+    }
+
     // MARK: Railway bridges and tunnels
 
     /// A concrete frame (two cheeks and a lintel with a dark opening) at both ends of a railway tunnel; between them the track is under the

@@ -109,4 +109,15 @@ public enum LevelCrossingMesh {
             }
         }
     }
+
+    /// The red lamps of both crossbucks, two and two (left, right): where a lit disc lies in front of each, and its turn (a disc looks along +z).
+    public static func lamps(_ crossing: Crossing, route: LocalRoute, roadWidth: Double, heightAt: (_ east: Double, _ north: Double) -> Double?) -> [(position: SIMD3<Float>, yaw: Float)] {
+        let t = route.tangent(at: crossing.along), side = SIMD2<Double>(-t.y, t.x), facing = SIMD3<Float>(Float(-t.x), 0, Float(t.y)), right = SIMD3<Float>(Float(-t.y), 0, Float(-t.x))
+        return [-1.0, 1.0].flatMap { sign -> [(position: SIMD3<Float>, yaw: Float)] in
+            let spot = crossing.position - t * signDistance + side * (sign * (roadWidth / 2 + 1.6))
+            guard let h = heightAt(spot.x, spot.y) else { return [] }
+            let base = SIMD3(Float(spot.x), Float(h) - 0.05 + signHeight - 1.15 + 0.09, Float(-spot.y)) + facing * 0.125
+            return [Float(-0.22), 0.22].map { (base + right * $0, atan2(facing.x, facing.z)) }
+        }
+    }
 }

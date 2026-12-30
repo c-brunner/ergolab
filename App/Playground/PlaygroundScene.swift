@@ -58,6 +58,15 @@ final class PlaygroundScene {
     /// Rainbow, aircraft with trails, balloons by piece of the way. The trails are drawn before the clouds, which cover them.
     private let rainbow = ModelEntity(), skyOrder = ModelSortGroup(depthPass: nil)
     private var aircraft: [ModelEntity] = [], flightClock = 260.0
+    /// Oncoming cars (`RoadTraffic`): the simulation, what is drawn, and what is looked up now and then: the usable stretch, roundabouts by detail piece.
+    private var traffic = RoadTraffic(), carEntities: [Int: ModelEntity] = [:], carMeshes: [Int: MeshResource] = [:]
+    private var carStretch: ClosedRange<Double>?, carOpen = 0.0, carCheck = 0.0, roundabouts: [Int: [ClosedRange<Double>]] = [:]
+    /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
+    private var railPaths: [RailTraffic.Path] = [], railPieces: Set<Int> = [], railBuilding = false, railCrossings: [LevelCrossingMesh.Crossing] = []
+    private var train: RailTraffic.Train?, trainTime = 0.0, trainWait = 6.0, trainCheck = 0.0, trainCount = 0
+    private var trainEntities: [ModelEntity] = [], trainMeshes: (first: MeshResource, other: MeshResource)?
+    private struct Gate { var crossing: LevelCrossingMesh.Crossing, parts: [ModelEntity], arms: [(entity: ModelEntity, arm: CrossingGate.Arm)], lamps: [ModelEntity], state = CrossingGate.State.open }
+    private var gates: [Gate] = [], headlightMaterial: UnlitMaterial?
     /// A shooting star, the time of the night sky, and the number of its slot with the direction of the ride at its beginning.
     private let meteor = ModelEntity()
     private var meteorClock = 30.0, meteorSlot = Int.min, meteorAhead = 0.0, meteorsFall = false
@@ -813,6 +822,10 @@ final class PlaygroundScene {
         clearBalloons()
         clearBoats()
         clearHerds()
+        clearTraffic()
+        carMeshes = [:]          // (their texture coordinates follow the settings)
+        trainMeshes = nil
+        headlightMaterial = nil
         configureInsects(environment)
         streamingClock = 10          // stream at once
     }
@@ -1905,6 +1918,210 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: Cars and trains
+
+    private func clearTraffic() {
+        for entity in carEntities.values { entity.removeFromParent() }
+        carEntities = [:]
+        traffic.reset()
+        carStretch = nil
+        carCheck = 0
+        roundabouts = [:]
+        removeTrain()
+        trainWait = 6
+        for gate in gates { for part in gate.parts { part.removeFromParent() } }
+        gates = []
+        railPieces = []
+        railPaths = []
+        railCrossings = []
+    }
+
+    private func removeTrain() {
+        for entity in trainEntities { entity.removeFromParent() }
+        trainEntities = []
+        train = nil
+    }
+
+    /// A vehicle: shaded by the way its faces look, in the light of the time of day. (With the shadows of the sun the table of the other things has no rows for that.)
+    private func vehicle(_ mesh: MeshResource) -> ModelEntity? {
+        guard let material = shadowShare > 0 ? figureMaterial : objectMaterial else { return nil }
+        let entity = ModelEntity(mesh: mesh, materials: [material])
+        sceneryRoot.addChild(entity)
+        if shadowShare == 0 { registerHaze(entity, kind: .palette) }
+        return entity
+    }
+
+    /// The shine of the lamps in front of a vehicle by night.
+    private func addHeadlights(_ places: [SIMD3<Float>], to entity: ModelEntity) {
+        guard let environment, NightSky.lamps(sunElevation: environment.sunElevation) > 0.3 else { return }
+        if headlightMaterial == nil {
+            guard let texture = try? makeTexture(rgba: RoadTraffic.shine(), width: RoadTraffic.shineSize, height: RoadTraffic.shineSize, mipmaps: true, alpha: true) else { return }
+            var material = seeThrough(texture)
+            material.color.tint = UIColor(red: 1, green: 0.95, blue: 0.82, alpha: 1)
+            headlightMaterial = material
+        }
+        guard let headlightMaterial else { return }
+        for place in places {
+            let shine = ModelEntity(mesh: .generatePlane(width: 1.5, height: 1.5), materials: [headlightMaterial])
+            shine.position = place - SIMD3(0, 0, 0.06)
+            shine.components.set(DynamicLightShadowComponent(castsShadow: false))
+            entity.addChild(shine)
+        }
+    }
+
+    private func setClear(_ entity: ModelEntity, _ clear: Float) {
+        if clear > 0.995 { entity.components.remove(OpacityComponent.self) } else { entity.components.set(OpacityComponent(opacity: clear)) }
+    }
+
+    private func updateCars(dt: Double) {
+        guard model.settings.cars, let route else { return }
+        carCheck -= dt
+        if carCheck <= 0 {
+            carCheck = 0.5
+            for j in Array(roundabouts.keys) where osmDetailData[j] == nil { roundabouts[j] = nil }
+            for (j, data) in osmDetailData where roundabouts[j] == nil { roundabouts[j] = RoadTraffic.roundabouts(data.streets, route: route) }
+            // (The map has to be there first: a roundabout could be missing.)
+            let isKnown = OSMDetails.indices(route: route, from: distance, to: distance + 900).allSatisfy { osmDetailData[$0] != nil }
+            carStretch = RoadTraffic.stretch(at: distance, total: route.totalMeters, surfaces: surfaces, roundabouts: roundabouts.values.flatMap { $0 })
+            var k = max(Int(distance / Self.chunkLength), 0)
+            while chunks[k] != nil { k += 1 }
+            carOpen = isKnown ? Double(k) * Self.chunkLength : 0
+        }
+        let stops = gates.filter { $0.state != .open }.map { $0.crossing.along + 5 }
+        traffic.step(dt, rider: distance, stretch: carStretch, open: carOpen, route: route, limit: { [landCover] s in
+            let p = route.point(at: s)
+            return landCover?.landClass(east: p.x, north: p.y) == .urban ? 13.9 : 22.2
+        }, stops: stops)
+        let there = Set(traffic.cars.map(\.number)), keptGround = lastGround
+        for number in Array(carEntities.keys) where !there.contains(number) { carEntities.removeValue(forKey: number)?.removeFromParent() }
+        for car in traffic.cars {
+            if carEntities[car.number] == nil {
+                if carMeshes[car.look] == nil { carMeshes[car.look] = try? MeshResource.generate(from: [figureDescriptor(RoadTraffic.mesh(look: car.look), name: "car \(car.look)")]) }
+                guard let mesh = carMeshes[car.look], let made = vehicle(mesh) else { continue }
+                addHeadlights(RoadTraffic.lamps(look: car.look), to: made)
+                carEntities[car.number] = made
+            }
+            guard let entity = carEntities[car.number] else { continue }
+            let t = route.tangent(at: car.along), p = route.point(at: car.along) - SIMD2(t.y, -t.x) * (surfaces.width(at: car.along) / 4)
+            let front = laneHeight(route: route, at: car.along - 1.3, oncoming: true), back = laneHeight(route: route, at: car.along + 1.3, oncoming: true)
+            entity.position = SIMD3(Float(p.x), Float((front + back) / 2 + surfaces.lift(at: car.along)), Float(-p.y))
+            entity.orientation = simd_quatf(angle: atan2(Float(t.x), Float(-t.y)), axis: [0, 1, 0]) * simd_quatf(angle: Float(atan2(front - back, 2.6)), axis: [1, 0, 0])
+            setClear(entity, car.clear)
+        }
+        lastGround = keptGround
+    }
+
+    /// Joins the tracks of the pieces of the map around the rider, on another thread.
+    private func updateTracks() {
+        guard let route, let sampler, !railBuilding else { return }
+        let pieces = Set(OSMDetails.indices(route: route, from: distance - 1500, to: distance + 3000).filter { osmDetailData[$0] != nil })
+        guard pieces != railPieces else { return }
+        railPieces = pieces
+        let data = pieces.sorted().compactMap { osmDetailData[$0] }, lines = data.flatMap(\.railways), tunnels = data.flatMap(\.tunnels), bridges = data.flatMap(\.bridges)
+        guard !lines.isEmpty else { (railPaths, railCrossings) = ([], []); return }
+        railBuilding = true
+        let serial = courseSerial
+        Task {
+            let found = await Task.detached(priority: .utility) {
+                (RailTraffic.paths(railways: lines, route: route, tunnels: tunnels, bridges: bridges) { sampler.height(east: $0, north: $1) }, LevelCrossingMesh.crossings(railways: lines, route: route))
+            }.value
+            railBuilding = false
+            guard serial == courseSerial else { return }
+            (railPaths, railCrossings) = found
+        }
+    }
+
+    /// Barriers at the crossings near the rider that the fine terrain is there for.
+    private func updateGates() {
+        guard let route, let sampler else { return }
+        for k in gates.indices.reversed() where abs(gates[k].crossing.along - distance) > 1700 { for part in gates.remove(at: k).parts { part.removeFromParent() } }
+        for crossing in railCrossings where !gates.contains(where: { abs($0.crossing.along - crossing.along) < 40 }) && crossing.along > distance - 300 && crossing.along < distance + 1400 && !surfaces.isPath(at: crossing.along) {
+            let width = surfaces.width(at: crossing.along), arms = CrossingGate.arms(crossing, route: route, roadWidth: width) { sampler.nearHeight(east: $0, north: $1) }
+            guard arms.count == 2, let post = try? MeshResource.generate(from: [figureDescriptor(CrossingGate.postMesh(), name: "barrier post")]),
+                  let pole = try? MeshResource.generate(from: [figureDescriptor(CrossingGate.armMesh(length: arms[0].length), name: "barrier")]) else { continue }
+            var gate = Gate(crossing: crossing, parts: [], arms: [], lamps: [])
+            for arm in arms {
+                guard let foot = vehicle(post), let entity = vehicle(pole) else { continue }
+                foot.position = arm.foot
+                entity.position = CrossingGate.pivotPlace(arm)
+                entity.orientation = CrossingGate.turn(arm, closed: 0)
+                gate.parts += [foot, entity]
+                gate.arms.append((entity, arm))
+            }
+            let red = UnlitMaterial(color: UIColor(red: 1, green: 0.12, blue: 0.08, alpha: 1))
+            for place in LevelCrossingMesh.lamps(crossing, route: route, roadWidth: width, heightAt: { sampler.nearHeight(east: $0, north: $1) }) {
+                let lamp = ModelEntity(mesh: .generatePlane(width: 0.17, height: 0.17, cornerRadius: 0.085), materials: [red])
+                lamp.position = place.position
+                lamp.orientation = simd_quatf(angle: place.yaw, axis: [0, 1, 0])
+                lamp.isEnabled = false
+                sceneryRoot.addChild(lamp)
+                gate.parts.append(lamp)
+                gate.lamps.append(lamp)
+            }
+            gates.append(gate)
+        }
+    }
+
+    private func updateTrains(dt: Double) {
+        guard model.settings.trains, let route, let sampler else { return }
+        trainCheck -= dt
+        trainWait -= dt
+        if trainCheck <= 0 {
+            trainCheck = 1
+            updateTracks()
+            updateGates()
+            if train == nil, trainWait <= 0, !railPaths.isEmpty {
+                trainCount += 1
+                // (By turns in both directions, and on both tracks of a line with two.)
+                let path = railPaths[trainCount % railPaths.count]
+                train = RailTraffic.train(on: path, isBack: trainCount / railPaths.count % 2 == 1, route: route, distance: distance, riderSpeed: model.speedKmh / 3.6)
+                trainTime = 0
+                if train != nil, trainMeshes == nil, let first = try? MeshResource.generate(from: [figureDescriptor(RailTraffic.mesh(isFirst: true), name: "cab car")]),
+                   let other = try? MeshResource.generate(from: [figureDescriptor(RailTraffic.mesh(isFirst: false), name: "carriage")]) { trainMeshes = (first, other) }
+                if train != nil, let trainMeshes {
+                    trainEntities = (0..<RailTraffic.carriages).compactMap { k in
+                        let isEnd = k == 0 || k == RailTraffic.carriages - 1, entity = vehicle(isEnd ? trainMeshes.first : trainMeshes.other)
+                        if k == 0, let entity { addHeadlights(RailTraffic.lamps, to: entity) }
+                        entity?.isEnabled = false
+                        return entity
+                    }
+                }
+            }
+        }
+        if let train {
+            trainTime += dt
+            for (k, entity) in trainEntities.enumerated() {
+                let pose = RailTraffic.pose(train, carriage: k, at: trainTime) { sampler.height(east: $0, north: $1) }
+                let shows = (pose?.clear ?? 0) > 0.005
+                if entity.isEnabled != shows { entity.isEnabled = shows }
+                guard shows, let pose else { continue }
+                entity.position = pose.position
+                entity.orientation = pose.orientation
+                setClear(entity, pose.clear)
+            }
+            if train.isGone(at: trainTime) {
+                removeTrain()
+                trainWait = 45
+            }
+        }
+        for k in gates.indices {
+            var state = CrossingGate.State.open
+            if let train, let place = train.path.nearest(to: gates[k].crossing.position, within: 12) {
+                let passing = train.passes(place, at: trainTime)
+                state = CrossingGate.state(front: passing.front, end: passing.end)
+            }
+            if state != gates[k].state {
+                gates[k].state = state
+                for (entity, arm) in gates[k].arms { entity.orientation = CrossingGate.turn(arm, closed: state.closed) }
+            }
+            let shining = CrossingGate.light(time: trainTime)
+            for (n, lamp) in gates[k].lamps.enumerated() {
+                let on = state.isBlinking && n % 2 == shining
+                if lamp.isEnabled != on { lamp.isEnabled = on }
+            }
+        }
+    }
+
     // MARK: Butterflies and fireflies
 
     private func configureInsects(_ environment: LiveEnvironment) {
@@ -2180,6 +2397,7 @@ final class PlaygroundScene {
             osmWaitStart = nil
             puffs.reset()
             breath.reset()
+            clearTraffic()
             clearConfetti()
         }
 
@@ -2229,6 +2447,8 @@ final class PlaygroundScene {
         updateLights()
         updatePicture()
         updateLifts(dt: dt)
+        updateCars(dt: dt)
+        updateTrains(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
 
         metricsClock += dt
@@ -2405,13 +2625,13 @@ final class PlaygroundScene {
 
     /// The height of the road in the middle of the rider's lane. The ribbon is straight from the middle of the road to its edge, which is at most 0.6 m
     /// higher or lower (`SceneryChunk`): the wheels follow it and not the ground under it.
-    private func laneHeight(route: LocalRoute, at distanceAlong: Double) -> Double {
+    private func laneHeight(route: LocalRoute, at distanceAlong: Double, oncoming: Bool = false) -> Double {
         // (Straight on beyond the ends of the course.)
         let inside = min(max(distanceAlong, 0), route.totalMeters), t = route.tangent(at: inside), p = route.point(at: inside) + t * (distanceAlong - inside)
         let middle = roadHeight(east: p.x, north: p.y, at: distanceAlong)
         let offset = surfaces.ridingOffset(at: distanceAlong), half = surfaces.width(at: distanceAlong) / 2
         guard offset > 0.01, half > 0.1 else { return middle }
-        let edge = roadHeight(east: p.x + t.y * half, north: p.y - t.x * half, at: distanceAlong)
+        let side = oncoming ? -half : half, edge = roadHeight(east: p.x + t.y * side, north: p.y - t.x * side, at: distanceAlong)
         lastGround = middle
         return middle + min(max(edge - middle, -0.6), 0.6) * min(offset / half, 1)
     }
@@ -4214,6 +4434,7 @@ final class PlaygroundScene {
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
+        On the way: cars \(settings.cars ? "\(traffic.cars.count)\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")

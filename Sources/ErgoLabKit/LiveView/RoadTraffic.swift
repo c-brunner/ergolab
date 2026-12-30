@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Christian Brunner
+
+import Foundation
+import simd
+
+/// Cars that come towards the rider in the other lane. A small simulation: they keep their distance, slow down for bends and stop at a closed barrier. None
+/// overtakes (it would drive through the camera), and none is on paths, narrow roads and roundabouts.
+public struct RoadTraffic: Sendable {
+    public struct Car: Sendable, Equatable {
+        public var number: Int
+        /// Metres along the ride (it gets smaller), m/s, and seconds since it appeared.
+        public var along: Double, speed: Double, age: Double
+        public var look: Int
+        /// It comes out of the haze: 0 ... 1.
+        public var clear: Float { smoothstep(0, 2.5, Float(age)) }
+    }
+
+    public static let capacity = 6
+    /// Where they appear ahead (m), the least distance at which one may, and how far behind the rider they are taken away.
+    static let far = 950.0, nearest = 380.0, behind = 60.0
+    /// The narrowest road they use (m).
+    public static let narrowest = 5.2
+    static let length = 4.4
+
+    public private(set) var cars: [Car] = []
+    private var wait = 4.0, made = 0
+    private var random = DeterministicRandom(seed: 5_011)
+
+    public init() {}
+    public mutating func reset() { self = RoadTraffic() }
+
+    /// The stretch of road around the rider that cars can use: wide enough asphalt without a roundabout. `nil`: the rider is on something else.
+    public static func stretch(at distance: Double, total: Double, surfaces: RouteSurfaces, roundabouts: [ClosedRange<Double>]) -> ClosedRange<Double>? {
+        func isFree(_ s: Double) -> Bool { surfaces.surface(at: s) == .asphalt && surfaces.width(at: s) >= narrowest && !roundabouts.contains { $0.contains(s) } }
+        guard isFree(distance) else { return nil }
+        var low = distance, high = distance
+        while low > max(distance - 150, 0), isFree(low - 10) { low -= 10 }
+        while high < min(distance + far + 60, total), isFree(high + 10) { high += 10 }
+        return max(low, 0)...min(high, total)
+    }
+
+    /// Where the ride goes round a roundabout of the map (m along it, with some metres before and after).
+    public static func roundabouts(_ streets: [OSMStreet], route: LocalRoute) -> [ClosedRange<Double>] {
+        streets.filter(\.isRoundabout).compactMap { street in
+            let hits = street.points.compactMap { route.nearest(east: $0.x, north: $0.y, limit: 12)?.along }
+            guard let low = hits.min(), let high = hits.max(), high - low < 200 else { return nil }
+            return (low - 25)...(high + 25)
+        }
+    }
+
+    /// How fast a car may go in the bends just ahead of it (m/s).
+    static func bendSpeed(at s: Double, route: LocalRoute) -> Double {
+        var slowest = Double.infinity
+        for back in [0.0, 14, 28, 42] {
+            let at = s - back, a = route.tangent(at: at + 7), b = route.tangent(at: at - 7), turn = acos(min(max(simd_dot(a, b), -1), 1)) / 14
+            // (It can brake on the way to a bend that is further off.)
+            slowest = min(slowest, ((2.4 / max(turn, 1e-4)) + 2 * 2.5 * back).squareRoot())
+        }
+        return max(slowest, 4)
+    }
+
+    /// Moves everything on. `open`: the end of the road that is built. `limit`: the speed limit at a place (m/s). `stops`: closed barriers (m along the ride).
+    public mutating func step(_ dt: Double, rider: Double, stretch: ClosedRange<Double>?, open: Double, route: LocalRoute, limit: (Double) -> Double, stops: [Double] = []) {
+        let dt = min(max(dt, 0), 0.1)
+        // From the one nearest to the start of the ride on: everyone looks at the car in front.
+        cars.sort { $0.along < $1.along }
+        for i in cars.indices {
+            let s = cars[i].along
+            var wanted = min(limit(s), Self.bendSpeed(at: s, route: route))
+            func keepOff(_ place: Double, _ speed: Double) {
+                let room = s - place - Self.length - 3
+                wanted = min(wanted, room <= 0 ? 0 : (speed * speed + 2 * 2.5 * room).squareRoot(), max(room / 1.2, 0) + speed * 0.5)
+            }
+            if i > 0 { keepOff(cars[i - 1].along, cars[i - 1].speed) }
+            for stop in stops where stop < s && s - stop < 150 { keepOff(stop, 0) }
+            cars[i].speed = wanted > cars[i].speed ? min(cars[i].speed + 1.8 * dt, wanted) : max(cars[i].speed - 6 * dt, wanted)
+            cars[i].along -= cars[i].speed * dt
+            cars[i].age += dt
+        }
+        let floor = stretch?.lowerBound ?? rider
+        cars.removeAll { $0.along < rider - Self.behind || ($0.along < max(floor, 3) && $0.along < rider - 8) }
+        wait -= dt
+        guard wait <= 0, let stretch, cars.count < Self.capacity else { return }
+        let start = min(rider + Self.far, stretch.upperBound - 5, open - 10)
+        guard start > rider + Self.nearest, (cars.last?.along ?? -1000) < start - 60 else { wait = 1; return }
+        made += 1
+        let speed = min(limit(start), Self.bendSpeed(at: start, route: route))
+        cars.append(Car(number: made, along: start, speed: speed, age: 0, look: Int(random.unit() * Double(Self.looks)) % Self.looks))
+        // Now and then two or three behind each other, then nobody for a while.
+        wait = random.unit() < 0.3 ? random.range(3, 6) : random.range(10, 38)
+    }
+
+    // MARK: Meshes
+
+    private typealias Index = ObjectPalette.Index
+    private static let paints = [Index.wallWhite, Index.metal, Index.post, Index.frame, Index.shutterRed, Index.shutterGreen, Index.wallBeige]
+    private static let shapes = 3
+    public static let looks = 21
+
+    /// Where the lamps of a car are (for their shine by night).
+    public static func lamps(look: Int) -> [SIMD3<Float>] { let shape = Self.shape(look); return [-0.62, 0.62].map { SIMD3($0, shape.lamp, -shape.half - 0.04) } }
+
+    public static let shineSize = 64
+    /// The shine around a lamp by night: white, soft towards the edge (RGBA).
+    public static func shine() -> [UInt8] {
+        (0..<shineSize * shineSize).flatMap { k -> [UInt8] in
+            let x = (Float(k % shineSize) + 0.5) / Float(shineSize) * 2 - 1, y = (Float(k / shineSize) + 0.5) / Float(shineSize) * 2 - 1, r = x * x + y * y
+            let light = (0.95 * exp(-r / 0.02) + 0.4 * exp(-r / 0.16)) * max(1 - r, 0)
+            return [255, 255, 255, UInt8(min(light, 1) * 255)]
+        }
+    }
+
+    private struct Shape { var half: Float, hood: Float, belt: Float, roof: Float, glass: Float, roofFront: Float, roofBack: Float, back: Float, lamp: Float }
+    /// A small car, an estate car, a van.
+    private static func shape(_ look: Int) -> Shape {
+        switch look % shapes {
+        case 0: return Shape(half: 1.95, hood: 0.82, belt: 0.95, roof: 1.48, glass: -0.95, roofFront: -0.25, roofBack: 1.35, back: 1.85, lamp: 0.66)
+        case 1: return Shape(half: 2.3, hood: 0.82, belt: 0.95, roof: 1.46, glass: -0.95, roofFront: -0.2, roofBack: 1.75, back: 2.2, lamp: 0.66)
+        default: return Shape(half: 2.5, hood: 1.0, belt: 1.2, roof: 1.98, glass: -1.75, roofFront: -1.1, roofBack: 2.38, back: 2.46, lamp: 0.74)
+        }
+    }
+
+    /// A car that looks along -z, its wheels on the ground at y = 0. No make: simple shapes, plates without letters.
+    public static func mesh(look: Int) -> MeshData {
+        var mesh = MeshData()
+        let s = shape(look), paint = paints[look / shapes % paints.count], wide: Float = look % shapes == 2 ? 0.95 : 0.88, inside = SIMD3<Float>(0, 0.7, 0)
+        let isVan = look % shapes == 2
+        func quad(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ colour: Int, from: SIMD3<Float>? = nil) { mesh.addFlatQuad(a, b, c, d, uv: ObjectPalette.uv(colour), awayFrom: from ?? inside) }
+        // The body: its outline from the side (z, y), from the front bumper over the bonnet to the back; narrower in front and behind.
+        let outline: [(z: Float, y: Float, w: Float)] = [(-s.half + 0.05, 0.28, 0.86), (-s.half, 0.55, 0.88), (-s.half + 0.12, s.hood - 0.06, 0.92), (s.glass, s.belt, 1), (s.back, s.belt, 0.97), (s.half, s.belt - 0.12, 0.93), (s.half, 0.3, 0.9)]
+        for (a, b) in zip(outline, outline.dropFirst()) { quad(SIMD3(-wide * a.w, a.y, a.z), SIMD3(wide * a.w, a.y, a.z), SIMD3(wide * b.w, b.y, b.z), SIMD3(-wide * b.w, b.y, b.z), paint) }
+        for x in [-wide, wide] {
+            for (a, b) in zip(outline.dropFirst(), outline.dropFirst(2)) where b.z > a.z {
+                quad(SIMD3(x * a.w, a.y, a.z), SIMD3(x * b.w, b.y, b.z), SIMD3(x * b.w, 0.28, b.z), SIMD3(x * a.w, 0.28, a.z), paint)
+            }
+        }
+        // The cabin: glass all round, a painted roof and pillars.
+        let top = wide * (isVan ? 0.9 : 0.76), low = wide * 0.97, glass = Index.window
+        func base(_ z: Float, _ x: Float) -> SIMD3<Float> { SIMD3(x * low, s.belt, z) }
+        func high(_ z: Float, _ x: Float) -> SIMD3<Float> { SIMD3(x * top, s.roof, z) }
+        quad(base(s.glass, -1), base(s.glass, 1), high(s.roofFront, 1), high(s.roofFront, -1), glass)
+        quad(base(s.back, -1), base(s.back, 1), high(s.roofBack, 1), high(s.roofBack, -1), isVan ? paint : glass)
+        quad(high(s.roofFront, -1), high(s.roofFront, 1), high(s.roofBack, 1), high(s.roofBack, -1), paint)
+        let split = isVan ? Float(-0.2) : 0.35
+        for x: Float in [-1, 1] {
+            quad(base(s.glass, x), base(split, x), high(split, x), high(s.roofFront, x), glass)
+            quad(base(split, x), base(s.back, x), high(s.roofBack, x), high(split, x), isVan ? paint : glass)
+            for (a, b) in [(base(s.glass, x), high(s.roofFront, x)), (base(split, x), high(split, x)), (base(s.back, x), high(s.roofBack, x))] { mesh.addBeam(from: a, to: b, width: 0.07, height: 0.07, paletteIndex: paint) }
+            // Mirrors.
+            mesh.addOrientedBox(base: SIMD3(x * (wide + 0.1), s.belt - 0.02, s.glass + 0.35), right: SIMD3(1, 0, 0), forward: SIMD3(0, 0, -1), halfRight: 0.09, halfForward: 0.05, height: 0.14, paletteIndex: Index.tyre)
+        }
+        // Lamps, grille, plates.
+        let front = -s.half - 0.03, rear = s.half + 0.03
+        func plate(_ x: Float, _ y: Float, _ z: Float, _ halfWide: Float, _ halfHigh: Float, _ colour: Int) { quad(SIMD3(x - halfWide, y - halfHigh, z), SIMD3(x + halfWide, y - halfHigh, z), SIMD3(x + halfWide, y + halfHigh, z), SIMD3(x - halfWide, y + halfHigh, z), colour, from: SIMD3(0, y, 0)) }
+        for x: Float in [-0.62, 0.62] { plate(x, s.lamp, front, 0.15, 0.08, Index.lampGlass); plate(x * 1.12, s.belt - 0.24, rear, 0.09, 0.12, Index.postRed) }
+        plate(0, 0.5, front, 0.42, 0.09, Index.tyre)
+        plate(0, 0.38, front - 0.01, 0.26, 0.055, Index.postWhite)
+        plate(0, 0.6, rear, 0.26, 0.055, Index.postWhite)
+        // Wheels.
+        for z in [-s.half + 0.78, s.half - 0.76] { for x: Float in [-1, 1] { addWheel(centre: SIMD3(x * (wide - 0.06), 0.32, z), out: x, into: &mesh) } }
+        return mesh
+    }
+
+    private static func addWheel(centre c: SIMD3<Float>, out: Float, into mesh: inout MeshData) {
+        let sides = 12
+        func rim(_ k: Int, _ r: Float, _ x: Float) -> SIMD3<Float> { let a = Float(k) / Float(sides) * 2 * .pi; return c + SIMD3(x, cos(a) * r, sin(a) * r) }
+        let near = out * 0.09, far = -out * 0.1, tyre = ObjectPalette.uv(Index.tyre), metal = ObjectPalette.uv(Index.metal), middle = c + SIMD3(near + out * 0.01, 0, 0)
+        for k in 0..<sides {
+            mesh.addFlatQuad(rim(k, 0.32, near), rim(k + 1, 0.32, near), rim(k + 1, 0.32, far), rim(k, 0.32, far), uv: tyre, awayFrom: c)
+            mesh.addFlatQuad(rim(k, 0.32, near), rim(k + 1, 0.32, near), rim(k + 1, 0.2, near), rim(k, 0.2, near), uv: tyre, awayFrom: c - SIMD3(out, 0, 0))
+            mesh.addFlatTriangle(middle, rim(k, 0.2, near), rim(k + 1, 0.2, near), uv: metal, awayFrom: c - SIMD3(out, 0, 0))
+        }
+    }
+}
