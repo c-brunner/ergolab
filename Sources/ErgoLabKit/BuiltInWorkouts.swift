@@ -4,8 +4,8 @@
 import Foundation
 
 /// Starter catalog, written with a tiny DSL so adding a workout is ~10 lines.
-/// Titles, descriptions and effort tables are written for this project. When adding one, use common training terms and
-/// your own structure: no titles, texts or effort curves of another app's catalogue (`Plans/release-rights-review.md`).
+/// Titles and descriptions are written for this project. The effort tables are too, except those of seven workouts, which
+/// follow another app's charts (listed in `Plans/release-rights-review.md`). No titles or texts of another app.
 public enum BuiltInWorkouts {
 
     // MARK: DSL
@@ -35,6 +35,17 @@ public enum BuiltInWorkouts {
     /// Slices of `seconds` each at the given percentages.
     private static func steps(_ percents: [Double], seconds: TimeInterval = 30) -> [Segment] {
         percents.map { Segment(duration: seconds, startIntensity: $0) }
+    }
+
+    /// 35-minute pyramid: intervals of 70, 80, 90, 100, 110, 120 % getting shorter, then back down, 45 s apart.
+    private static func pyramidIntervals() -> [Segment] {
+        let up: [(TimeInterval, Double)] = [(180, 70), (120, 80), (60, 90), (45, 100), (30, 110), (20, 120)]
+        var out: [Segment] = []
+        for (i, p) in (up + up.reversed()).enumerated() {
+            if i > 0 { out.append(steady(45, 55)) }
+            out.append(steady(p.0, p.1))
+        }
+        return out
     }
 
     // MARK: Catalog
@@ -72,63 +83,69 @@ public enum BuiltInWorkouts {
 
         Workout(
             id: "cad.wake30", title: "30-minute Cadence Switchbacks",
-            summary: "Five rounds: two minutes at a brisk rhythm, one minute faster and a little harder, one minute easy.",
+            summary: "Rhythm work at a high cadence: four quick 15-second bursts, then three firm 3-minute pushes with as much time to recover.",
             goal: .cadence, difficulty: 3,
-            segments: plan(ramp(360, from: 45, to: 68),
-                           repeatBlock(5, [steady(120, 70, cadence: 90), steady(60, 78, cadence: 105), steady(60, 52)]),
-                           ramp(240, from: 55, to: 38))),
+            segments: plan(steps([55, 57, 58, 60, 62, 65, 67, 70, 72, 75]),
+                           repeatBlock(4, [steady(15, 115, cadence: 100), steady(45, 75, cadence: 100)]),
+                           repeatBlock(3, [steady(180, 95), steady(180, 55)]),
+                           steps([50, 45, 40], seconds: 60))),
 
         Workout(
             id: "fat.continuous45", title: "45-minute Steady Thirds",
-            summary: "Three 10-minute aerobic blocks, each a touch firmer than the one before, with 90 seconds easy in between.",
+            summary: "Four blocks of seven and a half minutes at one constant aerobic effort, with 2 minutes easy between them.",
             goal: .fatBurning, difficulty: 2,
-            segments: plan(ramp(420, from: 42, to: 64),
-                           [steady(600, 68), steady(90, 52), steady(600, 71), steady(90, 52), steady(600, 74)],
-                           ramp(300, from: 58, to: 36))),
+            segments: plan(steps([50, 55, 60, 65, 70, 75]),
+                           [steady(15, 100), steady(60, 50), steady(15, 100), steady(60, 50)],
+                           repeatBlock(3, [steady(450, 75), steady(120, 50)]),
+                           [steady(450, 75), steady(210, 50)])),
 
         Workout(
             id: "str.sprint15", title: "15-minute Power Punches",
-            summary: "Six 20-second efforts at the same high power, each with 70 seconds to get ready for the next.",
-            goal: .strength, difficulty: 4,
-            segments: plan(ramp(240, from: 48, to: 78),
-                           repeatBlock(6, [steady(20, 140), steady(70, 52)]),
-                           ramp(120, from: 50, to: 38))),
+            summary: "Ten 15-second sprints, each one harder than the last, with 30 seconds to catch your breath.",
+            goal: .strength, difficulty: 5,
+            segments: plan(steps([50, 55, 60, 65, 70, 75, 80, 85]),
+                           [steady(60, 55)],
+                           Array((0..<10).map { [steady(15, 105 + 10 * Double($0)), steady(30, 55)] }.joined()),
+                           [steady(150, 50)])),
 
         Workout(
             id: "end.pyramid35", title: "35-minute Cresting Waves",
-            summary: "Three waves that build from endurance through tempo to just under threshold, then two easy minutes.",
+            summary: "Efforts rise from 70 to 120 % of your FTP while they shrink from 3 minutes to 20 seconds. Then the same way back.",
             goal: .endurance, difficulty: 3,
-            segments: plan(ramp(360, from: 44, to: 66),
-                           repeatBlock(3, [steady(180, 74), steady(120, 84), steady(60, 96), steady(120, 54)]),
-                           ramp(300, from: 60, to: 38))),
+            segments: plan(steps([35, 40, 45, 50]), steps([55, 60, 65, 70], seconds: 45),
+                           [steady(90, 55)], pyramidIntervals(),
+                           [steady(45, 55), steady(45, 60), steady(45, 55), steady(50, 50), steady(60, 45), steady(60, 40)])),
 
         Workout(
             id: "hiit.challenge30", title: "30-minute Falling Reps",
-            summary: "Efforts that get shorter and harder, from 90 down to 30 seconds with equal rest, then four sharp 45-second repeats.",
-            goal: .hiit, difficulty: 4,
-            segments: plan(ramp(420, from: 46, to: 72),
-                           [steady(90, 108), steady(90, 52), steady(75, 111), steady(75, 52), steady(60, 114), steady(60, 52)],
-                           [steady(45, 118), steady(45, 52), steady(30, 122), steady(30, 52), steady(180, 60)],
-                           repeatBlock(4, [steady(45, 115), steady(60, 52)]),
-                           ramp(180, from: 52, to: 38))),
+            summary: "Fifteen rounds of 30 seconds steady, 20 seconds quicker and 10 seconds hard, split into three sets of five.",
+            goal: .hiit, difficulty: 3,
+            segments: plan(steps([35, 40, 45, 50]), steps([55, 60, 65, 70], seconds: 45), [steady(60, 55)],
+                           repeatBlock(5, [steady(30, 75), steady(20, 85), steady(10, 120)]), [steady(150, 55)],
+                           repeatBlock(5, [steady(30, 75), steady(20, 85), steady(10, 120)]), [steady(150, 55)],
+                           repeatBlock(5, [steady(30, 75), steady(20, 85), steady(10, 120)]),
+                           steps([60, 55, 50, 45], seconds: 60))),
 
         Workout(
             id: "end.pyramid30e", title: "30-minute Endurance Terraces",
-            summary: "Twenty minutes without a break on four aerobic terraces: up, up again, a small step down, and a firm last one.",
-            goal: .endurance, difficulty: 3,
-            segments: plan(ramp(330, from: 46, to: 67),
-                           [steady(420, 70), steady(300, 77), steady(300, 73), steady(180, 82)],
-                           ramp(270, from: 60, to: 38))),
+            summary: "Twenty-two minutes without a break on aerobic terraces: 75, 85 and 95 % of your FTP, then back down the same steps.",
+            goal: .endurance, difficulty: 4,
+            segments: plan(steps([50, 55, 60, 65, 70]),
+                           [steady(15, 100), steady(30, 55), steady(15, 100), steady(30, 55)],
+                           [steady(360, 75), steady(240, 85), steady(120, 95), steady(240, 85), steady(360, 75)],
+                           [steady(30, 55), steady(15, 100), steady(30, 55), steady(15, 100)],
+                           [steady(150, 50)])),
 
         // MARK: Fat burning
 
         Workout(
             id: "fat.burning30", title: "30-minute Easy Surges",
-            summary: "Four rounds of relaxed riding with a short, slightly firmer push at the end of each.",
-            goal: .fatBurning, difficulty: 2,
-            segments: plan(ramp(300, from: 42, to: 62),
-                           repeatBlock(4, [steady(180, 66), steady(90, 76), steady(30, 50)]),
-                           ramp(300, from: 58, to: 36))),
+            summary: "Five gradual surges from 75 to 95 % of your FTP, each after 2 minutes of easy riding.",
+            goal: .fatBurning, difficulty: 3,
+            segments: plan(
+                steps([25, 30, 35, 40, 45, 50, 55, 60, 65, 70]),                       // 5:00 warm-up
+                repeatBlock(5, plan([steady(120, 50)], steps([75, 80, 85, 90, 95]))),  // 5 × (2:00 recovery + 2:30 build)
+                steps([65, 55, 45, 35, 35]))),                                         // 2:30 cool-down
 
         Workout(
             id: "fat.quick20", title: "20-minute Quick Burn",

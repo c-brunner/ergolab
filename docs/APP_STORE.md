@@ -8,7 +8,8 @@ Privacy answers, permissions, review notes and checklist. The listing text is in
   (working title: "ErgoLab"; check availability in App Store Connect).
 - Describe compatibility factually in the description ("works with Bluetooth FTMS indoor bikes, including the
   RENPHO R-Q002"). Mentioning a compatible product by name is normally fine; implying an endorsement is not.
-- The app ships its own artwork and its own workouts (rights record: `Plans/release-rights-review.md`).
+- The app ships its own artwork and its own workout titles and texts; seven effort tables follow another app's charts (rights record:
+  `Plans/release-rights-review.md`).
 
 ## Listing
 

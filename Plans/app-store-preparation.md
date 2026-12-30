@@ -12,7 +12,8 @@ The rights and trademark record is in `Plans/release-rights-review.md`.
 - Check "ErgoLab" for availability in App Store Connect and in the trademark registers (classes 9 and 41) before submitting.
 - Describe compatibility factually in the description ("works with Bluetooth FTMS indoor bikes, including the RENPHO
   R-Q002, and FTMS treadmills"). Mentioning a compatible product by name is normally fine; implying an endorsement is not.
-- The app ships its own artwork and its own workouts (`Plans/release-rights-review.md`).
+- The app ships its own artwork and its own workout titles and texts; seven effort tables follow another app's charts (rights record:
+  `Plans/release-rights-review.md`).
 
 ## Listing (draft)
 

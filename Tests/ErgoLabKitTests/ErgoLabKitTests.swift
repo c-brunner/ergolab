@@ -869,6 +869,21 @@ private func simulate(target: Int, trueGain: Double, cadence: Double, seconds: I
     #expect(hour.estimatedKilocalories(ftp: 200) == 543)
 }
 
+/// Pins the effort tables of the seven workouts restored on 30 Dec 2026: length, energy at an FTP of 110 W, first steps.
+@Test func restoredWorkoutsKeepTheirEffortTables() throws {
+    let expected: [(id: String, minutes: Int, kcal: Int, watts: [Int])] = [
+        ("fat.burning30", 30, 201, [28, 33, 39]), ("cad.wake30", 30, 221, [61, 63, 64]),
+        ("fat.continuous45", 45, 318, [55, 61]), ("str.sprint15", 15, 113, [55, 61]),
+        ("end.pyramid35", 35, 242, [39, 44, 50]), ("hiit.challenge30", 30, 217, [39, 44, 50]),
+        ("end.pyramid30e", 30, 230, [55, 61, 66])]
+    for e in expected {
+        let w = try #require(BuiltInWorkouts.all.first { $0.id == e.id }, "\(e.id)")
+        #expect(w.totalDuration == Double(e.minutes * 60), "\(e.id) duration")
+        #expect(w.estimatedKilocalories(ftp: 110) == e.kcal, "\(e.id)")
+        #expect(w.segments.prefix(e.watts.count).map { PowerMath.watts(percent: $0.startIntensity, ftp: 110) } == e.watts, "\(e.id)")
+    }
+}
+
 @Test func calorieEstimatesOfAllWorkoutsAreSane() {
     for w in BuiltInWorkouts.all {
         let perMinute = Double(w.estimatedKilocalories(ftp: 110)) / (w.totalDuration / 60)

@@ -10,7 +10,7 @@ making the source public. A technical check, **not legal advice**.
 | Licence of the code and documents | MIT, holder Christian Brunner, 2026. SPDX tag and copyright line in every Swift file, script and hand-written YAML file |
 | Name, icon, launch logo | Own work, excluded from the MIT licence (`NOTICE.md`, `Branding/README.md`) |
 | Third-party code | None included. The DIRCON and Tacx FE-C code was compared with qdomyos-zwift (GPL-3.0), SmartSpin2k (GPL-2.0) and pycycling (MIT) on 26 Dec: same protocol numbers, different structure and code; the names of the DIRCON response codes are now worded independently |
-| Built-in workouts | Written for the project. Seven entries were rewritten on 26 Dec (titles, texts, effort tables) |
+| Built-in workouts | Titles and texts written for the project. Effort tables too, except seven that follow another app's charts (`fat.burning30`, `cad.wake30`, `fat.continuous45`, `str.sprint15`, `end.pyramid35`, `hiit.challenge30`, `end.pyramid30e`): replaced on 26 Dec, restored on 30 Dec by the owner's decision, because a training plan as such is not protected by copyright. Their titles and texts stay the project's own |
 | Texts in the app | Written for the project; coaching hints and three goal descriptions were revised on 26 Dec |
 | Titles with "Spin" | Renamed (Easy Legs, Express Ride, Fast Feet); "spinning" in descriptions is now "pedalling". SPIN and SPINNING are claimed as trademarks for indoor cycling |
 | Metric names of TrainingPeaks | Not shown in the app or the store texts; internal identifiers stay because saved files use them |
@@ -22,7 +22,7 @@ making the source public. A technical check, **not legal advice**.
 ## Rules for changes
 
 - No code copied from other projects. GPL projects may be read for protocol facts only.
-- No titles, texts, pictures or effort curves from another app.
+- No titles, texts or pictures from another app. No further effort curves from another app without a decision of the owner (the seven above are decided).
 - Avoid as names or titles: Spin, Spinning, Normalized Power, NP, Training Stress Score, TSS, Intensity Factor, IF, and the programme names of other platforms.
 - No manufacturer or service name in the app name, subtitle, keywords or screenshots. No logos.
 - A new data source gets its credit in `NOTICE.md` and `CreditsView` in the same commit.
