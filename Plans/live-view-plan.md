@@ -50,7 +50,7 @@ Legal note: take the *general approach* only. Do not copy the worlds, rider mode
 | 4. Game, running on a rocky track | Pinkish-tan gravel track with light edges, big layered rock wall, boulders, bright grass with yellow flowers, conifers, chase camera behind the runner | Running surface palette, rock strata on cliffs, grass and flower detail, boulders next to the path |
 
 **Look recipe distilled from these (the "Stylised" default):**
-1. **The road is the hero**: wide, dark, fine crack texture, clear lines; width from the real road. Marking style follows the country of the course (white dashed centre line in Austria; double yellow where that is the local style).
+1. **The road is the hero**: wide, dark, fine crack texture, clear lines *(built 30 Dec: `RoadDetail`)*; width from the real road. Marking style follows the country of the course (white dashed centre line in Austria; double yellow where that is the local style).
 2. **Layered mountains in the distance**: coarse far terrain out to many kilometres, three or four haze bands (atmospheric perspective), warm light on one side, cool shade on the other. Cheap, because far terrain is coarse.
 3. **Grass that reads as grass**: saturated, chunky blade cards, densest next to the road, sprinkled with flowers. *(Built 29 Dec: `GrassMesh`, blades in the colour of the ground, moving in the wind.)*
 4. **Rock with character**: large faceted slabs with visible layering, a slope-driven rock material on steep ground, boulders near the path. *(Built 29 Dec: `GroundDetail`; the large faceted slabs themselves are not.)*

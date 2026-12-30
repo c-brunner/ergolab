@@ -128,6 +128,8 @@ public struct GroundBakeSettings: Sendable {
     public var haze: Float
     /// The haze at a place (metres east, north) where it is not the same all over the tile; replaces `haze`. Asked for on a grid of 16 pixels.
     public var hazeAt: (@Sendable (SIMD2<Double>) -> Float)?
+    /// From how far away a place is usually seen (metres), where `hazeAt` is used: in fog it then has at least the fog that things at this distance have.
+    public var seenFrom: (@Sendable (SIMD2<Double>) -> Double)?
     /// Height pixels per output pixel (2 gives a texture with half the width).
     public var stride: Int
     /// Pixels between two looks of the walk towards the sun (cast shadows).
@@ -252,7 +254,8 @@ public enum GroundBaker {
         let hazeCells = 16, hazeStep = max(size / hazeCells, 1)
         let hazeGrid: [Float] = s.hazeAt.map { hazeAt in
             (0...hazeCells).flatMap { row in (0...hazeCells).map { column in
-                env.sky.haze(base: hazeAt(s.pixelOrigin + s.pixelEast * Double(column * hazeStep) + s.pixelSouth * Double(row * hazeStep)))
+                let place = s.pixelOrigin + s.pixelEast * Double(column * hazeStep) + s.pixelSouth * Double(row * hazeStep)
+                return max(env.sky.haze(base: hazeAt(place)), s.seenFrom.map { env.sky.objectHaze(distance: $0(place)) } ?? 0)
             } }
         } ?? []
         func hazeAmount(_ i: Int, _ j: Int) -> Float {
@@ -534,6 +537,8 @@ public enum RoadTextureBaker {
             }
             return (second - nearest, tone)
         }
+        // (The noise of a road was made for 128 x 256 pixels; a finer picture shows the same.)
+        let across = 128 / Double(width), along = 256 / Double(height)
         for row in 0..<height {
             let v = Float(row) / Float(height)
             // How far the ragged edge reaches in on each side (0 ... 1 across).
@@ -547,8 +552,8 @@ public enum RoadTextureBaker {
                 // On paths the grain has the same size (6 cm) in both directions, whatever their width.
                 let grain = surface.isPath
                     ? Float(ValueNoise.fbm(Double(u * surface.width) / 0.06, Double(v * RoadSurface.textureLength) / 0.06, octaves: 2, seed: 5))
-                    : Float(ValueNoise.noise(Double(column) * 0.9, Double(row) * 0.9, seed: 5))
-                let fine = Float(ValueNoise.noise(Double(column) * 0.15, Double(row) * 0.15, seed: 9))
+                    : Float(ValueNoise.noise(Double(column) * across * 0.9, Double(row) * along * 0.9, seed: 5))
+                let fine = Float(ValueNoise.noise(Double(column) * across * 0.15, Double(row) * along * 0.15, seed: 9))
                 /// Blotches of about `size` texture widths.
                 func patch(_ across: Double, _ along: Int, _ seed: UInt64) -> Float { periodic(Double(u) * across, v, cells: along, seed: seed) }
                 /// Where a wheel or a foot has pressed the ground: 0 ... 1 around `centre`.
@@ -559,9 +564,11 @@ public enum RoadTextureBaker {
                     colour = rgb(64, 66, 70) * (0.88 + 0.24 * grain) * (0.94 + 0.12 * fine)
                     // Slightly lighter worn lanes, darker patches.
                     colour *= 1 - 0.07 * smoothstep(0.1, 0.0, abs(u - 0.5) - 0.38)
-                    let edge = (u > 0.05 && u < 0.075) || (u > 0.925 && u < 0.95)
-                    let dash = abs(u - 0.5) < 0.012 && v < 0.34
-                    if edge || dash { colour = rgb(232, 232, 226) * (0.92 + 0.08 * grain) }
+                    // (The rim of a line is one pixel soft.)
+                    let soft = 0.5 / Float(width)
+                    let edge = smoothstep(0.0125 + soft, 0.0125 - soft, abs(min(u, 1 - u) - 0.0625))
+                    let dash = v < 0.34 ? smoothstep(0.012 + soft, 0.012 - soft, abs(u - 0.5)) : 0
+                    colour = mix(colour, rgb(232, 232, 226) * (0.92 + 0.08 * grain), max(edge, dash))
                 case .gravel:
                     colour = rgb(178, 158, 128) * (0.84 + 0.3 * grain) * (0.93 + 0.14 * fine)
                     let rut = max(smoothstep(0.07, 0.0, abs(u - 0.3)), smoothstep(0.07, 0.0, abs(u - 0.7)))

@@ -252,6 +252,7 @@ struct PlaygroundView: View {
                 Toggle("Ground detail (grain, stones, rock layers)", isOn: $model.settings.groundDetail)
                 Toggle("Leaves, needles and wind in the trees", isOn: $model.settings.treeDetail)
                 Toggle("Sharp clouds", isOn: $model.settings.cloudDetail)
+                Toggle("Road from close by (grain, cracks, rain rings)", isOn: $model.settings.roadDetail)
                 Toggle("Dense grass beside the way", isOn: $model.settings.denseGrass)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)
 

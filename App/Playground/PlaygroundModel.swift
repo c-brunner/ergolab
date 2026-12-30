@@ -27,6 +27,8 @@ final class PlaygroundModel {
         var treeDetail = true
         /// Clouds drawn for every pixel (`CloudGraph`) instead of a picture of them.
         var cloudDetail = true
+        /// Chippings and cracks on roads, rings of the rain on wet ones (`RoadDetail`).
+        var roadDetail = true
         /// Grain, stones and rock layers on the ground near the rider (`GroundDetail`).
         var groundDetail = true
         /// Test: trees, houses and the rider cast shadows on the ground and the road (`PlaygroundScene.groundMaterial`).

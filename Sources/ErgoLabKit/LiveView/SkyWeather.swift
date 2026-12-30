@@ -105,12 +105,14 @@ extension SkyConditions {
     /// Whether fog changes the colour of nearby scenery at all (a clear day is already handled by the haze of the terrain rings).
     public var hasObjectHaze: Bool { fog > 0.02 }
 
+    /// Metres in which fog closes (two thirds of it are there after this distance).
+    public var hazeLength: Double { 900 - 600 * fog }
+
     /// How far (0 ... 0.95) scenery at `distance` metres fades towards the haze colour: nothing without fog, with thick fog
     /// about 15 % at 60 m and nearly all of it at 1 km.
     public func objectHaze(distance: Double) -> Float {
         guard hasObjectHaze else { return 0 }
-        let visibility = 900 - 600 * fog
-        return Float(min(0.95, fog * (1 - exp(-max(distance, 0) / visibility))))
+        return Float(min(0.95, fog * (1 - exp(-max(distance, 0) / hazeLength))))
     }
 
     /// The fog amount of every band (all 0 without fog).

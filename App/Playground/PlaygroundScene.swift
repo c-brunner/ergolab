@@ -193,6 +193,11 @@ final class PlaygroundScene {
     private var plantTextures: (kinds: TextureResource, pattern: TextureResource)?
     private var plantLoadingSince: Date?
     private var plantProblem: String?
+    /// The material of roads with chippings and rings of the rain (unlit, lit), and its pattern, loaded once.
+    private var roadGraphs: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
+    private var roadPattern: TextureResource?
+    private var roadLoadingSince: Date?
+    private var roadProblem: String?
     private var plantMaterials: [Int: any Material] = [:]
     /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
     private var wallMaterials: [Int: any Material] = [:]
@@ -642,6 +647,7 @@ final class PlaygroundScene {
         groundTextures = [:]
         plantMaterials = [:]
         if settings.treeDetail { loadPlantMaterials() }
+        if settings.roadDetail { loadRoadMaterials() }
         if settings.groundDetail { loadGroundMaterials() }
         waterFords = [:]
         waterComplete = [:]
@@ -962,9 +968,10 @@ final class PlaygroundScene {
         if let cached = roadMaterials[key] { return cached }
         // Wet in rain, whitened in snowfall.
         let wet = model.settings.weather.precipitation.roadTint
-        let width = look.isStreets ? StreetTexture.width : 128, height = look.isStreets ? StreetTexture.height : (look.surface.isPath ? 512 : 256)
+        let isFine = look.surface == .asphalt && model.settings.roadDetail
+        let width = look.isStreets ? StreetTexture.width : (isFine ? 512 : 128), height = look.isStreets ? StreetTexture.height : (look.surface.isPath || isFine ? 512 : 256)
         var pixels = look.isStreets ? StreetTexture.pixels
-            : RoadTextureBaker.bake(surface: look.surface, height: height, snowy: look.snowy, season: environment.season,
+            : RoadTextureBaker.bake(surface: look.surface, width: width, height: height, snowy: look.snowy, season: environment.season,
                                      wet: model.settings.weather.precipitation == .rain)
         pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
         if model.settings.weather.precipitation == .rain, !look.surface.isNatural,
@@ -976,6 +983,10 @@ final class PlaygroundScene {
         if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
         let ragged = look.surface.isNatural
         guard let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true, alpha: ragged) else { return nil }
+        if let detailed = detailedRoad(look.surface, texture, band: key.band) {
+            roadMaterials[key] = detailed
+            return detailed
+        }
         var material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture))
         if ragged, var plain = material as? UnlitMaterial {
             plain.blending = .transparent(opacity: .init(floatLiteral: 1))          // (the alpha comes with the colour)
@@ -2546,6 +2557,7 @@ final class PlaygroundScene {
                                           pixelEast: pixelEast, pixelSouth: pixelSouth)
             if zoom == 12, let routeForHeights {
                 bake.hazeAt = { CoarseTerrain.middleHaze(full: ring.haze, distanceToRoute: routeForHeights.farDistance(east: $0.x, north: $0.y)) }
+                bake.seenFrom = { max(routeForHeights.farDistance(east: $0.x, north: $0.y), 1400) }
             }
             var detail = 1
             if zoom == 12, let routeForHeights {
@@ -2704,6 +2716,46 @@ final class PlaygroundScene {
         return material
     }
 
+    // MARK: The road from close by
+
+    private func loadRoadMaterials() {
+        guard roadGraphs == nil, roadLoadingSince == nil, roadProblem == nil else { return }
+        roadLoadingSince = Date()
+        Task {
+            do {
+                let pixels = await Task.detached { RoadDetail.pattern() }.value
+                let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda().utf8))
+                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true).utf8))
+                roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
+                roadGraphs = (unlit, lit)
+                roadMaterials = [:]
+            } catch { roadProblem = String(describing: error) }
+            roadLoadingSince = nil
+        }
+    }
+
+    /// The material of a road with chippings, cracks and rings of the rain over its picture; `nil` when it is switched off, not there yet or does not suit.
+    private func detailedRoad(_ surface: RoadSurface, _ texture: TextureResource, band: Int) -> (any Material)? {
+        guard model.settings.roadDetail, RoadDetail.suits(surface), let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
+        var material = shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit
+        let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = RoadDetail.shares(surface) * clear
+        func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }
+        do {
+            try material.setParameter(name: RoadGraph.Input.base.rawValue, value: .textureResource(texture))
+            try material.setParameter(name: RoadGraph.Input.pattern.rawValue, value: .textureResource(roadPattern))
+            try set(.light, SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)))
+            try set(.chips, shares.x)
+            try set(.cracks, shares.y)
+            try set(.stones, shares.z)
+            try set(.rain, model.settings.weather.precipitation == .rain ? 1 : 0)
+            if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
+            return material
+        } catch {
+            roadProblem = String(describing: error)
+            return nil
+        }
+    }
+
     // MARK: The ground from close by
 
     private func loadGroundMaterials() {
@@ -2737,6 +2789,12 @@ final class PlaygroundScene {
             try set(.faceRepeats, .float(repeats.face))
             try set(.strength, .float(1))
             if shadowShare > 0 { try set(.glow, .float(1 - shadowShare)) }
+            if let sky = environment?.sky, let ring = Self.rings[id.zoom] {
+                try set(.fog, .float(sky.hasObjectHaze ? Float(sky.fog) : 0))
+                try set(.fogLength, .float(Float(sky.hazeLength)))
+                try set(.fogBaked, .float(min(sky.haze(base: ring.haze), 0.9)))
+                try set(.fogColour, .simd3Float(hazeColour))
+            }
             return material
         } catch {
             groundProblem = String(describing: error)
@@ -2883,7 +2941,7 @@ final class PlaygroundScene {
     private func updateChunks() {
         guard let route, let environment else { return }
         // The plants wait a moment for their material (their coordinates belong to it), the ride does not wait for long.
-        if let since = plantLoadingSince, Date().timeIntervalSince(since) < 4 { return }
+        if let since = plantLoadingSince ?? roadLoadingSince, Date().timeIntervalSince(since) < 4 { return }
         let first = Int(max(0, distance - Self.lookBehind) / Self.chunkLength)
         let last = Int(min(distance + Self.lookAhead, route.totalMeters) / Self.chunkLength)
         for (k, entities) in chunks where k < first || k > last {
@@ -3193,6 +3251,7 @@ final class PlaygroundScene {
         Sound here: \(rideText)
         Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
         Ground detail: \(settings.groundDetail ? (groundProblem ?? (groundMaterials == nil ? "loading" : "on")) : "off")
+        Road: \(settings.roadDetail ? (roadProblem ?? (roadGraphs == nil ? "loading" : "chippings and cracks")) : "plain")
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
