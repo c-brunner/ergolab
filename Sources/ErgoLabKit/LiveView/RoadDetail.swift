@@ -66,7 +66,8 @@ public enum RoadGraph {
     /// Metres between two drops of a layer, and how many rings a place has in a second.
     static let drops: [(cell: Float, rate: Float, shift: Float)] = [(0.42, 1.7, 0), (0.31, 2.1, 17.3), (0.55, 1.4, 41.9)]
 
-    public static func usda(lit: Bool = false) -> String {
+    /// `ragged`: for natural paths, whose edges are cut out by the alpha of the picture.
+    public static func usda(lit: Bool = false, ragged: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         func path(_ i: Input) -> String { "\(materialPath).inputs:\(i.rawValue)" }
         func pair(_ x: String, _ y: String) -> String { b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(x)", "float in2 -> \(y)"]) + "out" }
@@ -115,13 +116,18 @@ public enum RoadGraph {
         }
         let shine = b.times(b.times(rings, b.times(path(.rain), path(.light))), b.times(fade(away, 8, ringEnd), 0.16))
         let wet = b.colour("ND_add_color3", ["color3f in1 -> \(colour)", "color3f in2 -> " + b.colour("ND_combine3_color3", ["float in1 -> \(shine)", "float in2 -> \(shine)", "float in3 -> \(shine)"])])
+        var cut: [String] = []
+        if ragged {
+            let alpha = b.add("ND_separate4_color4", [("float", "outr"), ("float", "outg"), ("float", "outb"), ("float", "outa")], ["color4f in -> \(picture)"]) + "outa"
+            cut = ["float opacity -> \(alpha)", "float opacityThreshold = 0.5"]
+        }
         let surface: String
         if lit {
             let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(wet)", "float in2 -> \(path(.glow))"])
             surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(wet)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
                                                                                 "float metallic = 0", "float specular = 0"]) + "out"
         } else {
-            surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(wet)", "bool applyPostProcessToneMap = 1"]) + "out"
+            surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(wet)", "bool applyPostProcessToneMap = 1"] + cut) + "out"
         }
         return """
         #usda 1.0

@@ -6,8 +6,9 @@ import simd
 
 /// Airliners high above the land that draw a condensation trail. The flights are made up; the aircraft carry no names or colours of an airline.
 public enum HighFlight {
-    /// Metres above the eye, metres a second, seconds between two flights, metres flown in sight.
-    public static let height: Float = 9800, speed = 235.0, spacing = 170.0, length = 100_000.0
+    /// Metres above the eye, metres a second, seconds between two flights, metres flown in sight, seconds
+    /// in which one appears and vanishes.
+    public static let height: Float = 9800, speed = 235.0, spacing = 170.0, length = 100_000.0, fading = 45.0
     /// Metres of the trail, and its width at the aircraft and at its end.
     public static let trail: Float = 17_000, narrow: Float = 28, wide: Float = 210
 
@@ -15,6 +16,8 @@ public enum HighFlight {
         public var number: Int
         /// Where it is, seen from the eye, and which way it flies (a turn about the upright axis; the meshes fly along -z).
         public var position: SIMD3<Float>, turn: Float
+        /// 0 ... 1: it comes out of the haze and goes into it again.
+        public var clear: Float
     }
 
     public static func flies(sunElevation: Double, sky: SkyConditions, precipitation: PrecipitationKind) -> Bool {
@@ -30,7 +33,8 @@ public enum HighFlight {
             var random = DeterministicRandom(seed: DeterministicRandom.seed(k, 7, 977))
             let turn = Float(random.range(0, 2 * .pi)), aside = Float(random.range(-14_000, 14_000)), along = Float(age * speed - length / 2)
             let way = SIMD3<Float>(-sin(turn), 0, -cos(turn)), right = SIMD3<Float>(cos(turn), 0, -sin(turn))
-            return Flight(number: k, position: way * along + right * aside + SIMD3(0, height + Float(random.range(-900, 900)), 0), turn: turn)
+            return Flight(number: k, position: way * along + right * aside + SIMD3(0, height + Float(random.range(-900, 900)), 0), turn: turn,
+                          clear: smoothstep(0, Float(fading), Float(age)) * smoothstep(0, Float(fading), Float(seconds - age)))
         }
     }
 

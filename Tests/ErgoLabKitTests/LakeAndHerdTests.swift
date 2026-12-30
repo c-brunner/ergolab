@@ -35,6 +35,12 @@ import simd
             }
         }
         #expect(all > 0 && most < 45_000, "\(most)")
+        // A blade that is there from afar is at the same place near by.
+        func feet(_ rider: SIMD2<Double>) -> Set<SIMD2<Int>> {
+            Set(ReedBelt.mesh(Array(useful.prefix(1)), around: rider, season: .summer, heightAt: level, wayDistance: away).positions.map { SIMD2(Int(($0.x * 2).rounded()), Int(($0.z * 2).rounded())) })
+        }
+        let one = useful[0].place
+        #expect(!feet(one + SIMD2(0, 150)).isEmpty && feet(one + SIMD2(0, 150)).subtracting(feet(one)).count <= feet(one + SIMD2(0, 150)).count / 3)
         // None in the mountains, on the way, and where it must stay free.
         let rider = useful[useful.count / 2].place
         #expect(!ReedBelt.mesh(useful, around: rider, season: .summer, heightAt: level, wayDistance: away).isEmpty)

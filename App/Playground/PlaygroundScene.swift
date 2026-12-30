@@ -256,6 +256,7 @@ final class PlaygroundScene {
     private var plantLoadingSince: Date?
     private var plantProblem: String?
     /// The material of roads with chippings and rings of the rain (unlit, lit), and its pattern, loaded once.
+    private var raggedRoad: ShaderGraphMaterial?
     private var roadGraphs: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
     private var roadPattern: TextureResource?
     private var roadLoadingSince: Date?
@@ -1673,6 +1674,7 @@ final class PlaygroundScene {
                 entity.isEnabled = k < flights.count && isOutside
                 guard k < flights.count else { continue }
                 entity.position = eye + flights[k].position
+                entity.components.set(OpacityComponent(opacity: flights[k].clear))
                 entity.orientation = simd_quatf(angle: flights[k].turn, axis: [0, 1, 0])
             }
         }
@@ -1685,7 +1687,7 @@ final class PlaygroundScene {
             for k in Array(balloons.keys) where !wanted.contains(k) { for one in balloons.removeValue(forKey: k)?.list ?? [] { one.entity.removeFromParent() } }
             if fly, balloonMeshes.isEmpty { balloonMeshes = (0..<HotAirBalloons.looks).compactMap { try? MeshResource.generate(from: [figureDescriptor(HotAirBalloons.mesh(look: $0), name: "balloon \($0)")]) } }
             for k in wanted where balloons[k] == nil && balloonMeshes.count == HotAirBalloons.looks {
-                guard let list = HotAirBalloons.balloons(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1, zoom: 12) ?? sampler.height(east: $0, north: $1, zoom: 10) }) else { continue }
+                guard let list = HotAirBalloons.balloons(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1, zoom: 12) }) else { continue }
                 balloons[k] = (balloonClock, list.map { balloon in
                     let entity = ModelEntity(mesh: balloonMeshes[balloon.look], materials: [material])
                     entity.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -3492,6 +3494,7 @@ final class PlaygroundScene {
                 let pixels = await Task.detached { RoadDetail.pattern() }.value
                 let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda().utf8))
                 let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true).utf8))
+                raggedRoad = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(ragged: true).utf8))
                 roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
                 roadGraphs = (unlit, lit)
                 roadMaterials = [:]
@@ -3502,9 +3505,12 @@ final class PlaygroundScene {
 
     /// The material of a road with chippings, cracks and rings of the rain over its picture; `nil` when it is switched off, not there yet or does not suit.
     private func detailedRoad(_ surface: RoadSurface, _ texture: TextureResource, band: Int) -> (any Material)? {
-        guard model.settings.roadDetail, RoadDetail.suits(surface), let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
-        var material = shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit
-        let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = RoadDetail.shares(surface) * clear
+        guard model.settings.roadDetail, let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
+        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds.)
+        let suits = RoadDetail.suits(surface)
+        guard suits || (cloudShadeAmount > 0 && shadowShare == 0) else { return nil }
+        guard var material = !suits ? raggedRoad : shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit else { return nil }
+        let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface) * clear : .zero
         func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }
         do {
             try material.setParameter(name: RoadGraph.Input.base.rawValue, value: .textureResource(texture))
@@ -3933,6 +3939,7 @@ final class PlaygroundScene {
             near.isEnabled = showsNear
             distant.isEnabled = !showsNear
             chunkPlants[k]?.showsNear = showsNear
+            herdCheck = 0          // (its animals come or go in the same frame)
             countTriangles(k)
         }
     }

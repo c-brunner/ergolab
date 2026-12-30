@@ -66,6 +66,10 @@ struct GraphText {
             #expect(graph.isWhole)
             for input in RoadGraph.Input.allCases { #expect(graph.targets.contains("\(RoadGraph.materialPath).inputs:\(input.rawValue)") == (lit || input != .glow)) }
         }
+        // A path with a ragged edge is cut out by the picture.
+        let ragged = RoadGraph.usda(lit: false, ragged: true)
+        #expect(GraphText(ragged, material: RoadGraph.materialPath).isWhole)
+        #expect(ragged.contains("inputs:opacityThreshold = 0.5") && !RoadGraph.usda(lit: false).contains("opacityThreshold"))
     }
 
     @Test func farGroundHasAtLeastTheFogOfThingsAtItsDistance() {

@@ -68,6 +68,9 @@ import simd
             most = max(most, now.count)
             for flight in now {
                 #expect(flight.position.y > 8000)
+                // (Nobody sees one come or go.)
+                if simd_length(SIMD3(flight.position.x, 0, flight.position.z)) > 51_500 { #expect(flight.clear < 0.2) }
+                #expect(later.contains { $0.number == flight.number } || flight.clear < 0.01)
                 guard let next = later.first(where: { $0.number == flight.number }) else { continue }
                 let way = next.position - flight.position, nose = simd_quatf(angle: flight.turn, axis: [0, 1, 0]).act(SIMD3<Float>(0, 0, -1))
                 #expect(abs(simd_length(way) - Float(HighFlight.speed)) < 1 && simd_dot(simd_normalize(way), nose) > 0.999)

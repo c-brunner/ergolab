@@ -12,9 +12,9 @@ public enum ReedBelt {
         public var place: SIMD2<Double>, inward: SIMD2<Double>, level: Double
     }
     /// Farthest from the rider (m), where they become simpler, metres after which they are made again, highest lake (m above the sea), blades for each bank place, farthest into the lake and onto the land (m).
-    static let reach = 230.0, simple = 65.0, highest = 1300.0, blades = 60, deep = 3.2, dry = 0.7
+    static let reach = 230.0, simple = 100.0, highest = 1300.0, blades = 60, deep = 3.2, dry = 0.7
 
-    public static let renew = 45.0
+    public static let renew = 25.0
 
     /// 0 ... 1: how thick the reeds are at a place; about a third of a shore has some.
     static func thickness(at p: SIMD2<Double>) -> Double {
@@ -41,11 +41,13 @@ public enum ReedBelt {
             guard away < reach, wayDistance(bank.place.x, bank.place.y) > 6 else { continue }
             var random = DeterministicRandom(seed: DeterministicRandom.seed(Int((bank.place.x * 10).rounded()), Int((bank.place.y * 10).rounded()), 78))
             let along = SIMD2(-bank.inward.y, bank.inward.x)
-            // (Fewer and broader ones far away, where single blades cannot be seen.)
-            let far = away > simple, count = Int(Double(far ? blades / 3 : blades) * thick)
-            for _ in 0..<count {
+            // (Far away only every third one, broader; the others are the same as near, so that nothing jumps when the form changes.)
+            let far = away > simple
+            for n in 0..<Int(Double(blades) * thick) {
+                var random = DeterministicRandom(seed: random.next())
                 let p = bank.place + along * random.range(-2.2, 2.2) + bank.inward * random.range(-dry, deep)
                 guard let ground = heightAt(p.x, p.y), ground < bank.level + 0.9, !keepOut(p) else { continue }
+                guard !far || n % 3 == 0 else { continue }
                 let foot = SIMD3(Float(p.x), Float(max(ground, bank.level - 0.1)) - 0.05, Float(-p.y)), height = Float(random.range(1.3, 2.4)), turn = Float(random.unit()) * 2 * .pi
                 let across = SIMD3(cos(turn), 0, sin(turn)) * (far ? 0.09 : 0.035), lean = SIMD3(-sin(turn), 0, cos(turn)) * height * Float(random.range(0.02, 0.22))
                 let middle = foot + SIMD3(0, height * 0.6, 0) + lean * 0.4, tip = foot + SIMD3(0, height, 0) + lean, uv = colours[Int(random.unit() * 3)]
