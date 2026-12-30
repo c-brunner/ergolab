@@ -259,6 +259,8 @@ final class PlaygroundScene {
     private var roadLevelsKey: (bridges: Int, tunnels: Int, tiles: Int, centre: Double)?
     /// 0 in the open, 1 in a tunnel: the sun light is dimmed with it.
     private var tunnelDark = 0.0
+    /// The look of the colours now, on its way to that of the hour and the weather.
+    private var gradingLook: GradingLook?
     private var environment: LiveEnvironment?
     private var generation = 0
     private var tileStatus: [TileID: TileStatus] = [:]
@@ -1486,7 +1488,7 @@ final class PlaygroundScene {
     }
 
     /// Tells the picture effects where the sun is and how far one can see.
-    private func updatePicture() {
+    private func updatePicture(dt: Double) {
         guard model.pictureEffects, let environment else { return }
         var params = PictureShader.Params()
         let toSun = camera.orientation(relativeTo: nil).inverse.act(environment.sunDirection)
@@ -1498,6 +1500,9 @@ final class PlaygroundScene {
         picture.features = model.picture
         // Fog covers the shadows of things further away.
         params.look.y = Float(160 - 110 * environment.sky.fog)
+        let look = GradingLook.step(from: gradingLook, to: GradingLook(environment: environment, inTunnel: tunnelDark), dt: dt)
+        gradingLook = look
+        params.setGrading(look)
         picture.params = params
     }
 
@@ -3775,7 +3780,7 @@ final class PlaygroundScene {
         updateMist()
         updateSnow(dt: dt)
         updateLights()
-        updatePicture()
+        updatePicture(dt: dt)
         updateLifts(dt: dt)
         updateCars(dt: dt)
         updateDrift(dt: dt)

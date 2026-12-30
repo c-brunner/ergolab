@@ -18,13 +18,13 @@ public enum PictureShader {
         /// Direction to the sun in the space of the camera (looks along -z), and the strength of the rays.
         public var sun = SIMD4<Float>(0, 0, 1, 0)
         public var sunColour = SIMD4<Float>(1, 0.9, 0.7, 0)
-        /// Strength of the contact shadows, the distance (m) where they have faded out, contrast, saturation.
-        public var look = SIMD4<Float>(1, 160, 0.06, 1.06)
+        /// Strength of the contact shadows, the distance (m) where they have faded out, grain and green of the last pass (`setGrading`).
+        public var look = SIMD4<Float>(1, 160, 0, 0)
         /// From the space of the camera now to the picture (clip space) a shutter time ago, for the blur.
         public var before = matrix_identity_float4x4
         /// The middle of the rider in the space of the camera, and the radius (m) around it that is not blurred.
         public var rider = SIMD4<Float>(0, 0, -3, 0)
-        /// Free values of each pass; `x` of `contact` and `rays`: how strong (0 = off).
+        /// Free values of each pass; `x` of `contact` and `rays`: how strong (0 = off); `grade` and `shade`: `setGrading`.
         public var contact = SIMD4<Float>(1, 0, 0, 0), rays = SIMD4<Float>(1, 0, 0, 0), blur = SIMD4<Float>.zero, grade = SIMD4<Float>.zero, shade = SIMD4<Float>.zero
         public init() {}
 
