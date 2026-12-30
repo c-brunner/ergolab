@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 20:33. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 20:48. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -162,6 +162,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 18:44 | **Frame for groups of features.** New features get files of their own (`SceneGroup`, `SceneStage`), so that several can be built side by side; five empty groups are connected. Proven in the simulator with a test object (not in the code). All tests pass (844 + 13). | `SceneGroup`, `SkyGroup`, `AnimalGroup`, `VillageGroup`, `RoadGroup`, `LandGroup`, `PlaygroundScene`, `PlaygroundModel`, `PlaygroundView` |
 | 30 Dec 20:25 | **Village: cats, chickens, parasols, light of televisions, strings of lights in winter** (group 1 of five, built by an agent, reviewed here). Seen in the simulator close up; from the bike the parasols, and with the view turned the cat, the hens, the televisions and the lights. Not seen: hens running aside, a sitting cat, anything in motion. Cats and hens are very small in the riding view. All tests pass (851 + 13). | `VillageGroup`, `VillagePlaces`, `HouseCat`, `Chickens`, `GardenTables`, `HouseLights`, `BuildingMesh`, `HouseDetail`, `PlaygroundScene`, `VillageLifeTests` |
 | 30 Dec 20:33 | **Sky: night-shining clouds, shadow of the Earth, lens clouds, satellites, sheet lightning** (group 2 of five, built by an agent, reviewed here). Seen in the simulator, all but the satellite also in the riding view (partly with the view turned); the lightning with its glow held on. Not seen: the movement of the satellite, the timing of the glow (both tested). All tests pass (859 + 13). | `SkyGroup`, `SkyPatch`, `NightShiningClouds`, `EarthShadow`, `LensClouds`, `Satellites`, `SheetLightning`, `SkyGroupTests` |
+| 30 Dec 20:48 | **Fields and lakes: beehives, raised hides, log piles, water lilies, paddlers** (group 3 of five, built by an agent, reviewed here; the search on lakes now runs only after 40 m or when the map has grown). Seen in the simulator close up and from the bike (all but the log pile with the view turned). Not seen: anything in continuous motion. All tests pass (870 + 13). | `LandGroup`, `WoodEdge`, `Beehives`, `RaisedHide`, `LogPiles`, `WaterLilies`, `Paddlers`, `PlaygroundScene`, `WoodEdgeTests`, `LakeLifeTests` |
 
 ## Open and unverified
 

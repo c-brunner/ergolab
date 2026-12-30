@@ -5961,6 +5961,10 @@ extension PlaygroundScene {
         /// The lakes of the windows of the map that are built. A window is built again and again during a ride, the same lake comes with more than one window:
         /// keep what you place by a cell of the world, not by the lake.
         var lakes: [LakeBoats.Lake] { scene.ringLakes.keys.sorted().flatMap { scene.ringLakes[$0] ?? [] } }
+        /// Swans, ducks and herons of these lakes (also when they are switched off), and the lines of the rivers and streams.
+        var lakeBirds: [WaterBirds.Group] { scene.lakeBirds.keys.sorted().flatMap { scene.lakeBirds[$0] ?? [] } }
+        var lakeHerons: [Herons.Heron] { scene.lakeHerons.keys.sorted().flatMap { scene.lakeHerons[$0] ?? [] } }
+        var rivers: [[SIMD2<Double>]] { scene.osmWater.keys.sorted().flatMap { scene.osmWater[$0]?.waterways.map(\.points) ?? [] } }
         /// Goes up with every tile of heights that arrives.
         var tilesArrived: Int { scene.tilesArrived }
         /// Whether the way at a distance is built (road and plants).
