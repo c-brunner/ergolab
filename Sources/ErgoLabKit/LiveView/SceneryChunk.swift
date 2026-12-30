@@ -348,8 +348,13 @@ public enum SceneryChunk {
                 }
             }
         }
+        /// The near trees that have leaves under them.
+        var shedding: [(foot: SIMD3<Float>, height: Float, seed: UInt64)] = []
         func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool) {
-            if params.season == .autumn { data.leafTrees.append(foot) }
+            if params.season == .autumn {
+                data.leafTrees.append(foot)
+                if full { shedding.append((foot, height, seed)) }
+            }
             tree(foot) {
                 PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full)
                 if full {
@@ -601,6 +606,46 @@ public enum SceneryChunk {
         }
 
         pass()
+
+        // Leaves on the ground under the trees in autumn, also on the way (not in `distant`: too small to be seen from there).
+        for tree in shedding {
+            for leaf in FieldLife.fallen(height: tree.height, seed: tree.seed &+ 71) {
+                let position = SIMD2(Double(tree.foot.x), Double(-tree.foot.z)) + leaf.offset
+                if let near = route.nearest(east: position.x, north: position.y, limit: 12), near.distance < halfWidth(near.along) + 0.15 {
+                    // On the way only some stay, flat on its surface (which is straight from edge to edge).
+                    let place = (near.along - Double(first) * stationSpacing) / stationSpacing, index = Int(place.rounded(.down))
+                    guard leaf.lift < 0.45, near.distance < halfWidth(near.along) - 0.1, index >= 0, index + 1 < stations.count, !inTunnel[index] else { continue }
+                    let share = Float(place) - Float(index), a = stations[index], b = stations[index + 1], tangent = route.tangent(at: near.along), middle = route.point(at: near.along)
+                    let side = Float(simd_dot(position - middle, SIMD2(tangent.y, -tangent.x))), across = min(max(0.5 + side / (2 * a.halfWidth), 0), 1)
+                    let left = a.leftY + (b.leftY - a.leftY) * share, right = a.rightY + (b.rightY - a.rightY) * share
+                    FieldLife.addLeaf(at: SIMD3(Float(position.x), left + (right - left) * across + 0.02, Float(-position.y)), turn: leaf.turn, size: leaf.size, tilt: 0.05, isLight: leaf.isLight, into: &data.objects)
+                } else if let h = heightAt(position.x, position.y), landCover?.landClass(east: position.x, north: position.y) != .water {
+                    FieldLife.addLeaf(at: scenePoint(position, h, sink: -0.04 - leaf.lift * 0.14), turn: leaf.turn, size: leaf.size, tilt: 0.3, isLight: leaf.isLight, into: &data.objects)
+                }
+            }
+        }
+        pass()
+
+        // Herds and bales on meadows and fields.
+        for piece in Int((start / FieldLife.spacing).rounded(.up))..<max(Int((end / FieldLife.spacing).rounded(.up)), Int((start / FieldLife.spacing).rounded(.up))) {
+            for (number, side) in [-1.0, 1.0].enumerated() {
+                var random = DeterministicRandom(seed: DeterministicRandom.seed(piece, number, params.seed &+ 500))
+                let s = min(Double(piece) * FieldLife.spacing + random.range(10, 90), route.totalMeters), middle = lateralPoint(s, side * (halfWidth(s) + random.range(24, 62)))
+                guard let land = landCover?.landClass(east: middle.x, north: middle.y), let kind = FieldLife.kind(piece: piece, side: number, land: land, season: params.season, seed: params.seed) else { continue }
+                for place in FieldLife.places(kind, middle: middle, piece: piece, side: number, seed: params.seed) {
+                    let p = place.position
+                    guard landCover?.landClass(east: p.x, north: p.y) == land, let h = heightAt(p.x, p.y), h < min(treeline + 350, snowLine - 100), let steepness = slope(p.x, p.y),
+                          steepness < (kind == .bales ? 9 : FieldLife.steepest), route.distanceToRoute(east: p.x, north: p.y) > halfWidth(s) + FieldLife.clearance else { continue }
+                    let foot = scenePoint(p, h, sink: 0.03, slopeDegrees: steepness, reach: 0.35)
+                    switch kind {
+                    case .cows: FieldLife.addCow(at: foot, turn: place.turn, pick: place.pick, isLying: place.isLying, into: &data.objects)
+                    case .sheep: FieldLife.addSheep(at: foot, turn: place.turn, pick: place.pick, isLying: place.isLying, into: &data.objects)
+                    case .bales: FieldLife.addBale(at: foot, turn: place.turn, isWrapped: land == .meadow && piece % 2 == 0, into: &data.objects)
+                    }
+                }
+            }
+        }
+        share()
 
         // Boulders near the road, and big rocks on steep slopes further out.
         var rockIndex = Int((start / 12).rounded(.up))
