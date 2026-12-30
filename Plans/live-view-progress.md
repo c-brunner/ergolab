@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 09:14. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 09:26. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -128,6 +128,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 08:43 | **Cows, sheep, bales, leaves on the ground in autumn** (features 4, 5 and 7 of the next ten: bike light, chimney smoke, birds, animals, fallen leaves, settling snow, bales, shore foam, sun glitter, morning mist). Looked at on the Grossglockner road (km 8.4 to 9.1, 11). Tests in `FieldLifeTests`. Not seen on a device. | `FieldLife`, `SceneryChunk` |
 | 30 Dec 09:01 | **Sun glitter on lakes and rivers, foam along lake shores, water colour no longer on the land** (features 8 and 9 of the ten). Looked at on the Woerthersee (km 23.5 to 24.5, noon and evening) and the river at km 8.6 of the Grossglockner road; time of the graphics chip in the simulator at the lake: 6.3 and 6.4 ms a frame with it, 5.7 ms without (two runs each). Tests in `WaterShineTests`. Not seen on a device. | `WaterShine`, `WaterMesh`, `LiveOSM` (`LandCoverMap`), `PlaygroundScene`, `PlaygroundModel`, `PlaygroundView` |
 | 30 Dec 09:14 | **Bike light with a red light at the back, reflectors on the marker posts, smoke from chimneys when it is cold** (features 1 and 2 of the ten). Looked at on the Grossglockner road at 22 h (km 0.3 to 1, 8.7, 10.5, in the tunnel by day) and in winter (km 8.7). Graphics chip in the simulator: smoke 7.0 ms a frame with, 7.1 without; night 6.6 with all lights, 6.7 without. Pools of the street lamps now lie closer to the road and are a little weaker. Tests in `BikeLightTests`. Not seen on a device. | `BikeLight`, `ChimneySmoke`, `LampLight`, `BuildingMesh`, `GroundBaker` (`ObjectPalette`), `SceneryChunk`, `PlaygroundScene`, `PlaygroundModel`, `PlaygroundView` |
+| 30 Dec 09:26 | **Birds circling over the valley, mist in the valleys in the morning** (features 3 and 10 of the ten). Looked at on the Grossglockner road at 5 h (km 0.5, 8.4, 9.2, 17, 20, 26), birds at km 9.4. Graphics chip in the simulator at 5 h: 7.6 and 7.3 ms a frame with both, 6.5 and 6.7 without. Tests in `BirdsAndMistTests`. Not seen on a device. | `BirdFlight`, `ValleyMist`, `PlaygroundScene`, `PlaygroundModel`, `PlaygroundView` |
 
 ## Open and unverified
 

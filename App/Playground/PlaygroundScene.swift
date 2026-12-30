@@ -52,6 +52,17 @@ final class PlaygroundScene {
     private let stars = ModelEntity(), moon = ModelEntity()
     /// The light of the street lamps of each detail piece, and its material (`nil` by day).
     private var detailLamps: [Int: ModelEntity] = [:]
+    /// The birds by piece of the way, and their mesh.
+    private var flights: [Int: [(entity: ModelEntity, bird: BirdFlight.Bird)]] = [:]
+    private var birdMesh: MeshResource?
+    private var birdClock = 0.0, birdCheck = 0.0
+    /// The mist in the valleys, and where it was made for.
+    private let mist = ModelEntity()
+    private var mistGraph: ShaderGraphMaterial?
+    private var mistMaterial: ShaderGraphMaterial?
+    private var mistProblem: String?
+    private var mistLoading = false, mistBuilding = false
+    private var mistPlace: SIMD2<Double>?, mistTiles = 0
     /// Smoke of the chimneys by detail piece, and its material.
     private var detailSmoke: [Int: ModelEntity] = [:]
     private var smokeGraph: ShaderGraphMaterial?
@@ -431,6 +442,8 @@ final class PlaygroundScene {
         rider.addChild(tailLight)
         bikeBeam.isEnabled = false
         root.addChild(bikeBeam)
+        mist.isEnabled = false
+        root.addChild(mist)
         rider.addChild(rearWheel)
         updateRiderModel()
 
@@ -746,6 +759,8 @@ final class PlaygroundScene {
         configureShine()
         configureBikeLight()
         configureSmoke()
+        configureMist()
+        clearBirds()
         streamingClock = 10          // stream at once
     }
 
@@ -1528,6 +1543,91 @@ final class PlaygroundScene {
         bikeBeam.model?.materials = [material]
     }
 
+    // MARK: Birds and mist
+
+    private func clearBirds() {
+        for flight in flights.values { for one in flight { one.entity.removeFromParent() } }
+        flights = [:]
+        birdCheck = 0
+    }
+
+    private func updateBirds(dt: Double) {
+        birdClock += dt
+        birdCheck -= dt
+        if birdCheck <= 0, let route, let sampler, let environment, let objectMaterial {
+            birdCheck = 1
+            let fly = model.settings.birds && BirdFlight.flies(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation)
+            let wanted = fly ? BirdFlight.pieces(at: distance, total: route.totalMeters) : []
+            for k in Array(flights.keys) where !wanted.contains(k) { for one in flights.removeValue(forKey: k) ?? [] { one.entity.removeFromParent() } }
+            if birdMesh == nil { birdMesh = try? MeshResource.generate(from: [descriptor(BirdFlight.mesh(), name: "bird")]) }
+            for k in wanted where flights[k] == nil {
+                guard let birdMesh, let birds = BirdFlight.birds(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1) }) else { continue }
+                var material = objectMaterial
+                if var plain = material as? UnlitMaterial { plain.faceCulling = .none; material = plain } else if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; material = lit }
+                flights[k] = birds.map { bird in
+                    let entity = ModelEntity(mesh: birdMesh, materials: [material])
+                    entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    sceneryRoot.addChild(entity)
+                    return (entity, bird)
+                }
+            }
+        }
+        for flight in flights.values {
+            for (entity, bird) in flight {
+                let pose = BirdFlight.pose(bird, time: birdClock)
+                entity.transform = Transform(scale: SIMD3(1, pose.wings, 1) * bird.size, rotation: pose.orientation, translation: pose.position)
+                entity.isEnabled = tunnelDark < 0.5
+            }
+        }
+    }
+
+    private func configureMist() {
+        mistMaterial = nil
+        mistPlace = nil
+        mist.isEnabled = false
+        guard model.settings.valleyMist, let environment else { return }
+        let amount = ValleyMist.strength(sunElevation: environment.sunElevation, sunAzimuth: environment.sunAzimuth, sky: environment.sky, precipitation: model.settings.weather.precipitation)
+        guard amount > 0.02 else { return }
+        guard let mistGraph else {
+            guard !mistLoading, mistProblem == nil else { return }
+            mistLoading = true
+            Task {
+                do { self.mistGraph = try await ShaderGraphMaterial(named: MistGraph.materialPath, from: Data(MistGraph.usda().utf8)) } catch { mistProblem = String(describing: error) }
+                mistLoading = false
+                if self.mistGraph != nil { configureMist() }
+            }
+            return
+        }
+        do {
+            var material = mistGraph
+            let colour = ValleyMist.colour(horizon: SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: environment.sky), light: max(SunLight.unlitFactor(elevation: environment.sunElevation), 0.35))
+            try material.setParameter(name: MistGraph.Input.colour.rawValue, value: .color(CGColor(srgbRed: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1)))
+            try material.setParameter(name: MistGraph.Input.strength.rawValue, value: .float(amount))
+            material.writesDepth = false
+            material.faceCulling = .none
+            mistMaterial = material
+        } catch { mistProblem = String(describing: error) }
+    }
+
+    /// Makes the sheets for the place of the rider, again after some way or when more of the terrain is known.
+    private func updateMist() {
+        guard let mistMaterial, let route, let sampler, !mistBuilding else { return }
+        let here = route.point(at: distance)
+        if let mistPlace, simd_distance(mistPlace, here) < ValleyMist.renew, tilesArrived < mistTiles + 12 { return }
+        mistPlace = here
+        mistTiles = tilesArrived
+        mistBuilding = true
+        let started = generation, serial = courseSerial
+        Task {
+            let mesh = await Task.detached(priority: .utility) { ValleyMist.mesh(around: here) { sampler.height(east: $0, north: $1, zoom: 12) ?? sampler.height(east: $0, north: $1, zoom: 10) } }.value
+            mistBuilding = false
+            guard started == generation, serial == courseSerial, !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "mist")]) else { return }
+            mist.model = ModelComponent(mesh: resource, materials: [mistMaterial])
+            mist.components.set(DynamicLightShadowComponent(castsShadow: false))
+            mist.isEnabled = true
+        }
+    }
+
     // MARK: Smoke
 
     private var smokeAmount: Float {
@@ -1690,6 +1790,8 @@ final class PlaygroundScene {
         updateClouds(dt: dt)
         updateRotors(dt: dt)
         updateStreams(dt: dt)
+        updateBirds(dt: dt)
+        updateMist()
         updateLights()
         updatePicture()
         updateLifts(dt: dt)
@@ -3545,6 +3647,7 @@ final class PlaygroundScene {
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
+        Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms

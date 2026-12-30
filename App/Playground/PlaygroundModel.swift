@@ -33,6 +33,8 @@ final class PlaygroundModel {
         var waterShine = true
         /// Leaves that fall from the trees in autumn (`FallingLeaves`).
         var fallingLeaves = true
+        /// Birds that circle over the valley (`BirdFlight`), and mist in the valleys on fine mornings (`ValleyMist`).
+        var birds = true, valleyMist = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).
         var chimneySmoke = true
         /// Stars, a moon, the light of street lamps and of the bike after sunset (`NightSky`, `LampLight`, `BikeLight`).

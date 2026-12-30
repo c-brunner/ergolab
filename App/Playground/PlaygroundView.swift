@@ -256,6 +256,8 @@ struct PlaygroundView: View {
                 Toggle("Dense grass beside the way", isOn: $model.settings.denseGrass)
                 Toggle("Sun glitter and foam on water", isOn: $model.settings.waterShine)
                 Toggle("Falling leaves in autumn", isOn: $model.settings.fallingLeaves)
+                Toggle("Birds over the valley", isOn: $model.settings.birds)
+                Toggle("Mist in the valleys in the morning", isOn: $model.settings.valleyMist)
                 Toggle("Smoke from chimneys when it is cold", isOn: $model.settings.chimneySmoke)
                 Toggle("Stars, moon, lamps and bike light at night", isOn: $model.settings.nightLights)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)
