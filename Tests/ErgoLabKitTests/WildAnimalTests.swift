@@ -233,7 +233,7 @@ private struct Broken { var lines: [Int: Int] = [:]; mutating func unless(_ hold
         let things = (0..<11).flatMap { LandLife.taken(route: Self.route, from: Double($0) * 1000, to: Double($0 + 1) * 1000, seed: 7, isSouth: false, on: edge) }
         #expect(things.count > 10)
         // One pile more in the middle of every way that a fox would take.
-        let inTheWay = (0..<39).compactMap { Fox.walk(piece: $0, on: bare)?.first?.track }.map { (middle: Self.flat($0.place($0.length * 0.4)), radius: 4.0) }
+        let inTheWay = (0..<39).compactMap { Fox.walk(piece: $0, on: bare)?.first?.track }.map { (middle: Self.flat($0.place($0.length * 0.4)), radius: 4.0, isTall: false) }
         func clashes(_ land: WildLand) -> Int {
             (0..<39).compactMap { WildAnimals.piece($0, wishes: all, on: land) }.reduce(0) { sum, piece in
                 let places = (piece.fox?.track.places ?? []) + (piece.hare.map { [$0.place] } ?? [])
@@ -241,11 +241,17 @@ private struct Broken { var lines: [Int: Int] = [:]; mutating func unless(_ hold
             }
         }
         var land = bare
-        land.taken += things + inTheWay
+        land.add(things + inTheWay)
         let without = clashes(bare), with = clashes(land)
         #expect(without > 0)
         #expect(with == 0)
         #expect((0..<39).count { WildAnimals.piece($0, wishes: all, on: land)?.fox != nil } > 5)
+        // Swallows fly round a raised hide, not only a little higher.
+        let birds = (0..<12).flatMap { Swallows.swallows(piece: $0, on: bare) ?? [] }, posts = birds.map { (middle: Self.flat($0.loop.places[0]), radius: 2.5, isTall: true) }
+        var tall = bare
+        tall.add(posts)
+        let others = (0..<12).flatMap { Swallows.swallows(piece: $0, on: tall) ?? [] }
+        #expect(!birds.isEmpty && !others.isEmpty && others.allSatisfy { $0.loop.places.allSatisfy { p in posts.allSatisfy { simd_distance($0.middle, Self.flat(p)) > 1.5 } } })
     }
 
     @Test func theyAreWhereTheRiderSeesThem() {

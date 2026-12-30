@@ -11,7 +11,7 @@ public struct WildLand {
     /// Single trees, and lines that nobody walks through: walls, fences, hedges, streams, railways, streets (the half of their width).
     var trees: [SIMD2<Double>], lines: [(points: [SIMD2<Double>], half: Double)]
     /// Herds, bales, sprinklers, scarecrows, deer, what stands at the woods (`LandLife.taken`, from outside), and the animals of this kind that have a place already.
-    public var taken: [(middle: SIMD2<Double>, radius: Double)] = []
+    var taken: [(middle: SIMD2<Double>, radius: Double)] = []
 
     public init(route: LocalRoute, season: LiveSeason, treeline: Double, ground: YardLife.Ground, trees: [SIMD2<Double>] = [], lines: [(points: [SIMD2<Double>], half: Double)] = []) {
         self.route = route; self.season = season; self.treeline = treeline; self.ground = ground; self.trees = trees; self.lines = lines
@@ -60,6 +60,12 @@ public struct WildLand {
                 }
             }
         }
+    }
+
+    /// What stands at the woods. A raised hide is higher than swallows fly: they go round it as round a tree.
+    public mutating func add(_ things: [(middle: SIMD2<Double>, radius: Double, isTall: Bool)]) {
+        taken += things.map { ($0.middle, $0.radius) }
+        trees += things.filter(\.isTall).map(\.middle)
     }
 
     /// Whether nothing stands within `clear` metres of a place on one of these kinds of land, and the way is at least `way` metres off.

@@ -193,9 +193,9 @@ public enum LandLife {
         return (hives, hides, piles, isOpen)
     }
 
-    /// The room that they take, for those who walk there.
-    public static func taken(route: LocalRoute, from start: Double, to end: Double, seed: UInt64, isSouth: Bool, on ground: WoodEdge.Ground) -> [(middle: SIMD2<Double>, radius: Double)] {
+    /// The room that they take, for those who walk there. `isTall`: also in the way of those who fly low.
+    public static func taken(route: LocalRoute, from start: Double, to end: Double, seed: UInt64, isSouth: Bool, on ground: WoodEdge.Ground) -> [(middle: SIMD2<Double>, radius: Double, isTall: Bool)] {
         let all = places(route: route, from: start, to: end, seed: seed, isSouth: isSouth, on: ground)
-        return all.hives.map { ($0.place, 4) } + all.hides.map { ($0.place, 2.5) } + all.piles.map { ($0.place, 4) }
+        return all.hives.map { ($0.place, 4, false) } + all.hides.map { ($0.place, 2.5, true) } + all.piles.map { ($0.place, 4, false) }
     }
 }

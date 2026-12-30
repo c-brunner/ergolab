@@ -119,8 +119,8 @@ final class AnimalGroup: SceneGroup {
                                     landClass: { land.landClass(east: $0.x, north: $0.y) }, heightAt: heightAt)
                 for (j, data, near) in woods {
                     let from = Double(j) * OSMDetails.length
-                    wild.taken += LandLife.taken(route: route, from: from, to: from + OSMDetails.length, seed: 7, isSouth: isSouth,
-                                                 on: .init(route: route, index: j, data: data, around: near, cover: land, rivers: rivers, halfWidth: { way.width(at: $0) / 2 }, isPath: { way.isPath(at: $0) }, heightAt: heightAt))
+                    wild.add(LandLife.taken(route: route, from: from, to: from + OSMDetails.length, seed: 7, isSouth: isSouth,
+                                                 on: .init(route: route, index: j, data: data, around: near, cover: land, rivers: rivers, halfWidth: { way.width(at: $0) / 2 }, isPath: { way.isPath(at: $0) }, heightAt: heightAt)))
                 }
                 return (WildAnimals.piece(k, wishes: wishes, on: wild), Date().timeIntervalSince(began))
             }.value
