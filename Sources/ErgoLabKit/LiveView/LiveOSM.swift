@@ -766,6 +766,9 @@ public struct LandCoverMap: Sendable {
     public let columns: Int
     public let rows: Int
     public private(set) var cells: [UInt8]
+    /// Cells of water that the outline of a lake runs through: which of their 8 x 8 parts are inside (bit `row * 8 + column`). Without this a lake
+    /// spilled over its shore by up to half a cell.
+    private var shores: [Int: UInt64] = [:]
     /// Trees that the map knows (from every window painted so far, each once).
     public private(set) var trees: [OSMTree] = []
     private var treeKeys: Set<Int64> = []
@@ -825,7 +828,10 @@ public struct LandCoverMap: Sendable {
     public func landClass(east: Double, north: Double) -> LandClass {
         let i = Int(floor((east - minEast) / cell)), j = Int(floor((north - minNorth) / cell))
         guard i >= 0, j >= 0, i < columns, j < rows else { return .unknown }
-        return LandClass(rawValue: cells[j * columns + i]) ?? .unknown
+        let index = j * columns + i, result = LandClass(rawValue: cells[index]) ?? .unknown
+        guard result == .water, let parts = shores[index] else { return result }
+        let x = min(Int(((east - minEast) / cell - Double(i)) * 8), 7), y = min(Int(((north - minNorth) / cell - Double(j)) * 8), 7)
+        return parts >> UInt64(y * 8 + x) & 1 == 1 ? .water : .unknown
     }
 
     public mutating func paint(_ data: OSMData) {
@@ -926,6 +932,9 @@ public struct LandCoverMap: Sendable {
         guard ring.count >= 4 else { return }
         var minY = Double.infinity, maxY = -Double.infinity
         for p in ring { minY = min(minY, p.y); maxY = max(maxY, p.y) }
+        // Cells of a shore keep which of their parts are inside (not those that another water area has filled already).
+        let edge: Set<Int> = polygon.landClass == .water ? borderCells(polygon).filter { cells[$0] != LandClass.water.rawValue || shores[$0] != nil } : []
+        defer { if !edge.isEmpty { refine(edge, polygon) } }
         let firstRow = max(Int(((minY - minNorth) / cell - 0.5).rounded(.up)), 0)
         let lastRow = min(Int(((maxY - minNorth) / cell - 0.5).rounded(.down)), rows - 1)
         guard firstRow <= lastRow else { return }
@@ -973,6 +982,49 @@ public struct LandCoverMap: Sendable {
                 }
                 k += 2
             }
+        }
+    }
+
+    /// The cells that the outlines of an area run through.
+    private func borderCells(_ polygon: OSMPolygon) -> Set<Int> {
+        var result: Set<Int> = []
+        for ring in [polygon.ring] + polygon.holes {
+            for (a, b) in zip(ring, ring.dropFirst()) {
+                let steps = max(Int((simd_distance(a, b) / (cell / 8)).rounded(.up)), 1)
+                for k in 0...steps {
+                    let p = a + (b - a) * (Double(k) / Double(steps)), i = Int(floor((p.x - minEast) / cell)), j = Int(floor((p.y - minNorth) / cell))
+                    if i >= 0, j >= 0, i < columns, j < rows { result.insert(j * columns + i) }
+                }
+            }
+        }
+        return result
+    }
+
+    private mutating func refine(_ edge: Set<Int>, _ polygon: OSMPolygon) {
+        let part = cell / 8
+        // Where the outlines cross the lines through the middle of each row of parts (even-odd over all rings together).
+        let wanted = Set(edge.map { $0 / columns })
+        var crossings: [Int: [Double]] = [:]
+        for ring in [polygon.ring] + polygon.holes {
+            for (a, b) in zip(ring, ring.dropFirst()) where a.y != b.y {
+                let low = min(a.y, b.y), high = max(a.y, b.y)
+                let first = max(Int(((low - minNorth) / part - 0.5).rounded(.up)), 0), last = min(Int(((high - minNorth) / part - 0.5).rounded(.up)) - 1, rows * 8 - 1)
+                guard first <= last else { continue }
+                for line in first...last where wanted.contains(line / 8) {
+                    crossings[line, default: []].append(a.x + (minNorth + (Double(line) + 0.5) * part - a.y) / (b.y - a.y) * (b.x - a.x))
+                }
+            }
+        }
+        for index in edge where cells[index] == LandClass.water.rawValue {
+            var parts = shores[index] ?? 0
+            for y in 0..<8 {
+                guard let xs = crossings[index / columns * 8 + y] else { continue }
+                for x in 0..<8 {
+                    let east = minEast + (Double(index % columns) + (Double(x) + 0.5) / 8) * cell
+                    if xs.count(where: { $0 < east }) % 2 == 1 { parts |= 1 << UInt64(y * 8 + x) }
+                }
+            }
+            shores[index] = parts
         }
     }
 }

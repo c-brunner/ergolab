@@ -91,7 +91,7 @@ The rule that holds the design together: **the Kit builds data, the App only upl
 |---|---|---|
 | Frame, tiles, route | `LiveViewBasics` | `LocalFrame` (local metres), `TileMath`, Terrarium decoding, `TerrainSampler`, `LocalRoute` (smoothing, `distanceToRoute`, `nearest`), `ChaseCamera` |
 | Environment | `LiveEnvironment`, `LiveNoise` | Season, snow line, tree line (1,900 m in the Alps), sun position, time of day, noise |
-| Ground, sky | `GroundBaker`, `GroundDetail` (`GroundGraph`: grain, stones and rock layers, fog by distance), `RoadDetail` (`RoadGraph`: chippings, cracks, rain rings), `NightSky` (stars, moon, `HighClouds`), `LampLight`, `FallingLeaves` (`LeafGraph`), `FieldLife` (cows, sheep, bales, leaves on the ground), `SkyWeather`, `CloudDetail` (`CloudLook`, `CloudGraph`: the clouds), `CoarseTerrain` | Ground/road/sky textures as RGBA, relief shading and cast shadows, haze, holes in the coarse rings |
+| Ground, sky | `GroundBaker`, `GroundDetail` (`GroundGraph`: grain, stones and rock layers, fog by distance), `RoadDetail` (`RoadGraph`: chippings, cracks, rain rings), `NightSky` (stars, moon, `HighClouds`), `LampLight`, `FallingLeaves` (`LeafGraph`), `FieldLife` (cows, sheep, bales, leaves on the ground), `WaterShine` (`WaterShineGraph`: sun glitter, foam along lake shores), `SkyWeather`, `CloudDetail` (`CloudLook`, `CloudGraph`: the clouds), `CoarseTerrain` | Ground/road/sky textures as RGBA, relief shading and cast shadows, haze, holes in the coarse rings |
 | Meshes, palette | `MeshBuilders`, `FigureParts` | Terrain with skirts, road ribbon, sky dome, beams, cones, lofts; `ObjectPalette` (61 colours), figure colours |
 | Route scenery | `SceneryChunk`, `RoadLevels`, `KilometreSign` | 250 m chunks: road, guard rails, plants, markers, bridges, tunnels, pavements, kilometre signs; `SceneryRules` |
 | Grass | `GrassMesh` (`GroundPicture`, `GrassGraph`) | Dense grass near the rider in the colours of the drawn ground, its moving material |
@@ -223,7 +223,8 @@ Determinism: positions, kinds, colours, storeys, shutters, chimneys all come fro
 - **Thunderstorm:** a strike every about 14 s at 600 to 6,000 m from a seed (repeatable), flash of 2 to 4 flickers (sky texture swap, sun light, screen veil up to 50 %), a jagged bolt ribbon from 1.9 km, thunder after distance / 343 s synthesised as mono samples, rain loop; sound follows Me > Workout sounds. Restrictions: mono thunder (no direction), every strike has bolt and thunder, no effect on fog and clouds, no snow settling.
 - **Night:** stars and a full moon at made-up places, opaque between the two sky domes; windows and lamp glass are palette colours that glow by the height of the sun; pools of lamp light are see-through surfaces, nothing is really lit.
 - **Pieces built on coarse heights** are built again when tiles have arrived (`tilesArrived`), not when their number differs.
-- Not done: shore foam, a smooth fog gradient inside a band.
+- **On the water:** glitter and foam are one see-through layer over the water, independent of the mirror switch; mountains do not shade it, rivers have no foam.
+- Not done: a smooth fog gradient inside a band.
 
 ## 11. Map objects (everything the detail query brings)
 
@@ -290,7 +291,7 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 
 **Screen stays on:** `PlaygroundView` sets `isIdleTimerDisabled` while it is on screen and restores the previous value when it goes away (no setting).
 
-`PlaygroundModel.Settings` (not stored between launches): season (auto or forced), time of day (golden hour default, custom hour), weather, road surface (fallback when the map has none), near grid step (1 = fine, default), plant density (0.1 to 1), dense grass (on), ground detail (on), leaves and wind in the trees (on), sharp clouds (on), road from close by (on), falling leaves (on), stars, moon and lamps (on), `flipV` (default on, test switch). Outside `Settings`: speed, cadence, camera mode, sport, play/pause, side map on/off, cache size limit, "Clear tile and map cache". **Always on, no switch:** land cover, glaciers, water, other roads, road surface from the map, download in advance, map turning with the direction of travel.
+`PlaygroundModel.Settings` (not stored between launches): season (auto or forced), time of day (golden hour default, custom hour), weather, road surface (fallback when the map has none), near grid step (1 = fine, default), plant density (0.1 to 1), dense grass (on), ground detail (on), leaves and wind in the trees (on), sharp clouds (on), road from close by (on), falling leaves (on), glitter and foam on water (on), stars, moon and lamps (on), `flipV` (default on, test switch). Outside `Settings`: speed, cadence, camera mode, sport, play/pause, side map on/off, cache size limit, "Clear tile and map cache". **Always on, no switch:** land cover, glaciers, water, other roads, road surface from the map, download in advance, map turning with the direction of travel.
 
 ## 15. Measurement
 

@@ -29,6 +29,8 @@ final class PlaygroundModel {
         var cloudDetail = true
         /// Chippings and cracks on roads, rings of the rain on wet ones (`RoadDetail`).
         var roadDetail = true
+        /// The glitter of the sun on lakes and rivers and foam along lake shores (`WaterShine`).
+        var waterShine = true
         /// Leaves that fall from the trees in autumn (`FallingLeaves`).
         var fallingLeaves = true
         /// Stars, a moon and the light of street lamps after sunset (`NightSky`, `LampLight`).

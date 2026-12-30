@@ -58,6 +58,11 @@ final class PlaygroundScene {
     private var leafTiles: [ModelEntity] = []
     private var leafTrees: [Int: [SIMD3<Float>]] = [:]
     private var leafGraph: ShaderGraphMaterial?
+    /// The material of the glitter and the foam on the water, and what it looks like now.
+    private var shineGraph: ShaderGraphMaterial?
+    private var shineMaterial: ShaderGraphMaterial?
+    private var shineProblem: String?
+    private var shineLoading = false
     private var leafProblem: String?
     private var leafLoading = false
     private var leafClock = 0.0, leafCheck = 0.0
@@ -724,6 +729,7 @@ final class PlaygroundScene {
         updateSun(environment)
         configureNight(environment)
         configureLeaves()
+        configureShine()
         streamingClock = 10          // stream at once
     }
 
@@ -1423,6 +1429,44 @@ final class PlaygroundScene {
         } catch { leafProblem = String(describing: error) }
     }
 
+    /// Glitter and foam as the sun and the weather want them, on the water that is there.
+    private func configureShine() {
+        shineMaterial = nil
+        if model.settings.waterShine, let environment, environment.season != .winter {
+            guard let shineGraph else { return loadShineGraph() }
+            do {
+                var material = shineGraph
+                let sky = environment.sky, colour = SunLight.color(elevation: environment.sunElevation), light = SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))
+                func set(_ input: WaterShineGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+                try set(.sun, .simd3Float(environment.sunDirection))
+                try set(.sunColour, .color(CGColor(srgbRed: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1)))
+                try set(.glitter, .float(WaterShine.glitter(elevation: environment.sunElevation, sky: sky, season: environment.season)))
+                try set(.foam, .float(0.85))
+                try set(.foamLight, .float(0.8 * light))
+                try set(.fogLength, .float(sky.hasObjectHaze ? Float(sky.hazeLength) : 5000))
+                material.writesDepth = false
+                shineMaterial = material
+            } catch { shineProblem = String(describing: error) }
+        }
+        for water in Array(waterEntities.values) + Array(streamEntities.values) { shine(on: water) }
+    }
+
+    private func shine(on water: ModelEntity) {
+        guard let layer = water.findEntity(named: "shine") as? ModelEntity else { return }
+        layer.isEnabled = shineMaterial != nil
+        if let shineMaterial { layer.model?.materials = [shineMaterial] }
+    }
+
+    private func loadShineGraph() {
+        guard !shineLoading, shineProblem == nil else { return }
+        shineLoading = true
+        Task {
+            do { shineGraph = try await ShaderGraphMaterial(named: WaterShineGraph.materialPath, from: Data(WaterShineGraph.usda().utf8)) } catch { shineProblem = String(describing: error) }
+            shineLoading = false
+            if shineGraph != nil { configureShine() }
+        }
+    }
+
     private func loadLeafGraph() {
         guard !leafLoading, leafProblem == nil else { return }
         leafLoading = true
@@ -2031,16 +2075,27 @@ final class PlaygroundScene {
                 registerHaze(entity, kind: haze)
                 return entity
             }
+            // What lies on the water goes away with it.
+            @MainActor func addShine(_ mesh: MeshData, to water: ModelEntity) {
+                guard model.settings.waterShine, !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "shine \(k)")]) else { return }
+                let layer = ModelEntity(mesh: resource, materials: [])
+                layer.name = "shine"
+                layer.components.set(DynamicLightShadowComponent(castsShadow: false))
+                water.addChild(layer)
+                shine(on: water)
+            }
             // (Water would darken its own bed.)
             if let lakes = add(result.mesh, "water", waterMaterial(band: 0), haze: .water) {
                 lakes.components.set(DynamicLightShadowComponent(castsShadow: false))
                 sceneryRoot.addChild(lakes)
                 waterEntities[k] = lakes
+                addShine(WaterShine.layer(result.mesh, shore: result.shore), to: lakes)
             }
             if let streams = add(result.streams, "streams", streamMaterial(band: 0), haze: .stream) {
                 receiveShadows(streams)
                 sceneryRoot.addChild(streams)
                 streamEntities[k] = streams
+                addShine(WaterShine.layer(result.streams), to: streams)
                 if let mouths = add(result.objects, "pipes", objectMaterial, haze: .palette) { streams.addChild(mouths) }
             }
         }
@@ -3374,6 +3429,7 @@ final class PlaygroundScene {
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
+        On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
