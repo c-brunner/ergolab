@@ -35,6 +35,9 @@ final class PlaygroundModel {
         var fallingLeaves = true
         /// Birds that circle over the valley (`BirdFlight`), and mist in the valleys on fine mornings (`ValleyMist`).
         var birds = true, valleyMist = true
+        /// Shadows of clouds that drift over the land (`CloudShade`), a rainbow when it rains and the sun shines (`Rainbow`), aircraft with trails
+        /// (`HighFlight`) and balloons on calm mornings and evenings (`HotAirBalloons`).
+        var cloudShadows = true, rainbow = true, aircraft = true, balloons = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).

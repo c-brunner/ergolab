@@ -240,6 +240,8 @@ public enum GrassGraph {
     public static let glowInput = "glow"
     /// Fresh snow (`SettlingSnow`): how much, and its colour (linear).
     public static let snowInput = "snow", snowColourInput = "snowColour"
+    /// The shadows of the clouds (`CloudShade`).
+    public static let cloudsInput = "clouds", shadeInput = "shade"
 
     public static func usda(lit: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
@@ -253,7 +255,10 @@ public enum GrassGraph {
                              "string mip_filter = \"none\""]) + "out"
         // Snow lies on the tips more than at the foot.
         let white = b.times(b.plus(b.times(b.clamp(b.plus(uv, -GrassMesh.footV), 0, 1), 0.45), 0.4), "\(materialPath).inputs:\(snowInput)")
-        let colour = b.colour("ND_mix_color3", ["color3f fg -> \(materialPath).inputs:\(snowColourInput)", "color3f bg -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(texture)"]), "float mix -> \(white)"])
+        let bright = b.colour("ND_mix_color3", ["color3f fg -> \(materialPath).inputs:\(snowColourInput)", "color3f bg -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(texture)"]), "float mix -> \(white)"])
+        let place = b.parts(b.vector("ND_position_vector3", ["string space = \"object\""]))
+        let shade = b.cloudShade(x: place.x, z: place.z, clouds: "\(materialPath).inputs:\(cloudsInput)", shade: "\(materialPath).inputs:\(shadeInput)")
+        let colour = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(bright)", "float in2 -> \(shade)"])
         let surface: String
         if lit {
             let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(colour)", "float in2 -> \(materialPath).inputs:\(glowInput)"])
@@ -264,7 +269,7 @@ public enum GrassGraph {
         }
 
         // Gusts run over the meadow; every blade trembles a little in between. The foot stays where it is.
-        let place = b.parts(b.vector("ND_position_vector3", ["string space = \"object\""])), time = b.number("ND_time_float", [])
+        let time = b.number("ND_time_float", [])
         func wave(_ x: Float, _ z: Float, _ speed: Float) -> String {
             b.number("ND_sin_float", ["float in -> " + b.plus(b.plus(b.times(place.x, x), b.times(place.z, z)), b.times(time, speed))])
         }
@@ -290,6 +295,8 @@ public enum GrassGraph {
                 float inputs:\(glowInput) = 1
                 float inputs:\(snowInput) = 0
                 color3f inputs:\(snowColourInput) = (1, 1, 1)
+                asset inputs:\(cloudsInput)
+                float inputs:\(shadeInput) = 0
                 token outputs:mtlx:surface.connect = <\(surface)>
                 token outputs:realitykit:vertex.connect = <\(vertex)>
 

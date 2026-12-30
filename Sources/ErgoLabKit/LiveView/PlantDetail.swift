@@ -99,8 +99,9 @@ public enum PlantDetail {
 public enum PlantGraph {
     public static let materialPath = "/Root/Plant"
     /// The values that the app sets: the colour table (in the lit form the colours that take the light, and `glow`, those that shine by themselves),
-    /// the row of it (counted from the top, 0 ... 1), what the colours are made of, the pattern, how strong it is, and how far the wind moves things.
-    public enum Input: String, CaseIterable, Sendable { case colours, glow, row, kinds, pattern, strength, wind }
+    /// the row of it (counted from the top, 0 ... 1), what the colours are made of, the pattern, how strong it is, how far the wind moves things, and the shadows of
+    /// the clouds (`CloudShade`).
+    public enum Input: String, CaseIterable, Sendable { case colours, glow, row, kinds, pattern, strength, wind, clouds, shade }
 
     static let leaf: Float = 1.0, needle: Float = 0.95, bark: Float = 0.7
     /// Metres from the eye at which the pattern begins to fade, and where it is gone.
@@ -139,7 +140,8 @@ public enum PlantGraph {
         let away = b.number("ND_magnitude_vector3", ["float3 in -> " + b.vector("ND_combine3_vector3", [
             "float in1 -> " + b.minus(position.x, eye.x), "float in2 -> " + b.minus(position.y, eye.y), "float in3 -> " + b.minus(position.z, eye.z)])])
         let fade = b.number("ND_smoothstep_float", ["float in -> \(away)", "float low = \(fadeStart)", "float high = \(fadeEnd)"])
-        let factor = b.clamp(b.plus(b.times(sum, b.times(path(.strength), b.plus(b.times(fade, -1), 1))), 1), 0.15, 2)
+        let light = b.cloudShade(x: position.x, z: position.z, clouds: path(.clouds), shade: path(.shade))
+        let factor = b.times(b.clamp(b.plus(b.times(sum, b.times(path(.strength), b.plus(b.times(fade, -1), 1))), 1), 0.15, 2), light)
         func look(_ table: Input) -> String {
             let picked = b.colour("ND_convert_color4_color3", ["color4f in -> " + texture(table, at: pair(colour, path(.row)), wraps: false)])
             return b.colour("ND_multiply_color3FA", ["color3f in1 -> \(picked)", "float in2 -> \(factor)"])
@@ -184,6 +186,8 @@ public enum PlantGraph {
                 float inputs:row = 0.5
                 float inputs:strength = 1
                 float inputs:wind = 0
+                asset inputs:clouds
+                float inputs:shade = 0
                 token outputs:mtlx:surface.connect = <\(surface)>
                 token outputs:realitykit:vertex.connect = <\(vertex)>
 

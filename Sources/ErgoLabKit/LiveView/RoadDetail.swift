@@ -58,8 +58,8 @@ public enum RoadDetail {
 public enum RoadGraph {
     public static let materialPath = "/Root/Road"
     /// The values that the app sets: the picture of the road, its brightness, the pattern and how much of each channel shows, the rings of the
-    /// rain (0 or 1), and (only in the lit form) how much of the colour glows.
-    public enum Input: String, CaseIterable, Sendable { case base, light, pattern, chips, cracks, stones, rain, glow }
+    /// rain (0 or 1), and (only in the lit form) how much of the colour glows. Last the shadows of the clouds (`CloudShade`).
+    public enum Input: String, CaseIterable, Sendable { case base, light, pattern, chips, cracks, stones, rain, glow, clouds, shade }
 
     /// Metres from the eye at which the grain and the cracks begin to fade and are gone; the rings are gone at `ringEnd`.
     static let grainStart: Float = 5, grainEnd: Float = 40, crackStart: Float = 25, crackEnd: Float = 160, ringEnd: Float = 26
@@ -92,7 +92,7 @@ public enum RoadGraph {
         let wide = channels(texture(.pattern, at: pair(b.times(place.x, 1 / RoadDetail.crackLength), b.times(place.z, 1 / RoadDetail.crackLength)), across: "repeat"))
         func change(_ value: String, _ share: Input) -> String { b.times(b.times(b.plus(value, -128.0 / 255), 2), path(share)) }
         let sum = b.plus(b.times(b.plus(change(near.r, .chips), change(near.b, .stones)), fade(away, grainStart, grainEnd)), b.times(change(wide.g, .cracks), fade(away, crackStart, crackEnd)))
-        let factor = b.times(b.clamp(b.plus(sum, 1), 0.2, 2), path(.light))
+        let factor = b.times(b.times(b.clamp(b.plus(sum, 1), 0.2, 2), path(.light)), b.cloudShade(x: place.x, z: place.z, clouds: path(.clouds), shade: path(.shade)))
         let colour = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(picture)"]), "float in2 -> \(factor)"])
 
         // Rings of the rain: in every cell of a grid one drop falls again and again, each time at another place, and its ring widens and fades.
@@ -143,6 +143,8 @@ public enum RoadGraph {
                 float inputs:stones = 0
                 float inputs:rain = 0
                 float inputs:glow = 1
+                asset inputs:clouds
+                float inputs:shade = 0
                 token outputs:mtlx:surface.connect = <\(surface)>
 
         \(b.nodes.joined(separator: "\n\n"))

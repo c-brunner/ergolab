@@ -7,7 +7,7 @@ import simd
 /// The weather the Playground can show. It changes the clouds in the sky, how much of the sun reaches the ground, the colour
 /// of sky and distance and how thick the haze is.
 public enum WeatherChoice: String, CaseIterable, Sendable, Identifiable {
-    case clear, fewClouds, partlyCloudy, overcast, foggy, rain, snowfall, thunderstorm
+    case clear, fewClouds, partlyCloudy, overcast, foggy, rain, showers, snowfall, thunderstorm
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -17,6 +17,7 @@ public enum WeatherChoice: String, CaseIterable, Sendable, Identifiable {
         case .overcast: return "Overcast"
         case .foggy: return "Fog"
         case .rain: return "Rain"
+        case .showers: return "Sun and showers"
         case .snowfall: return "Snowfall"
         case .thunderstorm: return "Thunderstorm"
         }
@@ -30,6 +31,7 @@ public enum WeatherChoice: String, CaseIterable, Sendable, Identifiable {
         case .overcast: return SkyConditions(cloudCover: 1, fog: 0.12)
         case .foggy: return SkyConditions(cloudCover: 0.9, fog: 0.85)
         case .rain: return SkyConditions(cloudCover: 1, fog: 0.3)
+        case .showers: return SkyConditions(cloudCover: 0.6, fog: 0)
         case .snowfall: return SkyConditions(cloudCover: 1, fog: 0.45)
         case .thunderstorm: return SkyConditions(cloudCover: 1, fog: 0.4)
         }
@@ -38,7 +40,7 @@ public enum WeatherChoice: String, CaseIterable, Sendable, Identifiable {
     /// What falls from the sky.
     public var precipitation: PrecipitationKind {
         switch self {
-        case .rain, .thunderstorm: return .rain
+        case .rain, .showers, .thunderstorm: return .rain
         case .snowfall: return .snow
         default: return .none
         }

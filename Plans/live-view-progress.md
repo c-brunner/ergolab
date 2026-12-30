@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 09:49. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 10:23. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -131,6 +131,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 09:26 | **Birds circling over the valley, mist in the valleys in the morning** (features 3 and 10 of the ten). Looked at on the Grossglockner road at 5 h (km 0.5, 8.4, 9.2, 17, 20, 26), birds at km 9.4. Graphics chip in the simulator at 5 h: 7.6 and 7.3 ms a frame with both, 6.5 and 6.7 without. Tests in `BirdsAndMistTests`. Not seen on a device. | `BirdFlight`, `ValleyMist`, `PlaygroundScene`, `PlaygroundModel`, `PlaygroundView` |
 | 30 Dec 09:37 | **Snow that settles while it snows** (feature 6, the last of the ten; the spare one, reeds at the lake shore, was not needed). Looked at on the Grossglockner road (km 8.6 halfway and at the end, 11 in autumn, 14, 47). In the simulator no stutter at the steps. Tests in `SettlingSnowTests`. **All ten are done, none seen on a device yet**; next: a report ("Copy report") from the iPad and the iPhone. | `SettlingSnow`, `GroundDetail`, `GrassMesh`, `PlaygroundScene`, `PlaygroundModel`, `PlaygroundView` |
 | 30 Dec 09:49 | **Two repairs of the settling snow:** after a change from snowfall to other weather some colours kept the snow (the step was set back after the colours had been made); walls and roof of tunnels turned white (the roof in winter too, an older fault). Checked: snowfall to clear in summer and autumn, tunnel at km 0.77 in snowfall and winter, mist at 5.5 h (about the setting "Morning"), all eight steps from the start without stutter. | `PlaygroundScene`, `TunnelMesh`, `PlantDetail`, `GroundBaker` (`ObjectPalette`) |
+| 30 Dec 10:23 | **Sky and light:** shadows of clouds that drift over ground, road, grass and plants, a rainbow with the new weather "Sun and showers", aircraft with condensation trails, hot-air balloons with a low sun. Checked in the simulator: each on its own, and weather, season and hour changed one after the other; the shadows cost nothing measurable. All tests pass (765 + 13). Not seen on a device. | `CloudShade`, `Rainbow`, `HighFlight`, `HotAirBalloons`, `GroundDetail`, `RoadDetail`, `GrassMesh`, `PlantDetail`, `SkyWeather`, `PlaygroundScene`, `SkyLifeTests` |
 
 ## Open and unverified
 

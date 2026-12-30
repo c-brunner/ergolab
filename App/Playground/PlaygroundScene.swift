@@ -52,6 +52,14 @@ final class PlaygroundScene {
     private let stars = ModelEntity(), moon = ModelEntity()
     /// The light of the street lamps of each detail piece, and its material (`nil` by day).
     private var detailLamps: [Int: ModelEntity] = [:]
+    /// Shadows of the clouds: their picture (black: none), how strong they are, and the material of the far terrain that shows them.
+    private var cloudShadows: TextureResource?, cloudShadeAmount: Float = 0
+    private var farGraph: ShaderGraphMaterial?, farLoading = false, farProblem: String?
+    /// Rainbow, aircraft with trails, balloons by piece of the way. The trails are drawn before the clouds, which cover them.
+    private let rainbow = ModelEntity(), skyOrder = ModelSortGroup(depthPass: nil)
+    private var aircraft: [ModelEntity] = [], flightClock = 260.0
+    private var balloons: [Int: (since: Double, list: [(entity: ModelEntity, balloon: HotAirBalloons.Balloon)])] = [:]
+    private var balloonMeshes: [MeshResource] = [], balloonClock = 0.0, balloonCheck = 0.0
     /// The birds by piece of the way, and their mesh.
     private var flights: [Int: [(entity: ModelEntity, bird: BirdFlight.Bird)]] = [:]
     private var birdMesh: MeshResource?
@@ -419,6 +427,9 @@ final class PlaygroundScene {
         root.addChild(leavesRoot)
         root.addChild(sky)
         root.addChild(cloudSky)
+        cloudSky.components.set(ModelSortGroupComponent(group: skyOrder, order: 1))
+        root.addChild(rainbow)
+        rainbow.isEnabled = false
         cloudSky.isEnabled = false
         root.addChild(terrainRoot)
         root.addChild(sceneryRoot)
@@ -754,6 +765,7 @@ final class PlaygroundScene {
         // (With it the body of the rider went missing: the figure is always drawn.)
         rider.components.set(OcclusionCullingComponent(isEnabled: false))
         (snowClock, snowStep) = (0, 0)          // (before the colours are made)
+        configureCloudShadows(environment)
         applyLookMaterials(environment)
         configurePrecipitation(settings.weather.precipitation)
         configureStorm(on: settings.weather.hasLightning)
@@ -765,6 +777,9 @@ final class PlaygroundScene {
         configureSmoke()
         configureMist()
         clearBirds()
+        configureRainbow(environment)
+        configureAircraft(environment)
+        clearBalloons()
         streamingClock = 10          // stream at once
     }
 
@@ -1550,6 +1565,118 @@ final class PlaygroundScene {
         bikeBeam.model?.materials = [material]
     }
 
+    // MARK: Shadows of clouds, rainbow, aircraft, balloons
+
+    /// (Before the materials are made: they take the picture.)
+    private func configureCloudShadows(_ environment: LiveEnvironment) {
+        cloudShadeAmount = model.settings.cloudShadows ? CloudShade.amount(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation) : 0
+        let isOn = cloudShadeAmount > 0, size = isOn ? CloudShade.size : 1
+        cloudShadows = try? makeTexture(rgba: isOn ? CloudShade.pattern(cover: environment.sky.cloudCover) : [0, 0, 0, 255], width: size, height: size, mipmaps: isOn, isData: true)
+        if cloudShadows == nil { cloudShadeAmount = 0 }
+        guard isOn, farGraph == nil, !farLoading, farProblem == nil else { return }
+        farLoading = true
+        Task {
+            do { farGraph = try await ShaderGraphMaterial(named: FarGroundGraph.materialPath, from: Data(FarGroundGraph.usda().utf8)) } catch { farProblem = String(describing: error) }
+            farLoading = false
+            for (id, entity) in terrainEntities where id.zoom != 14 && entity.model != nil { if let material = coarseGround(id) { entity.model?.materials = [material] } }
+        }
+    }
+
+    /// (All materials that show the shadows have the same two names for them.)
+    private func setCloudShade(on material: inout ShaderGraphMaterial) throws {
+        guard let cloudShadows else { return }
+        try material.setParameter(name: FarGroundGraph.Input.clouds.rawValue, value: .textureResource(cloudShadows))
+        try material.setParameter(name: FarGroundGraph.Input.shade.rawValue, value: .float(cloudShadeAmount))
+    }
+
+    private func configureRainbow(_ environment: LiveEnvironment) {
+        rainbow.isEnabled = false
+        let strength = model.settings.rainbow ? Rainbow.strength(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation) : 0
+        guard strength > 0.02, let texture = try? makeTexture(rgba: Rainbow.pixels(strength: strength), width: Rainbow.width, height: Rainbow.height, mipmaps: false, alpha: true),
+              let mesh = try? MeshResource.generate(from: [descriptor(Rainbow.mesh(sun: environment.sunDirection), name: "rainbow")]) else { return }
+        rainbow.model = ModelComponent(mesh: mesh, materials: [seeThrough(texture)])
+        rainbow.components.set(DynamicLightShadowComponent(castsShadow: false))
+        rainbow.isEnabled = true
+    }
+
+    /// Unlit, with the alpha of its picture, seen from both sides.
+    private func seeThrough(_ texture: TextureResource) -> UnlitMaterial {
+        var material = UnlitMaterial()
+        material.color = .init(tint: .white, texture: .init(texture, sampler: Self.edgeSampler))
+        material.blending = .transparent(opacity: .init(floatLiteral: 1))
+        material.writesDepth = false
+        material.faceCulling = .none
+        return material
+    }
+
+    private func configureAircraft(_ environment: LiveEnvironment) {
+        for entity in aircraft { entity.removeFromParent() }
+        aircraft = []
+        guard model.settings.aircraft, HighFlight.flies(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation) else { return }
+        // Up there the light is that of a higher sun, and by day the air in between makes it pale.
+        let light = SunLight.color(elevation: environment.sunElevation + 6), colour = simd_mix(light, SIMD3(repeating: 1), SIMD3(repeating: 0.35))
+        guard let texture = try? makeTexture(rgba: HighFlight.pixels(colour: colour), width: HighFlight.width, height: HighFlight.rows, mipmaps: true, alpha: true),
+              let trail = try? MeshResource.generate(from: [descriptor(HighFlight.trailMesh(), name: "trail")]),
+              let body = try? MeshResource.generate(from: [descriptor(HighFlight.aircraftMesh(), name: "aircraft")]) else { return }
+        var metal = UnlitMaterial(color: UIColor(red: 0.86 * CGFloat(colour.x), green: 0.88 * CGFloat(colour.y), blue: 0.92 * CGFloat(colour.z), alpha: 1))
+        metal.faceCulling = .none
+        metal.writesDepth = false
+        metal.blending = .transparent(opacity: .init(floatLiteral: 1))
+        for _ in 0..<4 {
+            let entity = ModelEntity(mesh: trail, materials: [seeThrough(texture)]), plane = ModelEntity(mesh: body, materials: [metal])
+            for one in [entity, plane] {
+                one.components.set(ModelSortGroupComponent(group: skyOrder, order: 0))
+                one.components.set(DynamicLightShadowComponent(castsShadow: false))
+            }
+            entity.addChild(plane)
+            entity.isEnabled = false
+            root.addChild(entity)
+            aircraft.append(entity)
+        }
+    }
+
+    private func clearBalloons() {
+        for piece in balloons.values { for one in piece.list { one.entity.removeFromParent() } }
+        balloons = [:]
+        balloonMeshes = []
+        balloonCheck = 0
+    }
+
+    private func updateSky(dt: Double) {
+        let eye = camera.position(relativeTo: root), isOutside = tunnelDark < 0.5
+        rainbow.position = eye
+        if !aircraft.isEmpty {
+            flightClock += dt
+            let flights = HighFlight.flights(time: flightClock)
+            for (k, entity) in aircraft.enumerated() {
+                entity.isEnabled = k < flights.count && isOutside
+                guard k < flights.count else { continue }
+                entity.position = eye + flights[k].position
+                entity.orientation = simd_quatf(angle: flights[k].turn, axis: [0, 1, 0])
+            }
+        }
+        balloonClock += dt
+        balloonCheck -= dt
+        if balloonCheck <= 0, let route, let sampler, let environment, let material = figureMaterial {
+            balloonCheck = 2
+            let fly = model.settings.balloons && HotAirBalloons.fly(sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation)
+            let wanted = fly ? HotAirBalloons.pieces(at: distance, total: route.totalMeters) : []
+            for k in Array(balloons.keys) where !wanted.contains(k) { for one in balloons.removeValue(forKey: k)?.list ?? [] { one.entity.removeFromParent() } }
+            if fly, balloonMeshes.isEmpty { balloonMeshes = (0..<HotAirBalloons.looks).compactMap { try? MeshResource.generate(from: [figureDescriptor(HotAirBalloons.mesh(look: $0), name: "balloon \($0)")]) } }
+            for k in wanted where balloons[k] == nil && balloonMeshes.count == HotAirBalloons.looks {
+                guard let list = HotAirBalloons.balloons(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1, zoom: 12) ?? sampler.height(east: $0, north: $1, zoom: 10) }) else { continue }
+                balloons[k] = (balloonClock, list.map { balloon in
+                    let entity = ModelEntity(mesh: balloonMeshes[balloon.look], materials: [material])
+                    entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    entity.orientation = simd_quatf(angle: balloon.own * 6, axis: [0, 1, 0])
+                    sceneryRoot.addChild(entity)
+                    return (entity, balloon)
+                })
+            }
+        }
+        for piece in balloons.values { for one in piece.list { one.entity.position = HotAirBalloons.position(one.balloon, time: balloonClock - piece.since) } }
+    }
+
     // MARK: Birds and mist
 
     private func clearBirds() {
@@ -1798,6 +1925,7 @@ final class PlaygroundScene {
         updateRotors(dt: dt)
         updateStreams(dt: dt)
         updateBirds(dt: dt)
+        updateSky(dt: dt)
         updateMist()
         updateSnow(dt: dt)
         updateLights()
@@ -3106,6 +3234,7 @@ final class PlaygroundScene {
             try set(.pattern, .textureResource(plantTextures.pattern))
             try set(.strength, .float(fogged ? 1 - hazeAmounts[band] : 1))
             try set(.wind, .float(model.settings.weather.grassSway))
+            try setCloudShade(on: &material)
         } catch {
             plantProblem = String(describing: error)
             return nil
@@ -3147,6 +3276,7 @@ final class PlaygroundScene {
             try set(.stones, shares.z)
             try set(.rain, model.settings.weather.precipitation == .rain ? 1 : 0)
             if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
+            try setCloudShade(on: &material)
             return material
         } catch {
             roadProblem = String(describing: error)
@@ -3194,6 +3324,7 @@ final class PlaygroundScene {
                 try set(.fogColour, .simd3Float(hazeColour))
             }
             try setSnow(on: &material)
+            try setCloudShade(on: &material)
             return material
         } catch {
             groundProblem = String(describing: error)
@@ -3222,8 +3353,15 @@ final class PlaygroundScene {
         }
     }
 
-    /// A coarse tile with snow on it: the material of the fine ones without its detail; `nil` while there is no snow.
+    /// A coarse tile with snow on it (the material of the fine ones without its detail) or with shadows of clouds; `nil` when it has neither.
     private func coarseGround(_ id: TileID) -> (any Material)? {
+        if snowStep == 0, cloudShadeAmount > 0, var far = farGraph, farProblem == nil, let picture = coarseMaterials[id]?.color.texture?.resource {
+            do {
+                try far.setParameter(name: FarGroundGraph.Input.base.rawValue, value: .textureResource(picture))
+                try setCloudShade(on: &far)
+                return far
+            } catch { farProblem = String(describing: error) }
+        }
         guard snowStep > 0, let groundMaterials, let groundPattern, let picture = coarseMaterials[id]?.color.texture?.resource else { return nil }
         if plainMask == nil { plainMask = try? makeTexture(rgba: [128, 0, 0, 255], width: 1, height: 1, mipmaps: false, isData: true) }
         guard let plainMask else { return nil }
@@ -3241,6 +3379,7 @@ final class PlaygroundScene {
                 try material.setParameter(name: GroundGraph.Input.fogColour.rawValue, value: .simd3Float(hazeColour))
             }
             try setSnow(on: &material)
+            try setCloudShade(on: &material)
             return material
         } catch { return nil }
     }
@@ -3302,6 +3441,7 @@ final class PlaygroundScene {
                 try material.setParameter(name: GrassGraph.windInput, value: .float(model.settings.weather.grassSway))
                 if shadowShare > 0 { try material.setParameter(name: GrassGraph.glowInput, value: .float(1 - shadowShare)) }
                 try setSnow(on: &material, linear: true)
+                try setCloudShade(on: &material)
                 return material
             } catch { grassProblem = String(describing: error) }
         }
@@ -3734,6 +3874,8 @@ final class PlaygroundScene {
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
+        Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
+        In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")

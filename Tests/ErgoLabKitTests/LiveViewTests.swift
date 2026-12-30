@@ -2213,7 +2213,7 @@ struct LivePrecipitationTests {
         #expect(WeatherChoice.rain.precipitation == .rain)
         #expect(WeatherChoice.snowfall.precipitation == .snow)
         #expect(WeatherChoice.thunderstorm.precipitation == .rain)
-        for weather in WeatherChoice.allCases where weather != .rain && weather != .snowfall && weather != .thunderstorm { #expect(weather.precipitation == .none) }
+        for weather in WeatherChoice.allCases where ![.rain, .showers, .snowfall, .thunderstorm].contains(weather) { #expect(weather.precipitation == .none) }
         #expect(WeatherChoice.rain.conditions.cloudCover == 1 && WeatherChoice.rain.conditions.sunVisibility < 0.3)
         #expect(PrecipitationKind.rain.roadTint.amount > 0 && PrecipitationKind.snow.roadTint.amount > 0)
         #expect(PrecipitationKind.rain.roadTint.colour.x < 0.3)       // wet: darker
