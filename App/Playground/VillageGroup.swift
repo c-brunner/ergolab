@@ -196,6 +196,9 @@ final class VillageGroup: SceneGroup {
                 // (As `PlaygroundScene.updateYards` hangs it.)
                 let ground = YardLife.Ground(landClass: places.landClass, houses: houses, streets: data.streets.map(\.points), rows: data.polygons.filter { $0.crop != nil }.map(\.ring), heightAt: heightAt)
                 places.laundry = YardLife.lines(homes: data.buildings.filter(\.isHome).map(\.ring), route: route, from: from, to: to, on: ground)
+                // (Where `RoadGroup` parks cars, whether they are switched on or not.)
+                let parked = ParkedCars.spots(route: route, from: from, to: to, data: data, around: around, landClass: places.landClass, heightAt: { sampler.nearHeight(east: $0, north: $1) }, drawnAt: heightAt)
+                places.things += parked.map { (SIMD2(Double($0.place.x), Double(-$0.place.z)), 2.9) }
                 return VillageYards.make(homes: homes.all, farms: data.buildings.filter(\.isFarm), from: from, to: to, snowLine: snowLine, wishes: wishes, places: places)
             }.value
             let entity = made.mesh.isEmpty ? nil : await stage.standing(made.mesh, name: "tables \(j)")

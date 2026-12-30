@@ -7,7 +7,12 @@ import simd
 /// Cars, and now and then a cyclist, a motorcycle or a tractor, that come towards the rider in the other lane. A small simulation: they keep their distance, slow down for bends and stop at a closed barrier. None
 /// overtakes (it would drive through the camera), and none is on paths, narrow roads and roundabouts.
 public struct RoadTraffic: Sendable {
-    public enum Kind: Sendable, Equatable { case car, bike, motorcycle, tractor }
+    public enum Kind: Sendable, Equatable {
+        case car, bike, motorcycle, tractor
+        /// The large ones (`HeavyVehicles`).
+        case plough, timber, coach
+        public var isHeavy: Bool { self == .plough || self == .timber || self == .coach }
+    }
     public struct Car: Sendable, Equatable {
         public var number: Int
         /// Metres along the ride (it gets smaller), m/s, and seconds since it appeared.
@@ -17,11 +22,11 @@ public struct RoadTraffic: Sendable {
         public var kind = Kind.car, turns = 0.0
         public var isBike: Bool { kind == .bike }
         /// Nobody overtakes: a queue grows behind it.
-        public var isSlow: Bool { kind == .bike || kind == .tractor }
+        public var isSlow: Bool { kind == .bike || kind == .tractor || kind == .plough }
         /// Metres from `along` to its front end and to its back (that of the trailer of a tractor).
-        public var front: Double { switch kind { case .car: RoadTraffic.length / 2; case .bike: 0.95; case .motorcycle: 1.1; case .tractor: 2 } }
+        public var front: Double { switch kind { case .car: RoadTraffic.length / 2; case .bike: 0.95; case .motorcycle: 1.1; case .tractor: 2; case .plough: 4.1; case .timber: 3.5; case .coach: 5.4 } }
         public var length: Double { front + back }
-        public var back: Double { kind == .tractor ? RoadVehicles.trailer + 2.2 : front }
+        public var back: Double { switch kind { case .tractor: RoadVehicles.trailer + 2.2; case .timber: HeavyVehicles.trailer + 2.8; case .plough: 3.4; default: front } }
         /// It comes out of the haze: 0 ... 1.
         public var clear: Float { smoothstep(0, 2.5, Float(age)) }
     }
@@ -32,6 +37,8 @@ public struct RoadTraffic: Sendable {
     /// The narrowest road they use (m).
     public static let narrowest = 5.2
     static let length = 4.4
+    /// How many of those that come are a plough, a timber lorry, a coach, where they can be.
+    static let ploughShare = 0.14, timberShare = 0.06, coachShare = 0.06
 
     public private(set) var cars: [Car] = []
     private var wait = 4.0, made = 0
@@ -72,14 +79,15 @@ public struct RoadTraffic: Sendable {
 
     /// Moves everything on. `open`: the end of the road that is built. `limit`: the speed limit at a place (m/s). `stops`: closed barriers (m along the ride).
     public mutating func step(_ dt: Double, rider: Double, stretch: ClosedRange<Double>?, open: Double, route: LocalRoute, limit: (Double) -> Double, stops: [Double] = [],
-                              cars hasCars: Bool = true, bikes hasBikes: Bool = false, motorcycles hasMotorcycles: Bool = false, tractors hasTractors: Bool = false, grade: (Double) -> Double = { _ in 0 }) {
+                              cars hasCars: Bool = true, bikes hasBikes: Bool = false, motorcycles hasMotorcycles: Bool = false, tractors hasTractors: Bool = false, grade: (Double) -> Double = { _ in 0 },
+                              ploughs hasPloughs: Bool = false, timber hasTimber: Bool = false, coaches hasCoaches: Bool = false, takesLong: (_ from: Double, _ to: Double) -> Bool = { _, _ in false }) {
         let dt = min(max(dt, 0), 0.1)
         // From the one nearest to the start of the ride on: everyone looks at the car in front.
         cars.sort { $0.along < $1.along }
         for i in cars.indices {
             let s = cars[i].along
             let isBike = cars[i].isBike, kind = cars[i].kind, front = cars[i].front
-            var wanted = min(Self.wish(kind, limit: limit(s), grade: grade(s)), Self.bendSpeed(at: s, route: route))
+            var wanted = min(Self.wish(kind, limit: limit(s), grade: grade(s)), Self.bendSpeed(at: s, route: route) * (kind.isHeavy ? 0.85 : 1))
             func keepOff(_ place: Double, _ speed: Double) {
                 let room = s - front - place - 3
                 wanted = min(wanted, room <= 0 ? 0 : (speed * speed + 2 * 2.5 * room).squareRoot(), max(room / 1.2, 0) + speed * 0.5)
@@ -94,18 +102,29 @@ public struct RoadTraffic: Sendable {
         let floor = stretch?.lowerBound ?? rider
         cars.removeAll { $0.along + $0.back < rider - Self.behind + Self.length / 2 || ($0.along < max(floor, 3) && $0.along + $0.back - Self.length / 2 < rider - 8) }
         wait -= dt
-        guard wait <= 0, hasCars || hasBikes || hasMotorcycles || hasTractors, let stretch, cars.count < Self.capacity else { return }
-        let start = min(rider + Self.far, stretch.upperBound - 5, open - 10)
+        let hasHeavy = hasPloughs || hasTimber || hasCoaches
+        guard wait <= 0, hasCars || hasBikes || hasMotorcycles || hasTractors || hasHeavy, let stretch, cars.count < Self.capacity else { return }
+        var start = min(rider + Self.far, stretch.upperBound - 5, open - 10)
         guard start > rider + Self.nearest, (cars.last.map { $0.along + $0.back } ?? -1000) < start - 58 else { wait = 1; return }
         made += 1
         // (One slow one at a time, a cyclist or a tractor: no car overtakes, and a queue would grow behind each of them.)
-        let isFree = !cars.contains { $0.isSlow }, others = hasBikes || hasMotorcycles || hasTractors
+        let isFree = !cars.contains { $0.isSlow }, others = hasBikes || hasMotorcycles || hasTractors || hasHeavy
         var kind = Kind.car
         if hasTractors, isFree, random.unit() < (hasCars ? 0.14 : 1) { kind = .tractor }
         if kind == .car, hasBikes, isFree, !hasCars || random.unit() < 0.3 { kind = .bike }
         if kind == .car, hasMotorcycles, !hasCars || random.unit() < 0.22 { kind = .motorcycle }
-        guard kind != .car || hasCars, others || hasCars else { wait = 2; return }
-        let looks = switch kind { case .car: Self.looks; case .bike: RoadCyclist.looks; case .motorcycle, .tractor: RoadVehicles.looks }
+        // (Of the large ones never two at a time, and the long ones only where the whole way to the rider has room for them. All of it has to stand on the road that is there.)
+        if kind == .car, hasHeavy, !cars.contains(where: { $0.kind.isHeavy }), start - 12 > rider + Self.nearest {
+            if hasPloughs, isFree, random.unit() < Self.ploughShare { kind = .plough }
+            if kind == .car, hasTimber || hasCoaches {
+                let roll = random.unit()
+                let wish: Kind? = hasTimber && roll < Self.timberShare ? .timber : hasCoaches && roll >= Self.timberShare && roll < Self.timberShare + Self.coachShare ? .coach : nil
+                if let wish, takesLong(max(rider - Self.behind - 15, 0), start) { kind = wish }
+            }
+            if kind.isHeavy { start -= 12 }
+        }
+        guard kind != .car || hasCars, others || hasCars else { wait = hasHeavy ? 14 : 2; return }          // (Without cars the large ones stay as rare.)
+        let looks = switch kind { case .car: Self.looks; case .bike: RoadCyclist.looks; case .motorcycle, .tractor: RoadVehicles.looks; case .plough, .timber, .coach: HeavyVehicles.looks }
         let speed = min(Self.wish(kind, limit: limit(start), grade: grade(start)), Self.bendSpeed(at: start, route: route))
         cars.append(Car(number: made, along: start, speed: speed, age: 0, look: Int(random.unit() * Double(looks)) % looks, kind: kind))
         // Now and then two or three behind each other, then nobody for a while.
@@ -114,7 +133,10 @@ public struct RoadTraffic: Sendable {
 
     /// The speed that someone would like to have on a straight road (m/s).
     static func wish(_ kind: Kind, limit: Double, grade: Double) -> Double {
-        switch kind { case .car, .motorcycle: limit; case .bike: RoadCyclist.speed(grade: grade); case .tractor: min(RoadVehicles.tractorSpeed(grade: grade), limit) }
+        switch kind { case .car, .motorcycle: limit; case .bike: RoadCyclist.speed(grade: grade); case .tractor: min(RoadVehicles.tractorSpeed(grade: grade), limit)
+        case .plough: min(8.9, limit)
+        case .timber: min(18 / (1 + 11 * max(grade, 0)), limit)
+        case .coach: min(20 / (1 + 6 * max(grade, 0)), limit) }
     }
 
     // MARK: Meshes
@@ -186,6 +208,21 @@ public struct RoadTraffic: Sendable {
         plate(0, 0.6, rear, 0.26, 0.055, Index.postWhite)
         // Wheels.
         if wheels { for c in wheelPlaces(look: look) { addWheel(centre: c, out: c.x < 0 ? -1 : 1, into: &mesh) } }
+        return mesh
+    }
+
+    /// Snow that lies on the roof and the bonnet of a car that was left outside: soft slabs.
+    public static func snow(look: Int) -> MeshData {
+        var mesh = MeshData()
+        let s = shape(look), isVan = look % shapes == 2, wide: Float = isVan ? 0.95 : 0.88, top = wide * (isVan ? 0.9 : 0.76), uv = ObjectPalette.uv(Index.snow)
+        func slab(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ thick: Float) {
+            let low = [a, b, c, d], middle = (a + b + c + d) / 4, high = low.map { middle + ($0 - middle) * 0.88 + SIMD3(0, thick, 0) }
+            mesh.addFlatQuad(high[0], high[1], high[2], high[3], uv: uv, awayFrom: middle - SIMD3(0, 1, 0))
+            for k in 0..<4 { let n = (k + 1) % 4; mesh.addFlatQuad(low[k], low[n], high[n], high[k], uv: uv, awayFrom: middle - SIMD3(0, 0.2, 0)) }
+        }
+        slab(SIMD3(-top, s.roof, s.roofFront), SIMD3(top, s.roof, s.roofFront), SIMD3(top, s.roof, s.roofBack), SIMD3(-top, s.roof, s.roofBack), 0.13)
+        let front = -s.half + 0.16, hood = wide * 0.9
+        if s.glass - front > 0.6 { slab(SIMD3(-hood, s.hood - 0.05, front), SIMD3(hood, s.hood - 0.05, front), SIMD3(hood, s.belt, s.glass - 0.04), SIMD3(-hood, s.belt, s.glass - 0.04), 0.09) }
         return mesh
     }
 
