@@ -75,6 +75,8 @@ public enum Footfall {
 /// What flies up behind a wheel or under a shoe.
 public enum GroundPuffKind: String, Sendable, CaseIterable {
     case dust, spray, snow, mud
+    /// The breath of the rider in the cold (`ColdBreath`).
+    case breath
 
     /// The dust of a path needs dry ground: there is none in rain, in snowfall and in winter.
     public static func on(_ surface: RoadSurface, snowy: Bool, precipitation: PrecipitationKind, season: LiveSeason, inTunnel: Bool) -> GroundPuffKind? {
@@ -105,18 +107,19 @@ public enum GroundPuffKind: String, Sendable, CaseIterable {
         case .spray: return SIMD3(0.80, 0.85, 0.90)
         case .snow: return SIMD3(0.97, 0.98, 1)
         case .mud: return SIMD3(0.36, 0.28, 0.20)
+        case .breath: return SIMD3(0.95, 0.97, 1)
         }
     }
     /// The most a puff covers of what is behind it.
-    var opacity: Float { self == .dust ? 0.50 : (self == .spray ? 0.45 : 0.70) }
+    var opacity: Float { self == .breath ? 0.40 : self == .dust ? 0.50 : (self == .spray ? 0.45 : 0.70) }
     /// Seconds until it is gone, the diameter at the start and the growth in metres per second.
-    var life: Float { self == .dust ? 0.9 : (self == .spray ? 0.45 : 0.6) }
+    var life: Float { self == .breath ? 1.1 : self == .dust ? 0.9 : (self == .spray ? 0.45 : 0.6) }
     /// (Mud flies in small clods, which do not grow.)
-    var size: Float { self == .dust ? 0.16 : (self == .mud ? 0.06 : 0.10) }
-    var growth: Float { self == .dust ? 0.6 : (self == .mud ? 0.05 : 0.5) }
+    var size: Float { self == .breath ? 0.10 : self == .dust ? 0.16 : (self == .mud ? 0.06 : 0.10) }
+    var growth: Float { self == .breath ? 0.42 : self == .dust ? 0.6 : (self == .mud ? 0.05 : 0.5) }
     /// Speed upwards at the start and how strongly it falls again.
-    var rise: Float { self == .dust ? 0.5 : (self == .spray ? 1.9 : 1.2) }
-    var gravity: Float { self == .dust ? 0.15 : 4 }
+    var rise: Float { self == .breath ? 0.18 : self == .dust ? 0.5 : (self == .spray ? 1.9 : 1.2) }
+    var gravity: Float { self == .breath ? -0.1 : self == .dust ? 0.15 : 4 }
 }
 
 /// The puffs of dust, spray or snow behind the rider: a few soft discs that stay where they were thrown up, grow and fade. A fixed number of
@@ -189,6 +192,11 @@ public struct GroundPuffs: Sendable {
         for _ in 0..<2 { add(kind, at: place, forward: forward, drag: 0.3, strength: 0.75) }
     }
 
+    /// A small cloud of breath at the mouth, which the wind of the ride takes along beside the head.
+    public mutating func breathe(at mouth: SIMD3<Float>, forward: SIMD3<Float>, speed: Double, strength: Float) {
+        add(.breath, at: mouth, forward: forward, drag: Float(speed) * 0.72 + 0.6, strength: strength)
+    }
+
     /// The soft, slightly uneven white disc that every puff is drawn with (RGBA, the alpha holds the shape).
     public static func texture(size: Int = 64) -> [UInt8] {
         var pixels = [UInt8](repeating: 255, count: size * size * 4)
@@ -203,4 +211,26 @@ public struct GroundPuffs: Sendable {
         }
         return pixels
     }
+}
+
+/// The breath that is seen in the cold: when, and how it follows the breathing.
+public enum ColdBreath {
+    /// The mouth of the figures (m, seen from the middle between the wheels or shoes, looking along -z).
+    public static func mouth(_ sport: LiveSport) -> SIMD3<Float> { sport == .cycling ? SIMD3(0, 1.49, -0.52) : SIMD3(0, 1.64, -0.27) }
+    /// Seconds between two breaths at hard work and at rest, and the share of them that blows out.
+    static let hard = 1.7, rest = 3.6, blowing = 0.36
+
+    /// In winter, in snowfall and above the snow line; never in rain, in fog it is lost against the grey.
+    public static func isCold(season: LiveSeason, altitude: Double, snowLine: Double, precipitation: PrecipitationKind) -> Bool {
+        precipitation != .rain && (season == .winter || precipitation == .snow || altitude > snowLine)
+    }
+
+    /// How hard it blows out at a point of the breath (`phase` in breaths): 0 ... 1.
+    public static func strength(phase: Double) -> Float {
+        let t = Float((phase - phase.rounded(.down)) / blowing)
+        return t < 1 ? smoothstep(0, 0.25, t) * smoothstep(1, 0.5, t) : 0
+    }
+
+    /// Breaths a second.
+    public static func rate(moving: Bool) -> Double { 1 / (moving ? hard : rest) }
 }

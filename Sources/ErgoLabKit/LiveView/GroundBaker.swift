@@ -146,6 +146,8 @@ public struct GroundBakeSettings: Sendable {
     public var pixelOrigin = SIMD2<Double>(0, 0)
     public var pixelEast = SIMD2<Double>(1, 0)
     public var pixelSouth = SIMD2<Double>(0, -1)
+    /// High ground turns pink with the sun on the horizon (`AlpineGlow`).
+    public var alpineGlow = true
 
     public init(environment: LiveEnvironment, metersPerPixel: Double, noiseOriginX: Double, noiseOriginY: Double, noiseStep: Double,
                 haze: Float, stride: Int = 1, landCover: LandCoverMap? = nil, pixelOrigin: SIMD2<Double> = SIMD2(0, 0),
@@ -255,6 +257,9 @@ public enum GroundBaker {
         let sunColour = SunLight.color(elevation: env.sunElevation) * SunLight.strength(elevation: env.sunElevation) * env.sky.sunVisibility
         let ambient = SunLight.ambient(elevation: env.sunElevation) * (1 + 0.25 * (1 - env.sky.sunVisibility))
         let ambientTint = SIMD3<Float>(0.84, 0.92, 1.0)
+        // (Its light comes in flat, also when the sun is just below the horizon.)
+        let glows = s.alpineGlow && AlpineGlow.amount(altitude: 9000, sunElevation: env.sunElevation, sky: env.sky) > 0
+        let flatSun = simd_normalize(SIMD3<Float>(sin(az), cos(az), max(tan(el), 0.03)))
         let hazeColour = SkyBaker.horizonColor(sunElevation: env.sunElevation, sky: env.sky)
         let evenHaze = env.sky.haze(base: s.haze)
         let hazeCells = 16, hazeStep = max(size / hazeCells, 1)
@@ -306,7 +311,9 @@ public enum GroundBaker {
                                                      noiseFine: fine, season: env.season, latitude: env.latitude, land: land, lawn: lawn)
 
                 var direct = max(simd_dot(normal, sunDirection), 0)
-                if sunUp, direct > 0 {
+                let glow = glows ? AlpineGlow.amount(altitude: here, sunElevation: env.sunElevation, sky: env.sky) * smoothstep(0.02, 0.55, simd_dot(normal, flatSun)) : 0
+                var open: Float = 1
+                if (sunUp && direct > 0) || glow > 0 {
                     // Cast shadow: walk towards the sun over the height grid.
                     var distance: Float = 0
                     var k = 1
@@ -315,11 +322,12 @@ public enum GroundBaker {
                         let x = Float(i) + dEast * pixels, y = Float(j) + dSouth * pixels
                         if x < 0 || y < 0 || x > Float(size - 1) || y > Float(size - 1) { break }
                         distance = pixels * mpp
-                        if h(Int(x), Int(y)) > here + distance * tanElevation + 1 { direct *= 0.25; break }
+                        if h(Int(x), Int(y)) > here + distance * tanElevation + 1 { direct *= 0.25; open = 0.15; break }
                         k += 1
                     }
                 }
                 var light = ambientTint * ambient + sunColour * (direct * 0.85)
+                if glow > 0 { light = mix(light, ambientTint * ambient * 0.8 + AlpineGlow.colour, glow * open * 0.75) }
                 light = simd_min(light, SIMD3<Float>(repeating: 1.25))
                 var colour = ground.albedo * light
                 colour = mix(colour, hazeColour, hazeAmount(i, j))

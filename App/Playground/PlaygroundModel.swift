@@ -42,6 +42,9 @@ final class PlaygroundModel {
         var reeds = true, boats = true, movingHerds = true
         /// Butterflies by day and fireflies by night in summer (`MeadowInsects`). (Trees in blossom, `Blossom`, belong to the season.)
         var insects = true
+        /// High mountains glow with the sun on the horizon (`AlpineGlow`), shooting stars (`ShootingStars`), the breath of the rider in the cold
+        /// (`ColdBreath`), the wake of the boats (`BoatWake`). (Petals in spring belong to `fallingLeaves`.)
+        var alpineGlow = true, shootingStars = true, coldBreath = true, boatWakes = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).

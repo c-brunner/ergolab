@@ -58,10 +58,15 @@ final class PlaygroundScene {
     /// Rainbow, aircraft with trails, balloons by piece of the way. The trails are drawn before the clouds, which cover them.
     private let rainbow = ModelEntity(), skyOrder = ModelSortGroup(depthPass: nil)
     private var aircraft: [ModelEntity] = [], flightClock = 260.0
+    /// A shooting star, the time of the night sky, and the number of its slot with the direction of the ride at its beginning.
+    private let meteor = ModelEntity()
+    private var meteorClock = 30.0, meteorSlot = Int.min, meteorAhead = 0.0, meteorsFall = false
+    /// Processor time of `step` (ms a frame): the mean of the last half second, the mean since the last change of settings, the longest frame of the half second.
+    private var stepTime = (sum: 0.0, frames: 0, longest: 0.0), stepText = "-"
     private var balloons: [Int: (since: Double, list: [(entity: ModelEntity, balloon: HotAirBalloons.Balloon)])] = [:]
     private var balloonMeshes: [MeshResource] = [], balloonClock = 0.0, balloonCheck = 0.0
     /// Boats by window of the map, and the animals of the chunks near the rider (`HerdLife`) with the parts that move.
-    private var boats: [Int: [(entity: ModelEntity, oars: [ModelEntity], boat: LakeBoats.Boat)]] = [:]
+    private var boats: [Int: [(entity: ModelEntity, oars: [ModelEntity], wake: ModelEntity?, boat: LakeBoats.Boat)]] = [:], wakeMaterial: UnlitMaterial?
     /// Places for reeds by window, the reeds around the rider and where they were made.
     private var reedBanks: [Int: [ReedBelt.Bank]] = [:], reeds: ModelEntity?, reedPlace: SIMD2<Double>?, reedsBuilding = false, reedTriangles = 0
     private var lakeBoats: [Int: [LakeBoats.Boat]] = [:], boatCheck = 0.0
@@ -100,8 +105,9 @@ final class PlaygroundScene {
     /// The leaves that fall in autumn: tiles like those of the rain, and the trees they fall from, by road chunk.
     private let leavesRoot = Entity()
     private var leafTiles: [ModelEntity] = []
-    private var leafTrees: [Int: [SIMD3<Float>]] = [:]
-    private var leafGraph: ShaderGraphMaterial?
+    private var leafTrees: [Int: [FallingLeaves.Tree]] = [:]
+    /// The materials (`true`: of the petals), the meshes, and what each tile shows now.
+    private var leafGraphs: [Bool: ShaderGraphMaterial] = [:], leafMeshes: [FallingLeaves.Kind: MeshResource] = [:], leafKinds: [FallingLeaves.Kind?] = []
     /// The material of the glitter and the foam on the water, and what it looks like now.
     private var shineGraph: ShaderGraphMaterial?
     private var shineMaterial: ShaderGraphMaterial?
@@ -150,6 +156,8 @@ final class PlaygroundScene {
     private var confettiEntities: [ModelEntity] = []
     private var puffEntities: [ModelEntity] = []
     /// The materials of the puffs from hardly visible to full, for each kind (`puffMaterial`).
+    /// The breath of the rider in the cold (`ColdBreath`).
+    private var breath = GroundPuffs(), breathPhase = 0.0, breathWait = 0.0
     private var puffMaterials: [GroundPuffKind: [UnlitMaterial]] = [:]
     private var puffTexture: TextureResource?
     private var rideText = "-"
@@ -437,6 +445,9 @@ final class PlaygroundScene {
         sky.addChild(sunDisc)
         sky.addChild(stars)
         sky.addChild(moon)
+        root.addChild(meteor)
+        meteor.isEnabled = false
+        meteor.components.set(ModelSortGroupComponent(group: skyOrder, order: 0))
         root.addChild(leavesRoot)
         root.addChild(sky)
         root.addChild(cloudSky)
@@ -798,6 +809,7 @@ final class PlaygroundScene {
         clearBirds()
         configureRainbow(environment)
         configureAircraft(environment)
+        configureMeteors(environment)
         clearBalloons()
         clearBoats()
         clearHerds()
@@ -1487,14 +1499,18 @@ final class PlaygroundScene {
     private func configureLeaves() {
         for tile in leafTiles { tile.removeFromParent() }
         leafTiles = []
-        guard model.settings.fallingLeaves, let environment, environment.season == .autumn else { return }
-        guard let leafGraph else { return loadLeafGraph() }
+        leafKinds = []
+        guard model.settings.fallingLeaves, let environment, environment.season == .autumn || environment.season == .spring else { return }
+        let petals = environment.season == .spring
+        guard let leafGraph = leafGraphs[petals] else { return loadLeafGraph(petals: petals) }
         do {
             var material = leafGraph
             let colours = try makeTexture(rgba: Array(colourTable(environment).prefix(ObjectPalette.count * 4)), width: ObjectPalette.count, height: 1, mipmaps: false)
             try material.setParameter(name: LeafGraph.coloursInput, value: .textureResource(colours))
             material.faceCulling = .none
-            let mesh = try MeshResource.generate(from: [descriptor(FallingLeaves.mesh(), name: "leaves")])
+            for kind in FallingLeaves.Kind.allCases where leafMeshes[kind] == nil { leafMeshes[kind] = try MeshResource.generate(from: [descriptor(FallingLeaves.mesh(kind), name: "leaves")]) }
+            guard let mesh = leafMeshes[petals ? .white : .leaves] else { return }
+            leafKinds = Array(repeating: petals ? .white : .leaves, count: 12)
             leafTiles = (0..<12).map { _ in
                 let tile = ModelEntity(mesh: mesh, materials: [material])
                 tile.isEnabled = false
@@ -1657,6 +1673,33 @@ final class PlaygroundScene {
         }
     }
 
+    private func configureMeteors(_ environment: LiveEnvironment) {
+        meteor.isEnabled = false
+        meteorsFall = model.settings.shootingStars && ShootingStars.fall(sunElevation: environment.sunElevation, sky: environment.sky)
+        guard meteorsFall, meteor.model == nil, let texture = try? makeTexture(rgba: ShootingStars.pixels(), width: ShootingStars.columns, height: ShootingStars.rows, mipmaps: false, alpha: true),
+              let mesh = try? MeshResource.generate(from: [descriptor(ShootingStars.mesh(), name: "shooting star")]) else { return }
+        meteor.model = ModelComponent(mesh: mesh, materials: [seeThrough(texture)])
+        meteor.components.set(DynamicLightShadowComponent(castsShadow: false))
+    }
+
+    private func updateMeteors(dt: Double, eye: SIMD3<Float>) {
+        guard meteorsFall else { return }
+        meteorClock += dt
+        let number = ShootingStars.number(time: meteorClock)
+        if number != meteorSlot {
+            meteorSlot = number
+            meteorAhead = lastHeading ?? 0
+        }
+        let streak = tunnelDark < 0.5 ? ShootingStars.streak(time: meteorClock, ahead: meteorAhead) : nil
+        if meteor.isEnabled != (streak != nil) { meteor.isEnabled = streak != nil }
+        guard let streak else { return }
+        let place = ShootingStars.place(streak)
+        meteor.position = eye + place.position
+        meteor.orientation = place.orientation
+        meteor.scale = place.scale
+        meteor.components.set(OpacityComponent(opacity: streak.light))
+    }
+
     private func clearBalloons() {
         for piece in balloons.values { for one in piece.list { one.entity.removeFromParent() } }
         balloons = [:]
@@ -1667,6 +1710,7 @@ final class PlaygroundScene {
     private func updateSky(dt: Double) {
         let eye = camera.position(relativeTo: root), isOutside = tunnelDark < 0.5
         rainbow.position = eye
+        updateMeteors(dt: dt, eye: eye)
         if !aircraft.isEmpty {
             flightClock += dt
             let flights = HighFlight.flights(time: flightClock)
@@ -1731,8 +1775,9 @@ final class PlaygroundScene {
     }
 
     private func clearBoats() {
-        for list in boats.values { for one in list { one.entity.removeFromParent() } }
+        for list in boats.values { for one in list { one.entity.removeFromParent(); one.wake?.removeFromParent() } }
         boats = [:]
+        wakeMaterial = nil
         boatCheck = 0
     }
 
@@ -1744,7 +1789,8 @@ final class PlaygroundScene {
             // (The same lake comes with more than one window: every boat only once.)
             var taken = Set<SIMD2<Int>>(), wanted: [Int: [LakeBoats.Boat]] = [:]
             if isFair { for k in lakeBoats.keys.sorted() { wanted[k] = lakeBoats[k]?.filter { taken.insert($0.cell).inserted } } }
-            for (k, list) in boats where list.map(\.boat) != wanted[k] { for one in list { one.entity.removeFromParent() }; boats[k] = nil }
+            for (k, list) in boats where list.map(\.boat) != wanted[k] { for one in list { one.entity.removeFromParent(); one.wake?.removeFromParent() }; boats[k] = nil }
+            if isFair, model.settings.boatWakes, wakeMaterial == nil, let texture = try? makeTexture(rgba: BoatWake.pixels(light: SunLight.unlitFactor(elevation: environment.sunElevation)), width: BoatWake.columns, height: BoatWake.rows, mipmaps: true, alpha: true) { wakeMaterial = seeThrough(texture) }
             for (k, list) in wanted where boats[k] == nil && !list.isEmpty {
                 func part(_ mesh: MeshData, _ name: String) -> ModelEntity? {
                     guard let resource = try? MeshResource.generate(from: [figureDescriptor(mesh, name: name)]) else { return nil }
@@ -1761,16 +1807,26 @@ final class PlaygroundScene {
                         for (oar, side) in zip(oars, [Float(-1), 1]) { oar.position = LakeBoats.oarPlace(side: side); entity.addChild(oar) }
                     }
                     sceneryRoot.addChild(entity)
-                    return (entity, oars, boat)
+                    var wake: ModelEntity?
+                    if let wakeMaterial, let mesh = try? MeshResource.generate(from: [descriptor(BoatWake.mesh(boat), name: "wake")]) {
+                        let made = ModelEntity(mesh: mesh, materials: [wakeMaterial])
+                        made.position = boat.centre + SIMD3(0, BoatWake.lift, 0)
+                        made.components.set(DynamicLightShadowComponent(castsShadow: false))
+                        sceneryRoot.addChild(made)
+                        wake = made
+                    }
+                    return (entity, oars, wake, boat)
                 }
             }
         }
         for one in boats.values.joined() {
             let pose = LakeBoats.pose(one.boat, time: birdClock)
             one.entity.isEnabled = simd_distance(pose.position, camera.position) < 1500
+            one.wake?.isEnabled = one.entity.isEnabled
             guard one.entity.isEnabled else { continue }
             one.entity.position = pose.position
             one.entity.orientation = pose.orientation
+            one.wake?.orientation = BoatWake.turn(one.boat, time: birdClock)
             let stroke = LakeBoats.stroke(time: birdClock + Double(one.boat.start))
             for (oar, side) in zip(one.oars, [Float(-1), 1]) { oar.orientation = simd_quatf(angle: stroke * side, axis: [0, 1, 0]) }
         }
@@ -2030,13 +2086,13 @@ final class PlaygroundScene {
         }
     }
 
-    private func loadLeafGraph() {
+    private func loadLeafGraph(petals: Bool) {
         guard !leafLoading, leafProblem == nil else { return }
         leafLoading = true
         Task {
-            do { leafGraph = try await ShaderGraphMaterial(named: LeafGraph.materialPath, from: Data(LeafGraph.usda().utf8)) } catch { leafProblem = String(describing: error) }
+            do { leafGraphs[petals] = try await ShaderGraphMaterial(named: LeafGraph.materialPath, from: Data(LeafGraph.usda(petals: petals).utf8)) } catch { leafProblem = String(describing: error) }
             leafLoading = false
-            if leafGraph != nil { configureLeaves() }
+            if leafProblem == nil { configureLeaves() }
         }
     }
 
@@ -2050,8 +2106,14 @@ final class PlaygroundScene {
         if leafCheck <= 0 || zip(leafTiles, origins).contains(where: { simd_distance($0.position, $1) > 1 }) {
             leafCheck = 0.5
             for k in leafTrees.keys where chunks[k] == nil { leafTrees[k] = nil }
-            let near = leafTrees.values.joined().filter { abs($0.x - place.x) < 40 && abs($0.z - place.z) < 40 }
-            for (tile, shows) in zip(leafTiles, FallingLeaves.shown(origins: origins, trees: near)) { tile.isEnabled = shows && tunnelDark < 0.5 }
+            let near = leafTrees.values.joined().filter { abs($0.foot.x - place.x) < 40 && abs($0.foot.z - place.z) < 40 }
+            for (k, kind) in FallingLeaves.shown(origins: origins, trees: near).enumerated() where k < leafTiles.count {
+                leafTiles[k].isEnabled = kind != nil && tunnelDark < 0.5
+                if let kind, kind != leafKinds[k], let mesh = leafMeshes[kind] {
+                    leafTiles[k].model?.mesh = mesh
+                    leafKinds[k] = kind
+                }
+            }
         }
         for (tile, origin) in zip(leafTiles, origins) { tile.position = origin }
     }
@@ -2104,6 +2166,11 @@ final class PlaygroundScene {
             rebuildAll()
             return
         }
+        let started = ContinuousClock.now
+        defer {
+            let time = (ContinuousClock.now - started) / .milliseconds(1)
+            stepTime = (stepTime.sum + time, stepTime.frames + 1, max(stepTime.longest, time))
+        }
         if model.sport != appliedSport { updateRiderModel() }
         if let scrub = model.scrubTo {
             distance = min(max(scrub, 0), route.totalMeters)
@@ -2112,6 +2179,7 @@ final class PlaygroundScene {
             lastHeading = nil
             osmWaitStart = nil
             puffs.reset()
+            breath.reset()
             clearConfetti()
         }
 
@@ -2166,6 +2234,8 @@ final class PlaygroundScene {
         metricsClock += dt
         if metricsClock >= 0.5 {
             metricsClock = 0
+            stepText = String(format: "%.2f ms a frame, longest %.1f", stepTime.sum / Double(max(stepTime.frames, 1)), stepTime.longest)
+            stepTime = (0, 0, 0)
             publishMetrics()
         }
     }
@@ -2198,11 +2268,25 @@ final class PlaygroundScene {
                 puffs.step(kind, at: rider.position + rider.orientation.act(shoe), forward: forward)
             }
         }
+        updateBreath(dt: dt, moving: moving, snowLine: environment.snowLine, season: environment.season)
         sound.update(dt)
         drawPuffs()
         guard metricsClock + dt >= 0.5 else { return }         // (the report is written now)
         rideText = "\(ground.rawValue) (tyres \(mix?.rolling ?? 0), wind \(mix?.wind ?? 0), step \(mix?.step ?? 0)), \(sound.state), "
             + "\(sound.stepsPlayed) steps played, \(kind.map(\.rawValue) ?? "no dust"), \(puffs.puffs.count(where: \.isAlive)) puffs"
+    }
+
+    /// The breath in the cold, at the mouth of the figure. (Not seen from the saddle: there it would lie in front of the eyes.)
+    private func updateBreath(dt: Double, moving: Bool, snowLine: Double, season: LiveSeason) {
+        breath.advance(dt)
+        guard model.settings.coldBreath, model.cameraMode.showsRider, tunnelDark < 0.5,
+              ColdBreath.isCold(season: season, altitude: lastGround, snowLine: snowLine, precipitation: precipitationKind) else { return }
+        breathPhase += dt * ColdBreath.rate(moving: moving)
+        breathWait -= dt
+        let strength = ColdBreath.strength(phase: breathPhase)
+        guard strength > 0.1, breathWait <= 0 else { return }
+        breathWait = 0.07
+        breath.breathe(at: rider.position + rider.orientation.act(ColdBreath.mouth(model.sport)), forward: rider.orientation.act(SIMD3(0, 0, -1)), speed: moving ? model.speedKmh / 3.6 : 0, strength: strength)
     }
 
     private func clearConfetti() {
@@ -2252,7 +2336,8 @@ final class PlaygroundScene {
 
     /// Every puff has an entity of its own, made when it is first needed and hidden when the puff is gone.
     private func drawPuffs() {
-        while puffEntities.count < puffs.puffs.count {
+        let all = puffs.puffs + breath.puffs
+        while puffEntities.count < all.count {
             let entity = ModelEntity(mesh: .generatePlane(width: 1, height: 1))
             entity.isEnabled = false
             root.addChild(entity)
@@ -2260,11 +2345,11 @@ final class PlaygroundScene {
         }
         let towardsCamera = camera.orientation(relativeTo: root)
         for (index, entity) in puffEntities.enumerated() {
-            guard index < puffs.puffs.count, puffs.puffs[index].isAlive, let material = puffMaterial(puffs.puffs[index]) else {
+            guard index < all.count, all[index].isAlive, let material = puffMaterial(all[index]) else {
                 if entity.isEnabled { entity.isEnabled = false }
                 continue
             }
-            let puff = puffs.puffs[index]
+            let puff = all[index]
             entity.model?.materials = [material]
             entity.position = puff.position
             entity.orientation = towardsCamera
@@ -3296,6 +3381,7 @@ final class PlaygroundScene {
         let routeForHeights = route
         let way = surfaces
         let zoom = id.zoom
+        let alpineGlow = model.settings.alpineGlow
         Task.detached(priority: .userInitiated) {
             func raw(_ gx: Int, _ gy: Int) -> Float {
                 if let h = snapshot.pixelHeight(zoom: zoom, gx: gx, gy: gy) { return h }
@@ -3322,6 +3408,7 @@ final class PlaygroundScene {
                                           noiseOriginX: Double(id.x * 256) * merc, noiseOriginY: Double(id.y * 256) * merc, noiseStep: merc,
                                           haze: ring.haze, stride: ring.textureStride, landCover: land, pixelOrigin: pixelOrigin,
                                           pixelEast: pixelEast, pixelSouth: pixelSouth)
+            bake.alpineGlow = alpineGlow
             if zoom == 12, let routeForHeights {
                 bake.hazeAt = { CoarseTerrain.middleHaze(full: ring.haze, distanceToRoute: routeForHeights.farDistance(east: $0.x, north: $0.y)) }
                 bake.seenFrom = { max(routeForHeights.farDistance(east: $0.x, north: $0.y), 1400) }
@@ -4120,18 +4207,20 @@ final class PlaygroundScene {
         Road: \(settings.roadDetail ? (roadProblem ?? (roadGraphs == nil ? "loading" : "chippings and cracks")) : "plain")
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
-        Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles")) : "off")
+        Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles with \(leafKinds.contains(.leaves) ? "leaves" : "petals")")) : "off")
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
         At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
+        Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
+        Processor for the scene: \(stepText)
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB

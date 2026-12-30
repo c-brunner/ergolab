@@ -94,10 +94,10 @@ import simd
 
     @Test func theyFallOnlyNearBroadleafTrees() {
         let origins = PrecipitationMesh.tileOrigins(camera: SIMD3(8, 502, 8), time: 0, fallSpeed: FallingLeaves.fallSpeed)
-        #expect(!FallingLeaves.shown(origins: origins, trees: []).contains(true))
-        let tree = SIMD3<Float>(20, 500, 8), shown = FallingLeaves.shown(origins: origins, trees: [tree])
-        #expect(shown.contains(true) && shown.contains(false))
-        for (origin, shows) in zip(origins, shown) where shows {
+        #expect(!FallingLeaves.shown(origins: origins, trees: []).contains { $0 != nil })
+        let tree = SIMD3<Float>(20, 500, 8), shown = FallingLeaves.shown(origins: origins, trees: [.init(foot: tree, kind: .leaves)])
+        #expect(shown.contains(.leaves) && shown.contains(nil))
+        for (origin, shows) in zip(origins, shown) where shows != nil {
             #expect(tree.x > origin.x - 6 && tree.x < origin.x + 22)
         }
     }

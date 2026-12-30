@@ -112,7 +112,7 @@ public struct SceneryChunkData: Sendable {
     /// The animals that are in `distant` but not in `objects`, because they move (`HerdLife`).
     public var herds: [FieldLife.Animal] = []
     /// The feet of the broadleaf trees, for the leaves that fall in autumn (`FallingLeaves`).
-    public var leafTrees: [SIMD3<Float>] = []
+    public var leafTrees: [FallingLeaves.Tree] = []
     /// Puddles on the way (`PuddleMesh`).
     public var puddles = MeshData()
     public init() {}
@@ -356,10 +356,11 @@ public enum SceneryChunk {
         /// The near trees that have leaves under them.
         var shedding: [(foot: SIMD3<Float>, height: Float, seed: UInt64)] = []
         func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool, inForest: Bool) {
-            let crown = Blossom.colours(season: params.season, birch: birch, altitude: Double(foot.y + base), treeline: treeline, inForest: inForest, seed: seed)
-                ?? (ObjectPalette.Index.leaf, ObjectPalette.Index.leafLight)
+            let blossom = Blossom.colours(season: params.season, birch: birch, altitude: Double(foot.y + base), treeline: treeline, inForest: inForest, seed: seed)
+            let crown = blossom ?? (ObjectPalette.Index.leaf, ObjectPalette.Index.leafLight)
+            if let blossom { data.leafTrees.append(.init(foot: foot, kind: blossom.0 == ObjectPalette.Index.blossomWhite ? .white : .pink)) }
             if params.season == .autumn {
-                data.leafTrees.append(foot)
+                data.leafTrees.append(.init(foot: foot, kind: .leaves))
                 if full { shedding.append((foot, height, seed)) }
             }
             tree(foot) {
