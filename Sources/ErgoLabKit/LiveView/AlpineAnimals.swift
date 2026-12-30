@@ -7,7 +7,8 @@ import simd
 /// Animals above the tree line: marmots close to the way, which slip into their burrows when the rider comes, and small groups of chamois on the slopes.
 /// Made up, always the same for a place. (The map knows nothing of them.)
 public enum AlpineAnimals {
-    public enum Kind: Sendable, Equatable { case marmot, chamois }
+    /// (Doe and buck: `RoeDeer`.)
+    public enum Kind: Sendable, Equatable { case marmot, chamois, doe, buck }
     public struct Animal: Sendable, Equatable {
         public var kind: Kind
         /// Its feet, which way it looks (a turn about the upright axis; the meshes look along -z), and a number of its own (0 ..< 1).
@@ -62,10 +63,10 @@ public enum AlpineAnimals {
             // On all fours, or upright on guard: all of them when somebody comes nearer.
             let period = 9 + 8 * animal.own, watches = Int((clock / period).rounded(.down)) % 3 == 0
             return Pose(up: smoothstep(13, 21, away), isUpright: watches || away < 55, head: 0, turn: animal.turn, clear: smoothstep(130, 100, away))
-        case .chamois:
+        case .chamois, .doe, .buck:
             let period = 14 + 9 * animal.own, t = clock - (clock / period).rounded(.down) * period
             let looks = smoothstep(0, 0.8, Float(t)) * smoothstep(Float(period * 0.4), Float(period * 0.4 - 0.8), Float(t)), alarm = smoothstep(75, 55, away)
-            return Pose(up: 1, isUpright: false, head: max(looks, alarm) + 0.03 * Float(sin(clock * 1.7)), turn: animal.turn, clear: smoothstep(590, 440, away))
+            return Pose(up: 1, isUpright: false, head: max(looks, alarm) + 0.03 * Float(sin(clock * 1.7)), turn: animal.turn, clear: animal.kind == .chamois ? smoothstep(590, 440, away) : smoothstep(400, 290, away))
         }
     }
 

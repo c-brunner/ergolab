@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 13:19. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 13:36. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -141,6 +141,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 12:38 | **Corrections after a review of the ten:** hikers stay beside the path until they are out of sight (they walked back backwards), their meshes are made on another thread, marmots and chamois wait for the map, heads of chamois leave the list of the haze. The renderer reference (`live-view-architecture.md`) has the traffic, the hikers and the animals now. Checked in the simulator: waiting hikers, far and handlebar camera, everything switched off while riding. All tests pass (793 + 13). Not seen on a device. | `TrailWalkers`, `AlpineAnimals`, `PlaygroundScene`, `TrailLifeTests` |
 | 30 Dec 13:04 | **Sky and shore** (the first four of the next ten): Milky Way, glare of the sun, reeds that move in the wind, paragliders over the slopes. Checked in the simulator on the Grossglockner road (evening, night) and at the Wörthersee. All tests pass (797 + 13). Not seen on a device. | `MilkyWay`, `SunGlare`, `Paragliders`, `ReedBelt`, `NightSky`, `GroundBaker`, `PlaygroundScene`, `SkyAndShoreTests` |
 | 30 Dec 13:19 | **On the road** (features 5 to 8 of the next ten): oncoming cyclists, spray behind cars in rain, snow that drifts over the road, leaves that the wheel throws up. Checked in the simulator on the Grossglockner road in summer, rain, autumn and winter. All tests pass (801 + 13). A new test file had overwritten an old one of the same name before the commit of the first four; noticed by the number of tests and put back. Not seen on a device. | `RoadCyclist`, `RoadTraffic`, `RideGround`, `SnowDrift`, `LeafWhirl`, `PlaygroundScene`, `RoadLifeTests` |
+| 30 Dec 13:36 | **Swans, ducks and roe deer** (features 9 and 10; the ten are finished). Two faults found in the pictures and fixed: a swan beside the wall of a house, and ducks 0.17 m too deep, because two map windows measure different levels for one lake. Checked in the simulator on the Wörthersee, the Grossglockner road and the Gerlitzen trail. All tests pass (805 + 13). Not seen on a device. | `WaterBirds`, `RoeDeer`, `AlpineAnimals`, `PlaygroundScene`, `WaterBirdTests` |
 
 ## Open and unverified
 

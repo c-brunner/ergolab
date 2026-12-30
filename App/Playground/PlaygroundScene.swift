@@ -71,6 +71,8 @@ final class PlaygroundScene {
     /// Marmots and chamois (`AlpineAnimals`) by piece of the way. `rise`: 0 on all fours ... 1 upright.
     private struct AlpineOne { var body: ModelEntity, head: ModelEntity?, animal: AlpineAnimals.Animal, rise: Float = 0, isUp = false }
     private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
+    /// Swans and ducks: the groups by window of the map, and those that swim.
+    private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeSheets: [Int: WaterBirds.Sheet] = [:], waterBirdLevels: [SIMD2<Int>: Float] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
     /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
     private var railPaths: [RailTraffic.Path] = [], railPieces: Set<Int> = [], railBuilding = false, railCrossings: [LevelCrossingMesh.Crossing] = []
     private var train: RailTraffic.Train?, trainTime = 0.0, trainWait = 6.0, trainCheck = 0.0, trainCount = 0
@@ -766,6 +768,9 @@ final class PlaygroundScene {
         if settings.groundDetail { loadGroundMaterials() }
         waterFords = [:]
         lakeBoats = [:]
+        lakeBirds = [:]
+        lakeSheets = [:]
+        waterBirdLevels = [:]
         reedBanks = [:]
         reedPlace = nil
         reeds?.removeFromParent()
@@ -843,6 +848,8 @@ final class PlaygroundScene {
         clearHerds()
         clearTraffic()
         clearTrailLife()
+        clearWaterBirds()
+        waterBirdMeshes = []
         hikerMeshes = [:]
         alpineMeshes = []
         bikeMeshes = [:]
@@ -2484,7 +2491,7 @@ final class PlaygroundScene {
     }
 
     private func updateAlpineAnimals(dt: Double) {
-        guard model.settings.alpineAnimals, let route, let sampler, let environment, let landCover, let frame else { return }
+        guard model.settings.alpineAnimals || model.settings.deer, let route, let sampler, let environment, let landCover, let frame else { return }
         alpineClock += dt
         alpineCheck -= dt
         // (The drawn ground lies lower than the data beside a road, and becomes finer when the rider comes nearer.)
@@ -2497,22 +2504,27 @@ final class PlaygroundScene {
                 // (The map has to be there first: they would stand in a lake or in a wood.)
                 let middle = min((Double(k) + 0.5) * AlpineAnimals.length, route.totalMeters)
                 guard case .loaded? = osmStatus[OSMWindows.index(atDistance: middle, route: route)], osmDetailData[Int(middle / OSMDetails.length)] != nil else { continue }
-                guard let animals = AlpineAnimals.animals(piece: k, route: route, season: environment.season, isDay: environment.sunElevation > -3, treeline: treeline, isOpen: { [.meadow, .scrub, .scree, .rock, .unknown].contains(landCover.landClass(east: $0, north: $1)) },
-                                                          heightAt: drawnGround) else { continue }
+                guard let high = !model.settings.alpineAnimals ? [] : AlpineAnimals.animals(piece: k, route: route, season: environment.season, isDay: environment.sunElevation > -3, treeline: treeline, isOpen: { [.meadow, .scrub, .scree, .rock, .unknown].contains(landCover.landClass(east: $0, north: $1)) },
+                                                          heightAt: drawnGround),
+                      let deer = !model.settings.deer || !RoeDeer.areOut(sunElevation: environment.sunElevation) ? [] : RoeDeer.animals(piece: k, route: route, treeline: treeline, isMeadow: { [.meadow, .farmland].contains(landCover.landClass(east: $0, north: $1)) },
+                                                                                                                                      isWood: { landCover.landClass(east: $0, north: $1) == .forest }, heightAt: drawnGround) else { continue }
+                // (Not among the cows.)
+                let cattle = herds.values.joined().map(\.foot), animals = high + deer.filter { one in !cattle.contains { simd_distance($0, one.foot) < 35 } }
                 if !animals.isEmpty, alpineMeshes.isEmpty {
-                    alpineMeshes = [AlpineAnimals.marmotMesh(isUpright: false), AlpineAnimals.marmotMesh(isUpright: true), AlpineAnimals.chamoisBody(), AlpineAnimals.chamoisHead()].compactMap {
+                    alpineMeshes = [AlpineAnimals.marmotMesh(isUpright: false), AlpineAnimals.marmotMesh(isUpright: true), AlpineAnimals.chamoisBody(), AlpineAnimals.chamoisHead(),
+                                    RoeDeer.body(), RoeDeer.head(isBuck: false), RoeDeer.head(isBuck: true)].compactMap {
                         try? MeshResource.generate(from: [figureDescriptor($0, name: "alpine animal")])
                     }
                 }
-                guard animals.isEmpty || alpineMeshes.count == 4 else { return }
+                guard animals.isEmpty || alpineMeshes.count == 7 else { return }
                 alpine[k] = animals.compactMap { animal in
-                    guard let body = vehicle(alpineMeshes[animal.kind == .marmot ? 0 : 2]) else { return nil }
+                    guard let body = vehicle(alpineMeshes[animal.kind == .marmot ? 0 : animal.kind == .chamois ? 2 : 4]) else { return nil }
                     body.position = animal.foot
                     body.isEnabled = false
                     var head: ModelEntity?
-                    if animal.kind == .chamois {
-                        head = vehicle(alpineMeshes[3])
-                        head?.position = AlpineAnimals.neck
+                    if animal.kind != .marmot {
+                        head = vehicle(alpineMeshes[animal.kind == .chamois ? 3 : animal.kind == .doe ? 5 : 6])
+                        head?.position = animal.kind == .chamois ? AlpineAnimals.neck : RoeDeer.neck
                         if let head { body.addChild(head) }
                     }
                     return AlpineOne(body: body, head: head, animal: animal)
@@ -2530,7 +2542,7 @@ final class PlaygroundScene {
                 setClear(one.body, pose.clear)
                 one.body.orientation = simd_quatf(angle: pose.turn, axis: [0, 1, 0])
                 one.body.position = one.animal.foot
-                if let head = one.head { head.orientation = simd_quatf(angle: AlpineAnimals.graze * (1 - pose.head), axis: [1, 0, 0]); continue }
+                if let head = one.head { head.orientation = simd_quatf(angle: (one.animal.kind == .chamois ? AlpineAnimals.graze : RoeDeer.graze) * (1 - pose.head), axis: [1, 0, 0]); continue }
                 // A marmot rises and drops on its feet, and goes down into its burrow.
                 let rise = min(max(one.rise + Float(pose.isUpright ? dt : -dt) * 4, 0), 1), isUp = rise > 0.5
                 alpine[k]![n].rise = rise
@@ -2542,6 +2554,48 @@ final class PlaygroundScene {
                 one.body.position = one.animal.foot - SIMD3(0, (1 - pose.up) * 0.95, 0)
             }
         }
+    }
+
+    // MARK: Swans and ducks
+
+    private func clearWaterBirds() {
+        for one in waterBirds.values.joined() { one.entity.removeFromParent() }
+        waterBirds = [:]
+        waterBirdCheck = 0
+    }
+
+    private func updateWaterBirds(dt: Double) {
+        waterBirdCheck -= dt
+        if waterBirdCheck <= 0, let environment {
+            waterBirdCheck = 2
+            let swims = model.settings.waterBirds && WaterBirds.swim(sunElevation: environment.sunElevation, season: environment.season)
+            // (The same shore comes with more than one window: every group only once.)
+            var taken = Set<SIMD2<Int>>(), wanted: [SIMD2<Int>: WaterBirds.Group] = [:]
+            if swims { for k in lakeBirds.keys.sorted() { for group in lakeBirds[k] ?? [] where taken.insert(group.cell).inserted && simd_distance(group.birds[0].centre, rider.position) < 420 { wanted[group.cell] = group } } }
+            for cell in Array(waterBirds.keys) where waterBirds[cell]?.map(\.bird) != wanted[cell]?.birds { for one in waterBirds.removeValue(forKey: cell) ?? [] { one.entity.removeFromParent() } }
+            if !wanted.isEmpty, waterBirdMeshes.isEmpty { waterBirdMeshes = WaterBirds.Kind.allCases.compactMap { try? MeshResource.generate(from: [figureDescriptor(WaterBirds.mesh($0), name: "water bird")]) } }
+            guard waterBirdMeshes.count == WaterBirds.Kind.allCases.count else { return }
+            for (cell, group) in wanted where waterBirdLevels[cell] == nil {
+                let place = group.birds[0].centre
+                waterBirdLevels[cell] = Float(WaterBirds.level(at: SIMD2(Double(place.x), Double(-place.z)), sheets: Array(lakeSheets.values)) ?? Double(place.y))
+            }
+            for (cell, group) in wanted where waterBirds[cell] == nil {
+                waterBirds[cell] = group.birds.compactMap { bird in
+                    guard let entity = vehicle(waterBirdMeshes[bird.kind.rawValue]) else { return nil }
+                    entity.isEnabled = false
+                    return (entity, bird)
+                }
+            }
+        }
+        for (cell, birds) in waterBirds { for one in birds {
+            let clear = WaterBirds.clear(away: simd_distance(one.bird.centre, rider.position))
+            if one.entity.isEnabled != (clear > 0.005) { one.entity.isEnabled = clear > 0.005 }
+            guard clear > 0.005 else { continue }
+            let pose = WaterBirds.pose(one.bird, time: birdClock)
+            one.entity.position = pose.position + SIMD3(0, (waterBirdLevels[cell] ?? one.bird.centre.y) - one.bird.centre.y, 0)
+            one.entity.orientation = pose.orientation
+            setClear(one.entity, clear)
+        } }
     }
 
     // MARK: Butterflies and fireflies
@@ -2878,6 +2932,7 @@ final class PlaygroundScene {
         updateTrains(dt: dt)
         updateHikers(dt: dt)
         updateAlpineAnimals(dt: dt)
+        updateWaterBirds(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
 
         metricsClock += dt
@@ -3330,6 +3385,9 @@ final class PlaygroundScene {
             streamEntities[k] = nil
             waterFords[k] = nil
             lakeBoats[k] = nil
+            lakeBirds[k] = nil
+            lakeSheets[k] = nil
+            waterBirdLevels = [:]
             reedBanks[k] = nil
             waterComplete[k] = nil
             waterTileCount[k] = nil
@@ -3362,13 +3420,14 @@ final class PlaygroundScene {
                     !houses.contains { PolygonTriangulator.contains($0, bank.place) } && land?.landClass(east: bank.place.x, north: bank.place.y) != .urban
                 } : []
                 let fleet = result.lakes.flatMap { LakeBoats.boats(on: $0, clip: clip, wayDistance: far) }
-                await self.finishWater(k, result, banks, fleet, started, serial)
+                let birds = WaterBirds.groups(banks: result.banks, lakes: result.lakes, houses: houses, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1, limit: 200) })
+                await self.finishWater(k, result, banks, fleet, birds, .init(clip: clip, lakes: result.lakes), started, serial)
             }
             return
         }
     }
 
-    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ started: Int, _ serial: Int) {
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ sheet: WaterBirds.Sheet, _ started: Int, _ serial: Int) {
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -3377,6 +3436,10 @@ final class PlaygroundScene {
             waterEntities[k] = nil
             waterFords[k] = result.fords
             lakeBoats[k] = fleet
+            lakeBirds[k] = birds
+            lakeSheets[k] = result.lakes.isEmpty ? nil : sheet
+            waterBirdLevels = [:]
+            waterBirdCheck = 0
             reedBanks[k] = banks.isEmpty ? nil : banks
             reedPlace = nil
             boatCheck = 0
@@ -4864,7 +4927,7 @@ final class PlaygroundScene {
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
         On the way: cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
-        On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off")
+        On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
         In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
