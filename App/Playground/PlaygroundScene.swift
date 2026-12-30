@@ -68,6 +68,10 @@ final class PlaygroundScene {
     private struct Beast { var body: ModelEntity, head: ModelEntity, legs: [ModelEntity], animal: FieldLife.Animal, ground: Double, band: Int }
     private var herds: [Int: [FieldLife.Animal]] = [:], beasts: [Int: [Beast]] = [:], herdMeshes: [(body: MeshResource, head: MeshResource, leg: MeshResource)] = []
     private var herdClock = 0.0, herdCheck = 0.0
+    /// Butterflies or fireflies near the rider, and where their mesh was made.
+    private let insects = ModelEntity()
+    private var insectGraphs: [Bool: ShaderGraphMaterial] = [:], insectKind: MeadowInsects.Kind?, insectPlace: Double?, insectTiles = 0, insectCount = 0
+    private var insectsLoading = false, insectProblem: String?, insectsBuilding = false
     /// The birds by piece of the way, and their mesh.
     private var flights: [Int: [(entity: ModelEntity, bird: BirdFlight.Bird)]] = [:]
     private var birdMesh: MeshResource?
@@ -437,6 +441,7 @@ final class PlaygroundScene {
         root.addChild(cloudSky)
         cloudSky.components.set(ModelSortGroupComponent(group: skyOrder, order: 1))
         root.addChild(rainbow)
+        root.addChild(insects)
         rainbow.isEnabled = false
         cloudSky.isEnabled = false
         root.addChild(terrainRoot)
@@ -795,6 +800,7 @@ final class PlaygroundScene {
         clearBalloons()
         clearBoats()
         clearHerds()
+        configureInsects(environment)
         streamingClock = 10          // stream at once
     }
 
@@ -1841,6 +1847,60 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: Butterflies and fireflies
+
+    private func configureInsects(_ environment: LiveEnvironment) {
+        insects.isEnabled = false
+        insects.model = nil
+        insectPlace = nil
+        insectCount = 0
+        insectKind = model.settings.insects ? MeadowInsects.kind(season: environment.season, sunElevation: environment.sunElevation, sky: environment.sky, precipitation: model.settings.weather.precipitation) : nil
+        guard let insectKind, insectGraphs[insectKind == .butterflies] == nil, !insectsLoading, insectProblem == nil else { return }
+        insectsLoading = true
+        Task {
+            do { insectGraphs[insectKind == .butterflies] = try await ShaderGraphMaterial(named: MeadowInsectGraph.materialPath, from: Data(MeadowInsectGraph.usda(insectKind).utf8)) } catch { insectProblem = String(describing: error) }
+            insectsLoading = false
+            // (The hour may have changed in the meantime.)
+            if let environment = self.environment, insectProblem == nil { configureInsects(environment) }
+        }
+    }
+
+    /// Makes the mesh again after some way or when more of the ground is known.
+    private func updateInsects() {
+        insects.isEnabled = insects.model != nil && tunnelDark < 0.5
+        guard let insectKind, var material = insectGraphs[insectKind == .butterflies], let route, let sampler, let environment, !insectsBuilding else { return }
+        let here = distance
+        if let insectPlace, abs(insectPlace - here) < MeadowInsects.renew, insectTiles == tilesArrived { return }
+        insectPlace = here
+        insectTiles = tilesArrived
+        insectsBuilding = true
+        let way = surfaces, land = landCover, started = generation, serial = courseSerial
+        let light = insectKind == .butterflies ? SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)) : 1
+        Task {
+            let (mesh, count) = await Task.detached(priority: .utility) {
+                let spots = MeadowInsects.spots(insectKind, route: route, at: here, halfWidth: { way.width(at: $0) / 2 }, isFree: { east, north in
+                    let kind = land?.landClass(east: east, north: north) ?? .unknown
+                    return kind == .meadow || kind == .farmland || kind == .scrub || kind == .unknown || (kind == .forest && insectKind == .fireflies)
+                }, heightAt: { sampler.height(east: $0, north: $1) })
+                return (MeadowInsects.mesh(insectKind, spots), spots.count)
+            }.value
+            insectsBuilding = false
+            guard started == generation, serial == courseSerial else { return }
+            insectCount = count
+            guard !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "insects")]), started == generation, serial == courseSerial else {
+                if mesh.isEmpty { insects.model = nil }
+                return
+            }
+            do { try material.setParameter(name: MeadowInsectGraph.Input.light.rawValue, value: .float(light)) } catch { insectProblem = String(describing: error) }
+            material.writesDepth = false
+            material.faceCulling = .none
+            var made = ModelComponent(mesh: resource, materials: [material])
+            made.boundsMargin = 2
+            insects.model = made
+            insects.components.set(DynamicLightShadowComponent(castsShadow: false))
+        }
+    }
+
     // MARK: Birds and mist
 
     private func clearBirds() {
@@ -2093,6 +2153,7 @@ final class PlaygroundScene {
         updateReeds()
         updateBoats(dt: dt)
         updateHerds(dt: dt)
+        updateInsects()
         updateMist()
         updateSnow(dt: dt)
         updateLights()
@@ -4056,6 +4117,7 @@ final class PlaygroundScene {
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
         At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
+        In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")

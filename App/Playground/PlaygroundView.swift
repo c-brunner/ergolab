@@ -265,6 +265,7 @@ struct PlaygroundView: View {
                 Toggle("Reeds along lake shores", isOn: $model.settings.reeds)
                 Toggle("Boats on lakes", isOn: $model.settings.boats)
                 Toggle("Cows and sheep move", isOn: $model.settings.movingHerds)
+                Toggle("Butterflies and fireflies in summer", isOn: $model.settings.insects)
                 Toggle("Snow settles while it snows", isOn: $model.settings.settlingSnow)
                 Toggle("Smoke from chimneys when it is cold", isOn: $model.settings.chimneySmoke)
                 Toggle("Stars, moon, lamps and bike light at night", isOn: $model.settings.nightLights)

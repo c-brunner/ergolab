@@ -40,6 +40,8 @@ final class PlaygroundModel {
         var cloudShadows = true, rainbow = true, aircraft = true, balloons = true
         /// Reeds along lake shores (`ReedBelt`), boats on lakes (`LakeBoats`), cows and sheep that graze and walk (`HerdLife`).
         var reeds = true, boats = true, movingHerds = true
+        /// Butterflies by day and fireflies by night in summer (`MeadowInsects`). (Trees in blossom, `Blossom`, belong to the season.)
+        var insects = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).

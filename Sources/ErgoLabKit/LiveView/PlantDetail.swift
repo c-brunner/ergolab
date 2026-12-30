@@ -39,6 +39,8 @@ public enum PlantDetail {
         var pixels = [UInt8](repeating: 0, count: ObjectPalette.count * 4)
         for index in 0..<ObjectPalette.count { pixels[index * 4 + 3] = 255 }
         for index in [Index.leaf, Index.leafLight, Index.bush] { pixels[index * 4] = 255 }
+        // (Blossom hides most of the dark between the leaves.)
+        for index in [Index.blossomWhite, Index.blossomCream, Index.blossomPink, Index.blossomRose] { pixels[index * 4] = 95 }
         for index in [Index.coniferDark, Index.coniferMid, Index.coniferLight, Index.larch] { pixels[index * 4 + 1] = 255 }
         for index in [Index.trunk, Index.birch, Index.bare, Index.rock, Index.rockDark, Index.tunnelWall] { pixels[index * 4 + 2] = 255 }
         return pixels

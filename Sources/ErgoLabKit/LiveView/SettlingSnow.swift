@@ -25,7 +25,7 @@ public enum SettlingSnow {
         case I.roofRed, I.roofGrey, I.roofBrown, I.roofDark, I.roofGreen, I.roofOrange: return 0.92
         case I.rock, I.rockDark: return 0.55
         case I.coniferDark, I.coniferMid, I.coniferLight, I.larch: return 0.5
-        case I.leaf, I.leafLight, I.bush: return 0.45
+        case I.leaf, I.leafLight, I.bush, I.blossomWhite, I.blossomCream, I.blossomPink, I.blossomRose: return 0.45
         case I.tuft, I.tuftLight: return 0.65
         case I.asphalt, I.footpath, I.gravelRoad, I.ballast, I.platform, I.bare, I.wetEarth: return 0.75
         default: return 0

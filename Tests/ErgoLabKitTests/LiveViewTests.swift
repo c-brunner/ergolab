@@ -2675,7 +2675,7 @@ struct LiveMappedWorldTests {
         for season in [LiveSeason.spring, .summer, .autumn, .winter] {
             #expect(ObjectPalette.colors(season: season).count == ObjectPalette.count)
         }
-        #expect(ObjectPalette.Index.platform == 41 && ObjectPalette.Index.roofOrange == 50 && ObjectPalette.Index.tunnelWall == ObjectPalette.count - 1)
+        #expect(ObjectPalette.Index.platform == 41 && ObjectPalette.Index.roofOrange == 50 && ObjectPalette.Index.blossomRose == ObjectPalette.count - 1)
     }
 }
 

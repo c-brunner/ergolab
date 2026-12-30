@@ -73,7 +73,8 @@ extension PlantMesh {
     }
 
     /// The broadleaf tree of `broadleaf(full: true)` seen from some 200 m: the same crown (blobs at the same places, with fewer faces), no branches.
-    static func reducedBroadleaf(into mesh: inout MeshData, base: SIMD3<Float>, height: Float, season: LiveSeason, birch: Bool, seed: UInt64) {
+    static func reducedBroadleaf(into mesh: inout MeshData, base: SIMD3<Float>, height: Float, season: LiveSeason, birch: Bool, seed: UInt64,
+                                 crown colours: (Int, Int) = (ObjectPalette.Index.leaf, ObjectPalette.Index.leafLight)) {
         typealias Index = ObjectPalette.Index
         guard season != .winter else {
             broadleaf(into: &mesh, base: base, height: height, season: season, birch: birch, seed: seed, full: true)       // bare branches: already few
@@ -82,14 +83,14 @@ extension PlantMesh {
         let crown = height * 0.34
         mesh.addCone(base: base, radius: height * 0.04, height: height * 0.62, sides: 3, rotation: Float(seed % 7), paletteIndex: birch ? Index.birch : Index.trunk,
                      bottom: false)
-        mesh.addRock(center: base + SIMD3<Float>(0, height * 0.68, 0), scale: SIMD3(crown, crown * 0.85, crown), seed: seed, paletteA: Index.leaf,
-                     paletteB: Index.leafLight)
+        mesh.addRock(center: base + SIMD3<Float>(0, height * 0.68, 0), scale: SIMD3(crown, crown * 0.85, crown), seed: seed, paletteA: colours.0,
+                     paletteB: colours.1)
         for (index, blob) in crownBlobs.enumerated() {
             let angle = blob.angle + Float(seed % 6) * 0.5
             let centre = base + SIMD3<Float>(cos(angle) * crown * blob.out, height * blob.up, sin(angle) * crown * blob.out)
             let size = crown * blob.size * 1.1                        // eight faces enclose less than twenty
-            mesh.addOctahedron(center: centre, scale: SIMD3(size, size * 0.85, size), paletteA: index % 2 == 0 ? Index.leafLight : Index.leaf,
-                               paletteB: index % 2 == 0 ? Index.leaf : Index.leafLight)
+            mesh.addOctahedron(center: centre, scale: SIMD3(size, size * 0.85, size), paletteA: index % 2 == 0 ? colours.1 : colours.0,
+                               paletteB: index % 2 == 0 ? colours.0 : colours.1)
         }
     }
 }

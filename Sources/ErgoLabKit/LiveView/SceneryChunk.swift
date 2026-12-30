@@ -355,17 +355,19 @@ public enum SceneryChunk {
         }
         /// The near trees that have leaves under them.
         var shedding: [(foot: SIMD3<Float>, height: Float, seed: UInt64)] = []
-        func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool) {
+        func addBroadleaf(_ foot: SIMD3<Float>, _ height: Float, birch: Bool, seed: UInt64, full: Bool, inForest: Bool) {
+            let crown = Blossom.colours(season: params.season, birch: birch, altitude: Double(foot.y + base), treeline: treeline, inForest: inForest, seed: seed)
+                ?? (ObjectPalette.Index.leaf, ObjectPalette.Index.leafLight)
             if params.season == .autumn {
                 data.leafTrees.append(foot)
                 if full { shedding.append((foot, height, seed)) }
             }
             tree(foot) {
-                PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full)
+                PlantMesh.broadleaf(into: &data.objects, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: full, crown: crown)
                 if full {
-                    PlantMesh.reducedBroadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed)
+                    PlantMesh.reducedBroadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed, crown: crown)
                 } else {
-                    PlantMesh.broadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: false)
+                    PlantMesh.broadleaf(into: &data.distant, base: foot, height: height, season: params.season, birch: birch, seed: seed, full: false, crown: crown)
                 }
             }
         }
@@ -413,7 +415,7 @@ public enum SceneryChunk {
                         let mixNoise = ValueNoise.fbm(position.x / 70, position.y / 70, octaves: 2, seed: params.seed &+ 99)
                         // Leaves in the valleys, needles higher up (see `SceneryRules.broadleafShare`).
                         if kindRandom < SceneryRules.broadleafShare(altitude: h, treeline: treeline, mixNoise: mixNoise) {
-                            addBroadleaf(foot, height * 0.72, birch: colourRandom < 0.3, seed: UInt64(truncatingIfNeeded: sIndex &* 7919 &+ lateralIndex), full: near)
+                            addBroadleaf(foot, height * 0.72, birch: colourRandom < 0.3, seed: UInt64(truncatingIfNeeded: sIndex &* 7919 &+ lateralIndex), full: near, inForest: true)
                             continue
                         }
                         let larch = winter ? false : (params.season == .autumn ? (h > treeline - 350 && colourRandom < 0.5)
@@ -449,7 +451,8 @@ public enum SceneryChunk {
                 let broadleaf = tree.needleLeaved.map { !$0 } ?? (kindRandom < SceneryRules.broadleafShare(altitude: h, treeline: treeline, mixNoise: 0.5))
                 let full = near.distance < 70
                 if broadleaf {
-                    addBroadleaf(foot, height * 0.8, birch: colourRandom < 0.2, seed: UInt64(truncatingIfNeeded: Int(x * 10) &* 31 &+ Int(y * 10)), full: full)
+                    addBroadleaf(foot, height * 0.8, birch: colourRandom < 0.2, seed: UInt64(truncatingIfNeeded: Int(x * 10) &* 31 &+ Int(y * 10)), full: full,
+                                 inForest: landCover?.landClass(east: x, north: y) == .forest)
                 } else {
                     let snowCap = winter || h > snowLine - 100
                     addConifer(foot, height, radius, full: full,
@@ -768,7 +771,8 @@ public enum PlantMesh {
 
     /// A broadleaf tree (beech, birch): a trunk with a flared foot and branches, and near (`full`) a crown of five lumpy blobs in two greens
     /// (a dark underside, light tops); far away one blob. Bare branches in winter.
-    public static func broadleaf(into mesh: inout MeshData, base: SIMD3<Float>, height: Float, season: LiveSeason, birch: Bool, seed: UInt64, full: Bool) {
+    public static func broadleaf(into mesh: inout MeshData, base: SIMD3<Float>, height: Float, season: LiveSeason, birch: Bool, seed: UInt64, full: Bool,
+                                 crown: (Int, Int) = (ObjectPalette.Index.leaf, ObjectPalette.Index.leafLight)) {
         typealias Index = ObjectPalette.Index
         let trunkColour = birch ? Index.birch : Index.trunk
         let crownRadius = height * 0.34
@@ -786,7 +790,7 @@ public enum PlantMesh {
             return
         }
         mesh.addRock(center: base + SIMD3<Float>(0, height * 0.68, 0), scale: SIMD3(crownRadius, crownRadius * 0.85, crownRadius), seed: seed,
-                     paletteA: Index.leaf, paletteB: Index.leafLight)
+                     paletteA: crown.0, paletteB: crown.1)
         guard full else { return }
         // Branches into the crown and the blobs on them.
         for (index, blob) in crownBlobs.enumerated() {
@@ -795,7 +799,7 @@ public enum PlantMesh {
             mesh.addBeam(from: base + SIMD3<Float>(0, height * 0.52, 0), to: centre - SIMD3<Float>(0, crownRadius * 0.2, 0), width: height * 0.035, height: height * 0.035,
                          paletteIndex: trunkColour)
             mesh.addRock(center: centre, scale: SIMD3(crownRadius * blob.size, crownRadius * blob.size * 0.85, crownRadius * blob.size), seed: seed &+ UInt64(index + 1),
-                         paletteA: index % 2 == 0 ? Index.leafLight : Index.leaf, paletteB: index % 2 == 0 ? Index.leaf : Index.leafLight)
+                         paletteA: index % 2 == 0 ? crown.1 : crown.0, paletteB: index % 2 == 0 ? crown.0 : crown.1)
         }
     }
 }
