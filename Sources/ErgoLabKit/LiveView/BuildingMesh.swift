@@ -19,14 +19,17 @@ public struct OSMBuilding: Sendable, Equatable {
     public var hasTower: Bool
     /// People live here: it can have balconies and dormers (`HouseDetail`).
     public var isHome = false
+    /// A farm house, a barn or a stable (`Chickens`).
+    public var isFarm = false
 
     /// Palette entries for the walls and the roof when the map says what they look like (`nil`: chosen from the position).
     public var wallPalette: Int?
     public var roofPalette: Int?
 
     public init(ring: [SIMD2<Double>], wallHeight: Double, totalHeight: Double? = nil, roof: Roof, hasTower: Bool = false,
-                wallPalette: Int? = nil, roofPalette: Int? = nil, isHome: Bool = false) {
+                wallPalette: Int? = nil, roofPalette: Int? = nil, isHome: Bool = false, isFarm: Bool = false) {
         self.isHome = isHome
+        self.isFarm = isFarm
         self.wallPalette = wallPalette
         self.roofPalette = roofPalette
         self.ring = ring
@@ -70,12 +73,14 @@ extension OverpassParser {
         return OSMBuilding(ring: ring, wallHeight: wall, totalHeight: total, roof: roof == .flat ? .flat : .gabled,
                             hasTower: (kind == "church" || kind == "cathedral") && area >= 60,
                             wallPalette: BuildingColours.wall(tags), roofPalette: BuildingColours.roof(tags),
-                            isHome: homes.contains(kind) && area >= 60)
+                            isHome: homes.contains(kind) && area >= 60, isFarm: farms.contains(kind) && area >= 40)
     }
 
     /// (Most houses are only tagged `building=yes`.)
     private static let homes: Set<String> = ["yes", "house", "detached", "semidetached_house", "terrace", "residential", "villa", "farm", "apartments", "hotel",
                                              "dormitory"]
+
+    private static let farms: Set<String> = ["farm", "barn", "farm_auxiliary", "stable", "cowshed", "sty"]
 
     private enum BuildingRoofChoice { case flat, gabled }
 
@@ -111,6 +116,33 @@ extension OverpassParser {
 public enum BuildingMesh {
     public struct Eave: Sendable, Equatable { public var a: SIMD3<Float>, b: SIMD3<Float> }
 
+    /// The glass of a window: its middle and the direction out of the wall (level). It is `Window.size` wide and high.
+    public struct Window: Sendable, Equatable {
+        public static let size = SIMD2<Float>(1, 1.3)
+        public var centre: SIMD3<Float>, outward: SIMD3<Float>
+        public var storey: Int, wall: Int
+        /// It has light behind it after sunset.
+        public var isLit: Bool
+    }
+
+    /// A house people live in, as it is drawn: for things beside its walls and lights in its windows and along its roof.
+    public struct Home: Sendable, Equatable {
+        /// The outline as it is drawn, counter-clockwise, open (scene metres, x east, y north).
+        public var ring: [SIMD2<Double>]
+        /// In some houses there is no light at all in the evening.
+        public var isSomebodyIn: Bool
+        public var windows: [Window], eaves: [Eave]
+        public var middle: SIMD2<Double> { ring.reduce(SIMD2<Double>(), +) / Double(max(ring.count, 1)) }
+        /// The same for a house however often it is built.
+        func random(_ base: UInt64) -> DeterministicRandom { DeterministicRandom(seed: DeterministicRandom.seed(Int((middle.x * 10).rounded()), Int((middle.y * 10).rounded()), base)) }
+    }
+
+    /// The homes of a piece of the map that stand in the scene (an object: whether they were built again is seen by `===`).
+    public final class Homes: Sendable {
+        public let all: [Home]
+        public init(_ all: [Home]) { self.all = all }
+    }
+
     public struct Result: Sendable {
         public var mesh = MeshData()
         /// With `texturedWalls`: the walls, one mesh per wall colour of the palette, with texture coordinates for the tiled wall textures
@@ -120,6 +152,7 @@ public enum BuildingMesh {
         public var chimneys: [SIMD3<Float>] = []
         /// The lower edges of the sloping roofs, without the gable ends (`Icicles`).
         public var eaves: [Eave] = []
+        public var homes: [Home] = []
         /// Buildings left out because the terrain heights there are not loaded yet.
         public var skipped = 0
     }
@@ -145,6 +178,7 @@ public enum BuildingMesh {
             result.mesh.append(part.mesh)
             if let top = part.chimney { result.chimneys.append(top) }
             result.eaves += part.eaves
+            if let home = part.home { result.homes.append(home) }
             if !part.walls.isEmpty { result.walls[part.wallIndex, default: MeshData()].append(part.walls) }
             if !part.roof.isEmpty { result.walls[part.roofIndex, default: MeshData()].append(part.roof) }
         }
@@ -176,6 +210,7 @@ public enum BuildingMesh {
         var roofIndex = 0
         var chimney: SIMD3<Float>?
         var eaves: [Eave] = []
+        var home: Home?
     }
 
     /// The building in its parts; `textured` puts the walls into their own mesh with coordinates for the tiled wall texture.
@@ -229,7 +264,7 @@ public enum BuildingMesh {
         let frameUV = ObjectPalette.uv(seed % 3 == 0 ? ObjectPalette.Index.shutterBrown : ObjectPalette.Index.frameWhite)
         let shutterUV = ObjectPalette.uv([ObjectPalette.Index.shutterGreen, ObjectPalette.Index.shutterBrown, ObjectPalette.Index.shutterRed][(seed / 3) % 3])
         let hasShutters = wall < 9 && (seed / 5) % 2 == 0 && !building.hasTower
-        var windowCount = 0
+        var windowCount = 0, windows: [Window] = []
         var mesh = MeshData()
         var walls = MeshData()
         let doorUV = ObjectPalette.uv(ObjectPalette.Index.trunk)
@@ -346,6 +381,10 @@ public enum BuildingMesh {
                     }
                     mesh.addFlatQuad(scene(left, bottom), scene(right, bottom), scene(right, top), scene(left, top),
                                      uv: HouseDetail.isLit(house: seed, window: windowCount) ? litUV : windowUV, awayFrom: inside)
+                    if building.isHome {
+                        windows.append(Window(centre: scene(centre + outward * 0.06, (bottom + top) / 2), outward: SIMD3(Float(outward.x), 0, Float(-outward.y)), storey: storey, wall: i,
+                                              isLit: HouseDetail.isLit(house: seed, window: windowCount)))
+                    }
                     windowCount += 1
                 }
             }
@@ -459,7 +498,8 @@ public enum BuildingMesh {
                 }
             }
         }
-        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex, chimney: smoke, eaves: eaves)
+        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex, chimney: smoke, eaves: eaves,
+                     home: building.isHome ? Home(ring: ring, isSomebodyIn: HouseDetail.isSomebodyIn(house: seed), windows: windows, eaves: eaves) : nil)
     }
 
     /// Roofs of buildings with more corners than this (after reducing the outline) get no overhang.

@@ -134,7 +134,7 @@ final class PlaygroundScene {
     private var glintGraph: ShaderGraphMaterial?, glintProblem: String?, glintLoading = false, glintsShine = false, glintPlace: Double?, glintTiles = 0, glintCount = 0, glintsBuilding = false, glintOpen: Float = 0, glintWanted: Float = 0, glintStep = -1, glintCheck = 0.0
     private var slides = SnowSlides(), slideSnow = GroundPuffs(), snowTrees: [Int: [SnowSlides.Tree]] = [:]
     /// What else belongs to a detail piece.
-    private struct DetailExtras: Sendable { var icicles = 0, fountains = 0, moving: [(kind: MovingKind, mesh: MeshData)] = [] }
+    private struct DetailExtras: Sendable { var icicles = 0, fountains = 0, moving: [(kind: MovingKind, mesh: MeshData)] = [], homes: BuildingMesh.Homes? }
     /// Things of a detail piece that their material moves: each kind has one, loaded when it is first needed.
     private enum MovingKind: String, CaseIterable, Sendable {
         case fountain, sprinkler, laundry
@@ -4655,6 +4655,7 @@ final class PlaygroundScene {
                 var mesh = MeshData(), extras = DetailExtras()
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
+                extras.homes = .init(houses.homes)
                 if hasIcicles { let ice = Icicles.mesh(eaves: houses.eaves, near: route); mesh.append(ice); extras.icicles = ice.triangleCount / 4 }
                 let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
                                                bridges: data.bridges, tunnels: data.tunnels, surfaces: way, textured: true, snowLine: snowLine)
@@ -5943,12 +5944,19 @@ extension PlaygroundScene {
         var landCover: LandCoverMap? { scene.landCover }
         /// The map of a piece of the way (`OSMDetails.length`): houses, streets, trees ...; `nil` until it is there.
         func details(_ piece: Int) -> OSMData? { scene.osmDetailData[piece] }
+        /// The homes of a piece as they are drawn now (another object when they were built again); `nil` as long as they are not in the scene.
+        func homes(_ piece: Int) -> BuildingMesh.Homes? { scene.detailExtras[piece]?.homes }
         /// Whether the land cover between two distances is there.
         func hasLand(from start: Double, to end: Double) -> Bool {
             guard let route else { return false }
             return OSMWindows.indices(route: route, from: max(start, 0), to: min(end, route.totalMeters)).allSatisfy { k in
                 if case .loaded? = scene.osmStatus[k] { return true } else { return false }
             }
+        }
+        /// Rivers and brooks beside the way between two distances (the narrow ones are not in the land cover); they are there as soon as the land is.
+        func waterways(from start: Double, to end: Double) -> [OSMWaterway] {
+            guard let route else { return [] }
+            return OSMWindows.indices(route: route, from: max(start, 0), to: min(end, route.totalMeters)).flatMap { scene.osmWater[$0]?.waterways ?? [] }
         }
         /// The lakes of the windows of the map that are built. A window is built again and again during a ride, the same lake comes with more than one window:
         /// keep what you place by a cell of the world, not by the lake.

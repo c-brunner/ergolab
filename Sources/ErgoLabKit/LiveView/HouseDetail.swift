@@ -28,8 +28,9 @@ struct HouseDetail {
     static let depth = 1.1
     private static let storey = 2.9, doorHeight = 2.05, panel = 0.95
 
+    static func isSomebodyIn(house: Int) -> Bool { WallTexture.hash(house, 0, 81) > 0.17 }
     /// Whether there is light in a window after sunset: in about four of ten, and in none of every sixth house.
-    static func isLit(house: Int, window: Int) -> Bool { WallTexture.hash(house, 0, 81) > 0.17 && WallTexture.hash(house, window, 82) < 0.45 }
+    static func isLit(house: Int, window: Int) -> Bool { isSomebodyIn(house: house) && WallTexture.hash(house, window, 82) < 0.45 }
 
     private var side: SIMD2<Double> { SIMD2(-axis.y, axis.x) }
     private func roofHeight(_ p: SIMD2<Double>) -> Double {
