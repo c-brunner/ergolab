@@ -58,6 +58,8 @@ final class PlaygroundModel {
         var motorcycles = true, tractors = true
         var spectators = true, finishFlags = true
         var moonPath = true, lakeIce = true
+        /// Rings of the rain and of fish on the lakes (`WaterRings`).
+        var waterRings = true
         var aircraftLights = true, burnerFlames = true, carBeams = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true

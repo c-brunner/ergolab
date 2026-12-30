@@ -114,6 +114,10 @@ final class PlaygroundScene {
     /// Butterflies or fireflies near the rider, and where their mesh was made.
     private let insects = ModelEntity()
     private var insectGraphs: [Bool: ShaderGraphMaterial] = [:], insectKind: MeadowInsects.Kind?, insectPlace: Double?, insectTiles = 0, insectCount = 0
+    /// Rings of the rain and of fish on the lakes.
+    private let rings = ModelEntity()
+    private var ringGraphs: [WaterRings.Kind: ShaderGraphMaterial] = [:], ringKind: WaterRings.Kind?, ringPlace: SIMD3<Float>?, ringCount = 0, ringLakes: [Int: [LakeBoats.Lake]] = [:]
+    private var ringsLoading = false, ringProblem: String?, ringsBuilding = false
     private var insectsLoading = false, insectProblem: String?, insectsBuilding = false
     /// The birds by piece of the way, and their mesh.
     private var flights: [Int: [(entity: ModelEntity, bird: BirdFlight.Bird)]] = [:]
@@ -495,6 +499,7 @@ final class PlaygroundScene {
         cloudSky.components.set(ModelSortGroupComponent(group: skyOrder, order: 1))
         root.addChild(rainbow)
         root.addChild(insects)
+        root.addChild(rings)
         rainbow.isEnabled = false
         cloudSky.isEnabled = false
         root.addChild(terrainRoot)
@@ -784,6 +789,7 @@ final class PlaygroundScene {
         lakeBirds = [:]
         lakeLevels = [:]
         windowLakes = [:]
+        ringLakes = [:]
         windowIce = [:]
         reedBanks = [:]
         reedPlace = nil
@@ -873,6 +879,7 @@ final class PlaygroundScene {
         trainMeshes = nil
         headlightMaterial = nil
         configureInsects(environment)
+        configureRings(environment)
         streamingClock = 10          // stream at once
     }
 
@@ -2936,6 +2943,61 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: Rings on the lakes
+
+    private func configureRings(_ environment: LiveEnvironment) {
+        rings.isEnabled = false
+        rings.model = nil
+        ringPlace = nil
+        ringCount = 0
+        ringKind = model.settings.waterRings ? WaterRings.kind(season: environment.season, precipitation: model.settings.weather.precipitation) : nil
+        guard let ringKind, ringGraphs[ringKind] == nil, !ringsLoading, ringProblem == nil else { return }
+        ringsLoading = true
+        Task {
+            do { ringGraphs[ringKind] = try await ShaderGraphMaterial(named: WaterRingGraph.materialPath, from: Data(WaterRingGraph.usda(ringKind).utf8)) } catch { ringProblem = String(describing: error) }
+            ringsLoading = false
+            // (The weather may have changed in the meantime.)
+            if let environment = self.environment, ringProblem == nil { configureRings(environment) }
+        }
+    }
+
+    /// Makes the mesh again after some way or when a lake was built.
+    private func updateRings() {
+        rings.isEnabled = rings.model != nil && tunnelDark < 0.5
+        guard let ringKind, var material = ringGraphs[ringKind], let environment, !ringsBuilding else { return }
+        let here = rider.position
+        if let ringPlace, Double(simd_distance(ringPlace, here)) < WaterRings.renew(ringKind) { return }
+        ringPlace = here
+        let lakes = ringLakes.keys.sorted().flatMap { ringLakes[$0] ?? [] }
+        guard !lakes.isEmpty else {
+            rings.model = nil
+            ringCount = 0
+            return
+        }
+        ringsBuilding = true
+        let started = generation, serial = courseSerial, light = SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))
+        Task {
+            let (mesh, count) = await Task.detached(priority: .utility) {
+                let spots = WaterRings.spots(ringKind, lakes: lakes, around: SIMD2(Double(here.x), Double(-here.z)))
+                return (WaterRings.mesh(spots), spots.count)
+            }.value
+            ringsBuilding = false
+            guard started == generation, serial == courseSerial, ringKind == self.ringKind else { return }
+            ringCount = count
+            guard !mesh.isEmpty, let resource = try? await MeshResource(from: [descriptor(mesh, name: "rings")]), started == generation, serial == courseSerial, ringKind == self.ringKind else {
+                if mesh.isEmpty { rings.model = nil }
+                return
+            }
+            do { try material.setParameter(name: WaterRingGraph.Input.light.rawValue, value: .float(light)) } catch { ringProblem = String(describing: error) }
+            material.writesDepth = false
+            material.faceCulling = .none
+            var made = ModelComponent(mesh: resource, materials: [material])
+            made.boundsMargin = 6
+            rings.model = made
+            rings.components.set(DynamicLightShadowComponent(castsShadow: false))
+        }
+    }
+
     // MARK: Birds and mist
 
     private func clearBirds() {
@@ -3205,6 +3267,7 @@ final class PlaygroundScene {
         updateBoats(dt: dt)
         updateHerds(dt: dt)
         updateInsects()
+        updateRings()
         updateMist()
         updateSnow(dt: dt)
         updateLights()
@@ -3672,6 +3735,8 @@ final class PlaygroundScene {
             lakeBoats[k] = nil
             lakeBirds[k] = nil
             windowLakes[k] = nil
+            ringLakes[k] = nil
+            ringPlace = nil
             windowIce[k] = nil
             reedBanks[k] = nil
             waterComplete[k] = nil
@@ -3737,6 +3802,8 @@ final class PlaygroundScene {
             // (The first level that was measured on fine ground counts for all windows of the lake.)
             for lake in result.lakes { if let key = lake.key, fine.contains(key), lakeLevels[key] == nil { lakeLevels[key] = lake.level } }
             windowLakes[k] = Dictionary(result.lakes.compactMap { lake in lake.key.map { ($0, lake.level) } }, uniquingKeysWith: { a, _ in a })
+            ringLakes[k] = result.lakes
+            ringPlace = nil
             waterBirdCheck = 0
             reedBanks[k] = banks.isEmpty ? nil : banks
             reedPlace = nil
@@ -5233,6 +5300,7 @@ final class PlaygroundScene {
         On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter, \(iceMaterials == nil ? "plain ice" : "snow and cracks on the ice")" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off"); \(lakeLevels.count) lakes with one level for all windows
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
         At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
+        Rings on the lakes: \(settings.waterRings ? (ringProblem ?? (ringKind == nil ? "none now" : "\(ringCount) places of \(ringKind == .rain ? "the rain" : "fish")")) : "off")
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight, \(aircraftLights.count(where: { $0.entity.isEnabled })) with lights" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near, \(balloons.values.flatMap(\.list).count(where: { $0.flame?.isEnabled == true })) burn" : "off"); light of \(carBeams.count) cars on the road

@@ -279,6 +279,7 @@ struct PlaygroundView: View {
                 Toggle("Snow drifts over the road", isOn: $model.settings.snowDrift)
                 Toggle("Wheels throw up autumn leaves", isOn: $model.settings.leafWhirl)
                 Toggle("Swans and ducks", isOn: $model.settings.waterBirds)
+                Toggle("Rings of rain and fish on lakes", isOn: $model.settings.waterRings)
                 Toggle("People at the finish", isOn: $model.settings.spectators)
                 Toggle("Flags at the finish", isOn: $model.settings.finishFlags)
                 Toggle("Motorcycles", isOn: $model.settings.motorcycles)

@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 15:10. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 16:11. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -148,6 +148,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 14:45 | **Motorcycles and tractors** (features 6 and 7 of the ten) among the oncoming cars; the traffic now knows the real length of everything, trailers included. Checked in the simulator on the straight and in the hairpins of the Grossglockner road. All tests pass (814 + 13). Not seen on a device. | `RoadVehicles`, `RoadTraffic`, `PlaygroundScene`, `RoadLifeTests` |
 | 30 Dec 14:54 | **People and flags at the finish** (features 8 and 9; the ten are finished). Checked in the simulator at the finish of the Grossglockner road (116 people), the Gerlitzen trail (86) and the Wörthersee loop in winter (95). All tests pass (817 + 13). Not seen on a device. | `FinishCrowd`, `PlaygroundScene`, `FinishCrowdTests` |
 | 30 Dec 15:10 | **Review of the ten features.** Fixed: a trailer could vanish beside the rider where the road becomes narrow (new test, fails without the fix); the light of cars came on at once at a tunnel; the ice was made on the main thread. Checked: the level of the Wörthersee from both starting points (0.31 m apart, no flooding along the lake road). Measured in the simulator: by night 6.6 to 7.5 ms of graphics time with the new lights and 6.8 to 7.2 ms without (only one sample with a lit car), at the finish with 116 people 6.8 to 6.9 and 6.7 to 7.0 ms. All tests pass (818 + 13). The softer car light in a tunnel was not looked at. Not seen on a device. | `RoadTraffic`, `PlaygroundScene`, `RoadLifeTests` |
+| 30 Dec 16:11 | **Build `2d61684` on the devices** (iPhone: installed and started; iPad: installed, not started because it was locked). **Rings of the rain and of fish on the lakes** (features 1 and 2 of the next ten). Checked in the simulator at the Wörthersee, km 23.5, in rain, by day, in the morning and in winter (none). All tests pass (821 + 13). Not seen on a device. | `WaterRings`, `PlaygroundScene`, `WaterRingTests` |
 
 ## Open and unverified
 
