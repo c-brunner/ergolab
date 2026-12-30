@@ -112,7 +112,7 @@ public enum BuildingMesh {
     public struct Result: Sendable {
         public var mesh = MeshData()
         /// With `texturedWalls`: the walls, one mesh per wall colour of the palette, with texture coordinates for the tiled wall textures
-        /// (`WallTexture`); everything else (roofs, windows, doors, trim) is in `mesh`.
+        /// (`WallTexture`), and the sloping roofs, one mesh per roof colour; everything else (flat roofs, windows, doors, trim) is in `mesh`.
         public var walls: [Int: MeshData] = [:]
         /// Buildings left out because the terrain heights there are not loaded yet.
         public var skipped = 0
@@ -138,6 +138,7 @@ public enum BuildingMesh {
             guard let part = parts(building, heightAt: heightAt, chimneys: chimneys, textured: texturedWalls, isOpen: isOpen) else { result.skipped += 1; continue }
             result.mesh.append(part.mesh)
             if !part.walls.isEmpty { result.walls[part.wallIndex, default: MeshData()].append(part.walls) }
+            if !part.roof.isEmpty { result.walls[part.roofIndex, default: MeshData()].append(part.roof) }
         }
         return result
     }
@@ -162,6 +163,9 @@ public enum BuildingMesh {
         /// The walls with texture coordinates (only when `textured`).
         var walls = MeshData()
         var wallIndex = 0
+        /// The slopes of the roof, likewise.
+        var roof = MeshData()
+        var roofIndex = 0
     }
 
     /// The building in its parts; `textured` puts the walls into their own mesh with coordinates for the tiled wall texture.
@@ -358,6 +362,13 @@ public enum BuildingMesh {
             }
         }
 
+        // The texture of the roof: along the ridge, and up the slope from the walls.
+        var roof = MeshData()
+        let steep = gabled ? hypot(1, rise / halfWidth) : 1
+        func roofTexture(_ p: SIMD2<Double>) -> SIMD2<Float> {
+            SIMD2(Float((p.x - cx) * ux + (p.y - cy) * uy) / WallTexture.tileMetres + Float(seed % 7) * 0.13, Float((halfWidth - abs(across(p))) * steep) / WallTexture.tileMetres)
+        }
+
         // Roof: the outline triangulated; for a gable every triangle is cut along the ridge so that each piece lies on one slope.
         let below = scene(SIMD2(cx, cy), level - 50)
         let triangles = PolygonTriangulator.triangulate(ring)
@@ -374,6 +385,11 @@ public enum BuildingMesh {
             }
             for piece in pieces where piece.count >= 3 {
                 for k in 1..<(piece.count - 1) {
+                    if textured, gabled {
+                        roof.addTexturedTriangle(scene(piece[0], roofHeight(piece[0])), scene(piece[k], roofHeight(piece[k])), scene(piece[k + 1], roofHeight(piece[k + 1])),
+                                                 uvA: roofTexture(piece[0]), uvB: roofTexture(piece[k]), uvC: roofTexture(piece[k + 1]), awayFrom: below)
+                        continue
+                    }
                     mesh.addFlatTriangle(scene(piece[0], roofHeight(piece[0])), scene(piece[k], roofHeight(piece[k])),
                                          scene(piece[k + 1], roofHeight(piece[k + 1])), uv: roofUV, awayFrom: below)
                 }
@@ -402,7 +418,11 @@ public enum BuildingMesh {
             let middle = scene(SIMD2(cx, cy), level + wall)
             func strip(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ a2: SIMD2<Double>, _ b2: SIMD2<Double>) {
                 let pa = scene(a, eave(a)), pb = scene(b, eave(b)), pb2 = scene(b2, eave(b2)), pa2 = scene(a2, eave(a2))
-                mesh.addFlatQuad(pa, pb, pb2, pa2, uv: roofUV, awayFrom: below)
+                if textured {
+                    roof.addTexturedQuad(pa, pb, pb2, pa2, uvA: roofTexture(a), uvB: roofTexture(b), uvC: roofTexture(b2), uvD: roofTexture(a2), awayFrom: below)
+                } else {
+                    mesh.addFlatQuad(pa, pb, pb2, pa2, uv: roofUV, awayFrom: below)
+                }
                 mesh.addFlatQuad(pa, pb, pb2, pa2, uv: soffitUV, awayFrom: above)
                 let da = pa2 - SIMD3<Float>(0, 0.14, 0), db = pb2 - SIMD3<Float>(0, 0.14, 0)
                 mesh.addFlatQuad(pa2, pb2, db, da, uv: trimUV, awayFrom: middle)
@@ -423,7 +443,7 @@ public enum BuildingMesh {
                 }
             }
         }
-        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex)
+        return Parts(mesh: mesh, walls: walls, wallIndex: wallIndex, roof: roof, roofIndex: roofIndex)
     }
 
     /// Roofs of buildings with more corners than this (after reducing the outline) get no overhang.

@@ -39,12 +39,31 @@ import simd
     }
 
     @Test func noGrassOnRockInTownInSnowOrOnASteepWall() throws {
-        for land in [LandClass.rock, .urban, .water, .scree] { #expect(try #require(build(land: land)).mesh.isEmpty) }
+        for land in [LandClass.rock, .water, .scree] { #expect(try #require(build(land: land)).mesh.isEmpty) }
         #expect(try #require(build(season: .winter, height: 2200)).mesh.isEmpty)
         #expect(try #require(build(slope: 3)).mesh.isEmpty)
         let meadow = try #require(build(land: .meadow)).mesh.triangleCount
         #expect(try #require(build(land: .forest)).mesh.triangleCount < meadow * 4 / 5)
         #expect(try #require(build(density: 0.3)).mesh.triangleCount < meadow / 2)
+    }
+
+    @Test func inAVillageItGrowsOnlyWhereTheGroundIsLawn() throws {
+        let meadow = try #require(build(land: .meadow)).mesh.triangleCount
+        var town = 0
+        for index in 2..<18 {
+            let mesh = try #require(build(index, land: .urban)).mesh
+            town += mesh.triangleCount
+            // Mown: no blade as high as in a meadow, and none in the middle of a paved place.
+            #expect(mesh.positions.allSatisfy { $0.y < 600.5 })
+            #expect(mesh.positions.allSatisfy { p in
+                [-2.5, 0, 2.5].contains { x in [-2.5, 0, 2.5].contains { z in GroundClassifier.lawn(east: Double(p.x) + x, north: Double(-p.z) + z) > 0 } }
+            })
+        }
+        #expect(town > meadow * 16 / 10 && town < meadow * 16 * 8 / 10)
+        func ground(_ lawn: Float) -> SIMD3<Float> {
+            GroundClassifier.sample(altitude: 600, slopeDegrees: 2, noiseLarge: 0.5, noiseMedium: 0.5, noiseFine: 0.5, season: .summer, latitude: 47, land: .urban, lawn: lawn).albedo
+        }
+        #expect(ground(1).y - ground(1).z > ground(0).y - ground(0).z + 0.1)
     }
 
     @Test func streetsHousesAndStreamsStayFree() throws {

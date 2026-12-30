@@ -3453,7 +3453,8 @@ struct LiveBuildingColourTests {
 @Suite struct WallTextureTests {
     private typealias Index = ObjectPalette.Index
     private let all = [Index.wallWhite, Index.wallWood, Index.wallStone, Index.wallYellow, Index.wallBrick, Index.wallConcrete,
-                       Index.wallBeige, Index.wallPink, Index.wallGlass]
+                       Index.wallBeige, Index.wallPink, Index.wallGlass,
+                       Index.roofRed, Index.roofOrange, Index.roofBrown, Index.roofGrey, Index.roofDark, Index.roofGreen]
 
     private func brightness(_ pixels: [UInt8], _ x: Int, _ y: Int, size: Int) -> Double {
         let o = (y * size + x) * 4
@@ -3514,6 +3515,19 @@ struct LiveBuildingColourTests {
         }
     }
 
+    @Test func roofsHaveSnowInWinterAndWallsStayTheSame() {
+        let size = 64
+        func mean(_ index: Int, _ season: LiveSeason) -> Double {
+            let pixels = WallTexture.bake(palette: index, size: size, season: season)
+            return (0..<size * size).map { brightness(pixels, $0 % size, $0 / size, size: size) }.reduce(0, +) / Double(size * size)
+        }
+        for index in [Index.roofRed, Index.roofGrey, Index.roofGreen] {
+            #expect(WallTexture.size(palette: index) == WallTexture.roofSize)
+            #expect(mean(index, .winter) > mean(index, .summer) + 0.2)
+        }
+        #expect(WallTexture.bake(palette: Index.wallBrick, size: size, season: .winter) == WallTexture.bake(palette: Index.wallBrick, size: size))
+    }
+
     @Test func theColoursOfTheWallsDifferInTheirTexture() {
         #expect(WallTexture.bake(palette: Index.wallBrick, size: 32) != WallTexture.bake(palette: Index.wallStone, size: 32))
         #expect(WallTexture.bake(palette: Index.wallWhite, size: 32) != WallTexture.bake(palette: Index.wallYellow, size: 32))
@@ -3561,8 +3575,17 @@ struct LiveBuildingColourTests {
         let plain = BuildingMesh.build([building], heightAt: { _, _ in 0 }, chimneys: false)
         let textured = BuildingMesh.build([building], heightAt: { _, _ in 0 }, chimneys: false, texturedWalls: true)
         let walls = try #require(textured.walls[ObjectPalette.Index.wallBrick])
-        #expect(textured.walls.count == 1)
-        #expect(textured.mesh.triangleCount + walls.triangleCount == plain.mesh.triangleCount)
+        // The slopes of the roof have their own mesh too.
+        let roof = try #require(textured.walls.first { $0.key != ObjectPalette.Index.wallBrick })
+        #expect(textured.walls.count == 2 && WallPattern.pattern(forPalette: roof.key).isRoof)
+        #expect(textured.mesh.triangleCount + walls.triangleCount + roof.value.triangleCount == plain.mesh.triangleCount)
+        #expect(!textured.mesh.uvs.contains(ObjectPalette.uv(roof.key)))
+        // The tiles have their true size: a triangle covers as many square metres of the texture as of the roof.
+        for i in stride(from: 0, to: roof.value.indices.count, by: 3) {
+            let k = (0..<3).map { Int(roof.value.indices[i + $0]) }, p = k.map { roof.value.positions[$0] }, t = k.map { roof.value.uvs[$0] * WallTexture.tileMetres }
+            let area = simd_length(simd_cross(p[1] - p[0], p[2] - p[0])), a = t[1] - t[0], b = t[2] - t[0], covered = abs(a.x * b.y - a.y * b.x)
+            #expect(abs(area - covered) < 0.05 * area + 0.02)
+        }
         #expect(!textured.mesh.uvs.contains(ObjectPalette.uv(ObjectPalette.Index.wallBrick)))
         #expect(plain.mesh.uvs.contains(ObjectPalette.uv(ObjectPalette.Index.wallBrick)))
         // The texture coordinates are metres over the tile: the 12 m wall is three tiles wide, the 6.3 m wall plus the gable about 2 high.

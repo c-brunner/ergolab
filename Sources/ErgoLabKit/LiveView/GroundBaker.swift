@@ -36,8 +36,14 @@ public enum GroundClassifier {
         }
     }
 
+    /// How much of the ground between houses is lawn at a place (0: paved or gravel, 1: lawn), in patches of some 20 m. The picture of the ground
+    /// and the blades of `GrassMesh` both ask here, so that grass grows where the ground is green.
+    static func lawn(east: Double, north: Double) -> Float {
+        smoothstep(0.4, 0.52, Float(ValueNoise.fbm(east / 24, north / 24, octaves: 2, seed: 91)))
+    }
+
     public static func sample(altitude: Float, slopeDegrees: Float, noiseLarge: Float, noiseMedium: Float, noiseFine: Float,
-                              season: LiveSeason, latitude: Double, land: LandClass = .unknown) -> GroundSample {
+                              season: LiveSeason, latitude: Double, land: LandClass = .unknown, lawn: Float = 0) -> GroundSample {
         let treeline = Float(SeasonRules.treeline(latitude: latitude)) + (noiseLarge - 0.5) * 300
         let snowLine = Float(SeasonRules.snowLine(season: season, latitude: latitude)) + (noiseLarge - 0.5) * 250
 
@@ -81,7 +87,7 @@ public enum GroundClassifier {
             let tone = smoothstep(0.3, 0.7, noiseMedium)
             colour = mix(colour, mix(meadow, rgb(176, 156, 84), tone), 0.7)
         case .scrub: colour = mix(colour, rgb(86, 100, 52), 0.65)
-        case .urban: colour = mix(colour, rgb(150, 148, 140), 0.6)
+        case .urban: colour = mix(mix(colour, rgb(150, 148, 140), 0.6), mix(meadowAlt, meadow, 0.7), lawn * 0.9)
         case .scree: colour = mix(colour, scree, 0.9)
         case .rock: colour = mix(colour, layered, 0.9)
         case .glacier: colour = mix(colour, rgb(222, 234, 246), 0.9)
@@ -109,7 +115,7 @@ public enum GroundClassifier {
             let stony = max(smoothstep(treeline + 350, treeline + 900, altitude + (noiseMedium - 0.5) * 150), screeSlope * 0.8, land == .scree ? 0.9 : 0)
             detail.rock = rocky * bare
             detail.loose = stony * (1 - rocky) * bare
-            detail.grass = (1 - stony) * (1 - rocky) * bare * (land == .urban ? 0.6 : 1)
+            detail.grass = (1 - stony) * (1 - rocky) * bare * (land == .urban ? 0.6 + 0.4 * lawn : 1)
         }
         return GroundSample(albedo: colour, snow: snow, rock: rockAmount, detail: detail)
     }
@@ -289,14 +295,15 @@ public enum GroundBaker {
                 let large = Float(ValueNoise.fbm(wx / 900, wy / 900, octaves: 2, seed: 11))
                 let medium = Float(ValueNoise.fbm(wx / 120, wy / 120, octaves: 2, seed: 23))
                 let fine = Float(ValueNoise.noise(wx / fineScale, wy / fineScale, seed: 37))
-                var land = LandClass.unknown
+                var land = LandClass.unknown, lawn: Float = 0
                 if let cover = s.landCover {
                     let east = s.pixelOrigin.x + Double(i) * s.pixelEast.x + Double(j) * s.pixelSouth.x
                     let north = s.pixelOrigin.y + Double(i) * s.pixelEast.y + Double(j) * s.pixelSouth.y
                     land = cover.landClass(east: east, north: north)
+                    if land == .urban { lawn = GroundClassifier.lawn(east: east, north: north) }
                 }
                 let ground = GroundClassifier.sample(altitude: here, slopeDegrees: slope, noiseLarge: large, noiseMedium: medium,
-                                                     noiseFine: fine, season: env.season, latitude: env.latitude, land: land)
+                                                     noiseFine: fine, season: env.season, latitude: env.latitude, land: land, lawn: lawn)
 
                 var direct = max(simd_dot(normal, sunDirection), 0)
                 if sunUp, direct > 0 {

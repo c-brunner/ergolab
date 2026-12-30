@@ -7,6 +7,8 @@ import simd
 /// What the surface of a wall is made of.
 public enum WallPattern: Sendable, CaseIterable {
     case plaster, brick, stone, wood, concrete, glass
+    /// Roofs: rounded clay tiles, flat slates, and metal sheets with standing seams.
+    case tiles, slate, sheet
 
     /// The pattern that goes with a wall colour of the object palette (the plaster colours share one).
     public static func pattern(forPalette index: Int) -> WallPattern {
@@ -17,9 +19,14 @@ public enum WallPattern: Sendable, CaseIterable {
         case Index.wallWood: return .wood
         case Index.wallConcrete: return .concrete
         case Index.wallGlass: return .glass
+        case Index.roofRed, Index.roofOrange, Index.roofBrown: return .tiles
+        case Index.roofGrey, Index.roofDark: return .slate
+        case Index.roofGreen: return .sheet
         default: return .plaster
         }
     }
+
+    var isRoof: Bool { self == .tiles || self == .slate || self == .sheet }
 }
 
 /// Tileable textures for walls: roughcast plaster, brick courses, rubble stone, boards, concrete panels and curtain walls. The flat colour of
@@ -30,15 +37,21 @@ public enum WallTexture {
     public static let tileMetres: Float = 4
     public static let size = 128
 
-    /// RGBA bytes (row 0 on top) of the texture for a wall colour of the palette.
-    public static func bake(palette index: Int, size: Int = WallTexture.size) -> [UInt8] {
-        let base = ObjectPalette.colors(season: .summer)[min(max(index, 0), ObjectPalette.count - 1)]
-        let pattern = WallPattern.pattern(forPalette: index)
+    /// Pixels of the texture of a roof: its tiles are small.
+    public static let roofSize = 256
+    /// How many pixels wide the texture for a colour of the palette is.
+    public static func size(palette index: Int) -> Int { WallPattern.pattern(forPalette: index).isRoof ? roofSize : size }
+
+    /// RGBA bytes (row 0 on top) of the texture for a wall or roof colour of the palette. `season`: snow lies on roofs in winter.
+    public static func bake(palette index: Int, size: Int = WallTexture.size, season: LiveSeason = .summer) -> [UInt8] {
+        let pattern = WallPattern.pattern(forPalette: index), snowy = pattern.isRoof && season == .winter
+        let base = ObjectPalette.colors(season: pattern.isRoof ? season : .summer)[min(max(index, 0), ObjectPalette.count - 1)]
         var pixels = [UInt8](repeating: 255, count: size * size * 4)
         for row in 0..<size {
             for column in 0..<size {
                 let u = (Double(column) + 0.5) / Double(size), v = (Double(row) + 0.5) / Double(size)
-                let colour = shade(pattern, base: base, u: u, v: v)
+                // (Under snow only a trace of the tiles is left.)
+                let colour = snowy ? mix(base, shade(pattern, base: base, u: u, v: v), 0.18) : shade(pattern, base: base, u: u, v: v)
                 let offset = (row * size + column) * 4
                 pixels[offset] = byte(colour.x)
                 pixels[offset + 1] = byte(colour.y)
@@ -86,7 +99,39 @@ public enum WallTexture {
         case .wood: return wood(base, u, v)
         case .concrete: return concrete(base, u, v)
         case .glass: return glass(base, u, v)
+        case .tiles: return tiles(base, u, v)
+        case .slate: return slate(base, u, v)
+        case .sheet: return sheet(base, u, v)
         }
+    }
+
+    /// Clay tiles: 16 beside each other and 12 courses up the slope, rounded, each in its own tone, with a shadow under every course and moss here and there.
+    static func tiles(_ base: SIMD3<Float>, _ u: Double, _ v: Double) -> SIMD3<Float> {
+        let x = u * 16 + 0.25, y = v * 12 + 0.4, column = Int(x.rounded(.down)) % 16, course = Int(y.rounded(.down)) % 12
+        let fx = fraction(x), fy = fraction(y), round = sin(fx * .pi)
+        var factor = (0.84 + 0.3 * hash(column, course, 21)) * (0.68 + 0.4 * round) * (0.9 + 0.12 * fy)
+        if fy > 0.86 { factor *= 0.62 }                                   // (row 0 is on top: the lower rim of a course throws a shadow)
+        factor *= 0.92 + 0.14 * noise(u, v, cellsX: 5, cellsY: 5, seed: 22)
+        let moss = Float(smoothstep(0.66, 0.85, noise(u, v, cellsX: 9, cellsY: 7, seed: 23)) * 0.35)
+        return mix(base * Float(factor), SIMD3<Float>(0.36, 0.36, 0.22), moss)
+    }
+
+    /// Flat slates in 14 courses, every other one shifted by half a slate.
+    static func slate(_ base: SIMD3<Float>, _ u: Double, _ v: Double) -> SIMD3<Float> {
+        let y = v * 14 + 0.4, course = Int(y.rounded(.down)) % 14, x = u * 12 + 0.25 + (course % 2 == 0 ? 0 : 0.5), column = Int(x.rounded(.down)) % 12
+        let fx = fraction(x), fy = fraction(y)
+        var factor = (0.78 + 0.4 * hash(column, course, 24)) * (0.94 + 0.1 * noise(u, v, cellsX: 60, cellsY: 60, seed: 25))
+        if fx < 0.06 { factor *= 0.7 }
+        if fy > 0.87 { factor *= 0.6 }
+        return base * Float(factor)
+    }
+
+    /// Metal sheets that run up the slope, with a bright and a dark side of every seam and streaks of weather.
+    static func sheet(_ base: SIMD3<Float>, _ u: Double, _ v: Double) -> SIMD3<Float> {
+        let fx = fraction(u * 8 + 0.3)
+        var factor = 0.92 + 0.12 * noise(u, v, cellsX: 32, cellsY: 3, seed: 26)
+        if fx < 0.06 { factor *= 1.22 } else if fx < 0.12 { factor *= 0.62 }
+        return base * Float(factor)
     }
 
     /// Roughcast: fine speckle, soft clouds and a few dark pits.

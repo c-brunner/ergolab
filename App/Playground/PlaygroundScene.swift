@@ -1008,10 +1008,13 @@ final class PlaygroundScene {
         let band = fogged ? min(band, hazeAmounts.count - 1) : 0
         let key = band * 100 + index
         if let cached = wallMaterials[key] { return cached }
-        var pixels = wallPixelCache[index] ?? WallTexture.bake(palette: index)
-        wallPixelCache[index] = pixels
+        let size = WallTexture.size(palette: index)
+        // (Roofs have snow in winter, walls look the same all year.)
+        let cacheKey = index + (environment.season == .winter ? 1000 : 0)
+        var pixels = wallPixelCache[cacheKey] ?? WallTexture.bake(palette: index, size: size, season: environment.season)
+        wallPixelCache[cacheKey] = pixels
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
-        guard let texture = try? makeTexture(rgba: pixels, width: WallTexture.size, height: WallTexture.size, mipmaps: true) else { return nil }
+        guard let texture = try? makeTexture(rgba: pixels, width: size, height: size, mipmaps: true) else { return nil }
         let material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
         wallMaterials[key] = material
         return material

@@ -139,14 +139,16 @@ public enum GrassMesh {
                 guard let h = heightAt(p.x, p.y), let colour = ground(p.x, p.y), let e = heightAt(p.x + 3, p.y), let w = heightAt(p.x - 3, p.y),
                       let n = heightAt(p.x, p.y + 3), let o = heightAt(p.x, p.y - 3) else { return nil }
                 let land = landCover?.landClass(east: p.x, north: p.y) ?? .unknown
-                if land.allowsGrass {
+                let lawn = land == .urban ? Double(GroundClassifier.lawn(east: p.x, north: p.y)) : 0
+                if land.allowsGrass || lawn > 0.3 {
                     let slope = atan(hypot((e - w) / 6, (n - o) / 6)) * 180 / .pi
                     var cover = SceneryRules.meadowCover(altitude: h, slopeDegrees: slope, treeline: treeline, snowLine: snowLine)
                     if land == .forest { cover *= 0.7 }
                     if land == .farmland { cover *= 0.8 }
+                    if land == .urban { cover *= lawn }
                     cells[cell].cover = cover
-                    // Short grass above the trees and in their shade.
-                    cells[cell].tall = (h > treeline ? 0.6 : 1) * (land == .forest ? 0.7 : 1) * (params.season == .winter ? 0.7 : 1)
+                    // Short grass above the trees and in their shade; lawns are mown.
+                    cells[cell].tall = (h > treeline ? 0.6 : 1) * (land == .forest ? 0.7 : 1) * (land == .urban ? 0.6 : 1) * (params.season == .winter ? 0.7 : 1)
                 }
                 for shade in 0..<shades {
                     // (The colour of the ground holds its light: a tip in the shade of a mountain stays dark.)
