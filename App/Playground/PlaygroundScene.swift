@@ -328,7 +328,7 @@ final class PlaygroundScene {
     private var riderVariants: [MeshResource] = []
     private var runnerVariants: [MeshResource] = []
     private var appliedSport: LiveSport = .cycling
-    private var wheelMesh: MeshResource?
+    private var wheelMesh: MeshResource?, carWheelMesh: MeshResource?
     private var riderFrame = -1
     private var pendingApply: [() -> Void] = []
 
@@ -891,6 +891,7 @@ final class PlaygroundScene {
         hikerMeshes = [:]
         alpineMeshes = []
         bikeMeshes = [:]
+        carWheelMesh = nil
         carMeshes = [:]          // (their texture coordinates follow the settings)
         trainMeshes = nil
         headlightMaterial = nil
@@ -2388,9 +2389,20 @@ final class PlaygroundScene {
                 carEntities[car.number] = made
             }
             if carEntities[car.number] == nil {
-                if carMeshes[car.look] == nil { carMeshes[car.look] = try? MeshResource.generate(from: [figureDescriptor(RoadTraffic.mesh(look: car.look), name: "car \(car.look)")]) }
+                if carMeshes[car.look] == nil { carMeshes[car.look] = try? MeshResource.generate(from: [figureDescriptor(RoadTraffic.mesh(look: car.look, wheels: !model.settings.turningWheels), name: "car \(car.look)")]) }
                 guard let mesh = carMeshes[car.look], let made = vehicle(mesh) else { continue }
                 addHeadlights(RoadTraffic.lamps(look: car.look), to: made)
+                if model.settings.turningWheels {
+                    if carWheelMesh == nil { carWheelMesh = try? MeshResource.generate(from: [figureDescriptor(RoadTraffic.wheel(), name: "car wheel")]) }
+                    if let carWheelMesh {
+                        bikeWheels[car.number] = RoadTraffic.wheelPlaces(look: car.look).compactMap { place in
+                            guard let wheel = vehicle(carWheelMesh) else { return nil }
+                            wheel.position = place
+                            made.addChild(wheel)
+                            return wheel
+                        }
+                    }
+                }
                 carEntities[car.number] = made
             }
             guard let entity = carEntities[car.number] else { continue }
@@ -2414,6 +2426,10 @@ final class PlaygroundScene {
                 setClear(trailer, car.clear)
             }
             setClear(entity, car.clear)
+            if car.kind == .car, let wheels = bikeWheels[car.number] {
+                let spin = simd_quatf(angle: Float((car.along / Double(RoadTraffic.wheelRadius)).truncatingRemainder(dividingBy: 2 * .pi)), axis: [1, 0, 0])
+                for wheel in wheels { wheel.orientation = spin }
+            }
             if car.isBike, let frames = bikeMeshes[car.look], frames.count == RoadCyclist.frames {
                 let frame = frames[RoadCyclist.frame(turns: car.turns)]
                 if entity.model?.mesh !== frame { entity.model?.mesh = frame }
@@ -2480,13 +2496,16 @@ final class PlaygroundScene {
         }
     }
 
-    /// Water behind the wheels of the nearest car on a wet road.
+    /// Water behind the wheels of the nearest car on a wet road, snow where some lies.
     private func updateCarSpray(dt: Double) {
         carSpray.advance(dt)
-        guard model.settings.carSpray, precipitationKind == .rain, tunnelDark < 0.5,
+        guard model.settings.carSpray, tunnelDark < 0.5, let environment,
               let car = traffic.cars.filter({ $0.kind == .car && $0.along > distance - 25 && $0.along < distance + 130 }).min(by: { abs($0.along - distance - 10) < abs($1.along - distance - 10) }), let entity = carEntities[car.number] else { return }
+        // (By the height of the car, not of the rider. No car throws anything up in a tunnel.)
+        let inTunnel = roadLevels.resolve(at: car.along, ground: 0).mode == .tunnel
+        guard !inTunnel, let kind = GroundPuffKind.ofCar(lies: Double(entity.position.y) > environment.snowLine, precipitation: precipitationKind) else { return }
         spraySide = -spraySide
-        carSpray.roll(.carSpray, meters: car.speed * dt, speed: car.speed, at: entity.position + entity.orientation.act(SIMD3(spraySide * Float.random(in: 0.3...0.75), 0.05, 1.7)), forward: entity.orientation.act(SIMD3(0, 0, -1)) * 0.5)
+        carSpray.roll(kind, meters: car.speed * dt, speed: car.speed, at: entity.position + entity.orientation.act(SIMD3(spraySide * Float.random(in: 0.3...0.75), 0.05, 1.7)), forward: entity.orientation.act(SIMD3(0, 0, -1)) * 0.5)
     }
 
     // MARK: Drifting snow and whirling leaves
@@ -5518,7 +5537,7 @@ final class PlaygroundScene {
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight, \(aircraftLights.count(where: { $0.entity.isEnabled })) with lights" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near, \(balloons.values.flatMap(\.list).count(where: { $0.flame?.isEnabled == true })) burn" : "off"); light of \(carBeams.count) cars on the road
         At the finish: \(settings.spectators ? "\(crowd.count) people" : "people off"), flags \(settings.finishFlags ? (crowd.flags == nil ? "not yet" : "wave") : "off")
-        On the way: cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), motorcycles \(settings.motorcycles ? "\(traffic.cars.count { $0.kind == .motorcycle })" : "off"), tractors \(settings.tractors ? "\(traffic.cars.count { $0.kind == .tractor })" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
+        On the way: wheels of cars \(settings.turningWheels ? "turn" : "stand still"), cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), motorcycles \(settings.motorcycles ? "\(traffic.cars.count { $0.kind == .motorcycle })" : "off"), tractors \(settings.tractors ? "\(traffic.cars.count { $0.kind == .tractor })" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
         On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
         In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")

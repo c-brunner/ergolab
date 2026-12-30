@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 30 Dec 2026, 16:36. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 30 Dec 2026, 16:49. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -151,6 +151,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 30 Dec 16:11 | **Build `2d61684` on the devices** (iPhone: installed and started; iPad: installed, not started because it was locked). **Rings of the rain and of fish on the lakes** (features 1 and 2 of the next ten). Checked in the simulator at the Wörthersee, km 23.5, in rain, by day, in the morning and in winter (none). All tests pass (821 + 13). Not seen on a device. | `WaterRings`, `PlaygroundScene`, `WaterRingTests` |
 | 30 Dec 16:27 | **Ring around the sun and the moon, red warning lights on masts, glow around lamps in fog** (features 3 to 5). Checked in the simulator: Wörthersee km 18 (mast by night) and km 5 (ring), Grossglockner road km 0.8 at 22 h in fog, with and without. Changed on the way: the glow filled half the picture beside a lamp, now it fades out close to the eye. All tests pass (824 + 13). Not seen on a device. | `SkyLights`, `LandmarkMesh`, `PlaygroundScene`, `SkyLightTests` |
 | 30 Dec 16:36 | **Bats, moths around the lamps, seeds over the meadows** (features 6 to 8). Checked in the simulator on the Grossglockner road: km 0.8 at 22:30 (moths), km 3 and 5 by day (seeds), km 5.1 to 5.3 at 20:36 (bats). Changed on the way: a seed near the eye was a grey ball. All tests pass (827 + 13). Not seen on a device. | `SmallFliers`, `PlaygroundScene`, `SmallFlierTests` |
+| 30 Dec 16:49 | **Turning wheels of cars, snow whirled up behind cars** (features 9 and 10; these ten are finished). Checked in the simulator on the Grossglockner road at km 6 (summer) and km 28 (winter; the snow only from close by with a wider limit in the test copy, no car passed the rider in the series). Measured in the simulator, all of the ten on and off, twice each: fog at night 7.0 and 7.2 against 7.2 and 7.0 ms of graphics time, rain at the lake 7.2 and 7.1 against 7.6 and 7.6 ms; processor 0.29 to 0.40 ms a frame in all cases. No cost can be seen. All tests pass (829 + 13). Not seen on a device. | `RoadTraffic`, `RideGround`, `PlaygroundScene`, `RoadLifeTests` |
 
 ## Open and unverified
 

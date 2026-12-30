@@ -79,6 +79,13 @@ public enum GroundPuffKind: String, Sendable, CaseIterable {
     case breath
     /// The water that the wheels of a car throw up (`RoadTraffic`).
     case carSpray
+    /// The snow that they whirl up.
+    case carSnow
+
+    /// What the wheels of a car throw up on an asphalt road (cars drive on no other): `lies`: whether snow lies beside it there.
+    public static func ofCar(lies: Bool, precipitation: PrecipitationKind) -> GroundPuffKind? {
+        precipitation == .rain ? .carSpray : precipitation == .snow || lies ? .carSnow : nil
+    }
 
     /// The dust of a path needs dry ground: there is none in rain, in snowfall and in winter.
     public static func on(_ surface: RoadSurface, snowy: Bool, precipitation: PrecipitationKind, season: LiveSeason, inTunnel: Bool) -> GroundPuffKind? {
@@ -107,21 +114,21 @@ public enum GroundPuffKind: String, Sendable, CaseIterable {
         switch self {
         case .dust: return SIMD3(0.80, 0.72, 0.58)
         case .spray, .carSpray: return SIMD3(0.80, 0.85, 0.90)
-        case .snow: return SIMD3(0.97, 0.98, 1)
+        case .snow, .carSnow: return SIMD3(0.97, 0.98, 1)
         case .mud: return SIMD3(0.36, 0.28, 0.20)
         case .breath: return SIMD3(0.95, 0.97, 1)
         }
     }
     /// The most a puff covers of what is behind it.
-    var opacity: Float { self == .carSpray ? 0.32 : self == .breath ? 0.40 : self == .dust ? 0.50 : (self == .spray ? 0.45 : 0.70) }
+    var opacity: Float { self == .carSnow ? 0.42 : self == .carSpray ? 0.32 : self == .breath ? 0.40 : self == .dust ? 0.50 : (self == .spray ? 0.45 : 0.70) }
     /// Seconds until it is gone, the diameter at the start and the growth in metres per second.
-    var life: Float { self == .carSpray ? 0.95 : self == .breath ? 1.1 : self == .dust ? 0.9 : (self == .spray ? 0.45 : 0.6) }
+    var life: Float { self == .carSnow ? 1.5 : self == .carSpray ? 0.95 : self == .breath ? 1.1 : self == .dust ? 0.9 : (self == .spray ? 0.45 : 0.6) }
     /// (Mud flies in small clods, which do not grow.)
-    var size: Float { self == .carSpray ? 0.35 : self == .breath ? 0.10 : self == .dust ? 0.16 : (self == .mud ? 0.06 : 0.10) }
-    var growth: Float { self == .carSpray ? 1.5 : self == .breath ? 0.42 : self == .dust ? 0.6 : (self == .mud ? 0.05 : 0.5) }
+    var size: Float { self == .carSnow ? 0.4 : self == .carSpray ? 0.35 : self == .breath ? 0.10 : self == .dust ? 0.16 : (self == .mud ? 0.06 : 0.10) }
+    var growth: Float { self == .carSnow ? 1.7 : self == .carSpray ? 1.5 : self == .breath ? 0.42 : self == .dust ? 0.6 : (self == .mud ? 0.05 : 0.5) }
     /// Speed upwards at the start and how strongly it falls again.
-    var rise: Float { self == .carSpray ? 0.9 : self == .breath ? 0.18 : self == .dust ? 0.5 : (self == .spray ? 1.9 : 1.2) }
-    var gravity: Float { self == .carSpray ? 0.5 : self == .breath ? -0.1 : self == .dust ? 0.15 : 4 }
+    var rise: Float { self == .carSnow ? 0.75 : self == .carSpray ? 0.9 : self == .breath ? 0.18 : self == .dust ? 0.5 : (self == .spray ? 1.9 : 1.2) }
+    var gravity: Float { self == .carSnow ? 0.35 : self == .carSpray ? 0.5 : self == .breath ? -0.1 : self == .dust ? 0.15 : 4 }
 }
 
 /// The puffs of dust, spray or snow behind the rider: a few soft discs that stay where they were thrown up, grow and fade. A fixed number of

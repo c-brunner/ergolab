@@ -44,6 +44,25 @@ import simd
         #expect(last?.kind == .tractor)
     }
 
+    @Test func wheelsOfCarsCanTurn() {
+        let wheel = RoadTraffic.wheel(), r = RoadTraffic.wheelRadius
+        #expect(wheel.positions.allSatisfy { hypot($0.y, $0.z) < r + 0.001 && abs($0.x) < 0.11 } && wheel.triangleCount < 200)
+        // Something light on it is not the same all round, or nothing would seem to turn.
+        let light = ObjectPalette.uv(ObjectPalette.Index.metal), spokes = zip(wheel.positions, wheel.uvs).filter { $0.1 == light && hypot($0.0.y, $0.0.z) > 0.21 && hypot($0.0.y, $0.0.z) < 0.22 }
+        #expect(spokes.count >= 20)
+        for look in 0..<6 {
+            let whole = RoadTraffic.mesh(look: look), bare = RoadTraffic.mesh(look: look, wheels: false), places = RoadTraffic.wheelPlaces(look: look)
+            #expect(places.count == 4 && Set(places.map { $0.x < 0 }).count == 2 && places.allSatisfy { $0.y == r } && bare.triangleCount < whole.triangleCount && bare.positions.map(\.y).min()! > 0.2)
+        }
+    }
+
+    @Test func carsWhirlUpSnowOrWater() {
+        #expect(GroundPuffKind.ofCar(lies: false, precipitation: .rain) == .carSpray && GroundPuffKind.ofCar(lies: true, precipitation: .none) == .carSnow && GroundPuffKind.ofCar(lies: false, precipitation: .snow) == .carSnow && GroundPuffKind.ofCar(lies: false, precipitation: .none) == nil)
+        var puffs = GroundPuffs()
+        for _ in 0..<60 { puffs.advance(1 / 30); puffs.roll(.carSnow, meters: 0.6, speed: 18, at: .zero, forward: SIMD3(0, 0, -1)) }
+        #expect(puffs.puffs.count(where: \.isAlive) > 20 && puffs.puffs.allSatisfy { $0.position.y > -0.2 && $0.size < 3.2 })
+    }
+
     @Test func motorcyclesLeanIntoTheBend() {
         for side in [1.0, -1] {
             // Most of a circle of 60 m, once to the left and once to the right.

@@ -148,7 +148,8 @@ public struct RoadTraffic: Sendable {
     }
 
     /// A car that looks along -z, its wheels on the ground at y = 0. No make: simple shapes, plates without letters.
-    public static func mesh(look: Int) -> MeshData {
+    /// Without `wheels` they are left out, to be put on as turning ones (`wheel`, `wheelPlaces`).
+    public static func mesh(look: Int, wheels: Bool = true) -> MeshData {
         var mesh = MeshData()
         let s = shape(look), paint = paints[look / shapes % paints.count], wide: Float = look % shapes == 2 ? 0.95 : 0.88, inside = SIMD3<Float>(0, 0.7, 0)
         let isVan = look % shapes == 2
@@ -184,7 +185,37 @@ public struct RoadTraffic: Sendable {
         plate(0, 0.38, front - 0.01, 0.26, 0.055, Index.postWhite)
         plate(0, 0.6, rear, 0.26, 0.055, Index.postWhite)
         // Wheels.
-        for z in [-s.half + 0.78, s.half - 0.76] { for x: Float in [-1, 1] { addWheel(centre: SIMD3(x * (wide - 0.06), 0.32, z), out: x, into: &mesh) } }
+        if wheels { for c in wheelPlaces(look: look) { addWheel(centre: c, out: c.x < 0 ? -1 : 1, into: &mesh) } }
+        return mesh
+    }
+
+    public static let wheelRadius: Float = 0.32
+    /// The middles of the four wheels.
+    public static func wheelPlaces(look: Int) -> [SIMD3<Float>] {
+        let half = shape(look).half, wide: Float = look % shapes == 2 ? 0.95 : 0.88
+        return [-half + 0.78, half - 0.76].flatMap { z in [-1, 1].map { SIMD3(Float($0) * (wide - 0.06), wheelRadius, z) } }
+    }
+    /// A wheel around its middle that shows that it turns: five light spokes on dark ground, the same on both sides.
+    public static func wheel() -> MeshData {
+        var mesh = MeshData()
+        let sides = 16, r = wheelRadius, half: Float = 0.095, tyre = ObjectPalette.uv(Index.tyre), metal = ObjectPalette.uv(Index.metal)
+        func at(_ angle: Float, _ r: Float, _ x: Float) -> SIMD3<Float> { SIMD3(x, cos(angle) * r, sin(angle) * r) }
+        for k in 0..<sides {
+            let a = Float(k) / Float(sides) * 2 * .pi, b = Float(k + 1) / Float(sides) * 2 * .pi
+            mesh.addFlatQuad(at(a, r, half), at(b, r, half), at(b, r, -half), at(a, r, -half), uv: tyre, awayFrom: .zero)
+            for x in [half, -half] { mesh.addFlatTriangle(SIMD3(x, 0, 0), at(a, r, x), at(b, r, x), uv: tyre, awayFrom: .zero) }
+        }
+        for x in [half + 0.008, -half - 0.008] {
+            for k in 0..<5 {
+                let a = Float(k) / 5 * 2 * .pi
+                mesh.addFlatQuad(at(a - 0.6, 0.05, x), at(a + 0.6, 0.05, x), at(a + 0.2, 0.215, x), at(a - 0.2, 0.215, x), uv: metal, awayFrom: .zero)
+            }
+            for k in 0..<10 {
+                let a = Float(k) / 10 * 2 * .pi, b = Float(k + 1) / 10 * 2 * .pi
+                mesh.addFlatQuad(at(a, 0.2, x), at(b, 0.2, x), at(b, 0.23, x), at(a, 0.23, x), uv: metal, awayFrom: .zero)
+                mesh.addFlatTriangle(SIMD3(x, 0, 0), at(a, 0.055, x), at(b, 0.055, x), uv: metal, awayFrom: .zero)
+            }
+        }
         return mesh
     }
 
