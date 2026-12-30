@@ -24,6 +24,16 @@ public enum WoodEdge {
                     halfWidth: @escaping (_ distance: Double) -> Double = { _ in 3 }, isPath: @escaping (_ distance: Double) -> Bool = { _ in false }) {
             self.yard = yard; self.hasTrees = hasTrees; self.trees = trees; self.tracks = tracks; self.lines = lines; self.halfWidth = halfWidth; self.isPath = isPath
         }
+        /// From what the map knows of a detail piece of the course (`data`) and of it and its neighbours (`around`). The wild animals ask too (`WildLand`): they walk around what stands here.
+        public init(route: LocalRoute, index: Int, data: OSMData, around: [OSMData], cover: LandCoverMap, rivers: [[SIMD2<Double>]], halfWidth: @escaping (_ distance: Double) -> Double,
+                    isPath: @escaping (_ distance: Double) -> Bool, heightAt: @escaping (_ east: Double, _ north: Double) -> Double?) {
+            let box = OSMDetails.bounds(route: route, index: index, padding: 160), streets = around.flatMap(\.streets)
+            self.init(yard: YardLife.Ground(landClass: { cover.landClass(east: $0.x, north: $0.y) }, houses: around.flatMap(\.buildings).map(\.ring), streets: streets.map(\.points),
+                                            rows: data.polygons.filter { $0.crop != nil }.map(\.ring), heightAt: heightAt),
+                      hasTrees: { cover.allowsGuessedTrees(east: $0.x, north: $0.y) },
+                      trees: cover.trees.map(\.position).filter { $0.x > box.minEast && $0.x < box.maxEast && $0.y > box.minNorth && $0.y < box.maxNorth },
+                      tracks: streets.filter { $0.kind == .track }.map(\.points), lines: around.flatMap(\.railways).map(\.points) + rivers, halfWidth: halfWidth, isPath: isPath)
+        }
         /// Grass or a field, or ground that the map was asked about and calls nothing.
         func isOpen(_ p: SIMD2<Double>) -> Bool {
             switch yard.landClass(p) {
@@ -150,18 +160,8 @@ public enum LandLife {
 
     /// `isSouth`: the sun stands in the north at midday. `snowLine`: snow lies on things above it.
     public static func piece(route: LocalRoute, from start: Double, to end: Double, seed: UInt64, wishes: Wishes, isSouth: Bool = false, isWinter: Bool, snowLine: Double, on ground: WoodEdge.Ground) -> Piece {
-        var piece = Piece(), isOpen = false, ground = ground
-        let heightAt = ground.yard.heightAt, end = min(end, route.totalMeters)
-        guard end - start > 60 else { return piece }
-        ground.yard.heightAt = { east, north in let h = heightAt(east, north); if h == nil { isOpen = true }; return h }
-        ground.taken = WoodEdge.taken(route: route, from: start, to: end, seed: seed, on: ground)
-        isOpen = false          // (what the sprinklers did not know does not matter here)
-        // (All places are looked for in the same order whatever is wanted: a switch moves nothing.)
-        let hives = Beehives.rows(route: route, from: start, to: end, isSouth: isSouth, on: ground)
-        ground.taken += hives.map { ($0.place, 9) }
-        let hides = RaisedHide.hides(route: route, from: start, to: end, on: ground)
-        ground.taken += hides.map { ($0.place, 9) }
-        let piles = LogPiles.piles(route: route, from: start, to: end, on: ground)
+        var piece = Piece()
+        let (hives, hides, piles, isOpen) = places(route: route, from: start, to: end, seed: seed, isSouth: isSouth, on: ground)
         func middle(_ place: SIMD2<Double>, _ height: Double, _ up: Float) -> SIMD3<Float> { SIMD3(Float(place.x), Float(height) + up, Float(-place.y)) }
         func isWhite(_ height: Double) -> Bool { isWinter || height > snowLine }
         if wishes.hives {
@@ -175,5 +175,27 @@ public enum LandLife {
         if wishes.logs { for pile in piles { LogPiles.add(pile, hasSnow: isWhite(pile.height), into: &piece.mesh); piece.logs.append(middle(pile.place, pile.height, 0.6)) } }
         piece.isOpen = isOpen
         return piece
+    }
+
+    /// Where they stand. All places are looked for in the same order whatever is wanted: a switch moves nothing. `isOpen`: a height was missing.
+    static func places(route: LocalRoute, from start: Double, to end: Double, seed: UInt64, isSouth: Bool, on ground: WoodEdge.Ground) -> (hives: [Beehives.Row], hides: [RaisedHide.Hide], piles: [LogPiles.Pile], isOpen: Bool) {
+        var isOpen = false, ground = ground
+        let heightAt = ground.yard.heightAt, end = min(end, route.totalMeters)
+        guard end - start > 60 else { return ([], [], [], false) }
+        ground.yard.heightAt = { east, north in let h = heightAt(east, north); if h == nil { isOpen = true }; return h }
+        ground.taken = WoodEdge.taken(route: route, from: start, to: end, seed: seed, on: ground)
+        isOpen = false          // (what the sprinklers did not know does not matter here)
+        let hives = Beehives.rows(route: route, from: start, to: end, isSouth: isSouth, on: ground)
+        ground.taken += hives.map { ($0.place, 9) }
+        let hides = RaisedHide.hides(route: route, from: start, to: end, on: ground)
+        ground.taken += hides.map { ($0.place, 9) }
+        let piles = LogPiles.piles(route: route, from: start, to: end, on: ground)
+        return (hives, hides, piles, isOpen)
+    }
+
+    /// The room that they take, for those who walk there.
+    public static func taken(route: LocalRoute, from start: Double, to end: Double, seed: UInt64, isSouth: Bool, on ground: WoodEdge.Ground) -> [(middle: SIMD2<Double>, radius: Double)] {
+        let all = places(route: route, from: start, to: end, seed: seed, isSouth: isSouth, on: ground)
+        return all.hives.map { ($0.place, 4) } + all.hides.map { ($0.place, 2.5) } + all.piles.map { ($0.place, 4) }
     }
 }

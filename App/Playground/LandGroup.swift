@@ -85,16 +85,13 @@ final class LandGroup: SceneGroup {
         }), let data = stage.details(j) else { return }
         landBuilding = true
         let mine = turn, moment = stage.now, tiles = stage.tilesArrived, way = stage.surfaces, near = [j - 1, j, j + 1].compactMap(stage.details)
-        let houses = near.flatMap(\.buildings).map(\.ring), streets = near.flatMap(\.streets), lines = near.flatMap(\.railways).map(\.points) + stage.rivers, start = Double(j) * OSMDetails.length, box = OSMDetails.bounds(route: route, index: j, padding: 160)
-        let isWinter = environment.season == .winter, snowLine = environment.snowLine, isSouth = environment.latitude < 0, rows = data.polygons.filter { $0.crop != nil }.map(\.ring)
+        let rivers = stage.rivers, start = Double(j) * OSMDetails.length
+        let isWinter = environment.season == .winter, snowLine = environment.snowLine, isSouth = environment.latitude < 0
         let fly = Beehives.fly(season: environment.season, sunElevation: environment.sunElevation, sky: environment.sky, precipitation: stage.precipitation)
         Task {
             let piece = await Task.detached(priority: .utility) {
-                let yard = YardLife.Ground(landClass: { cover.landClass(east: $0.x, north: $0.y) }, houses: houses, streets: streets.map(\.points), rows: rows,
-                                           heightAt: { east, north in sampler.nearHeight(east: east, north: north).map { $0 - way.trench(route: route, east: east, north: north) } })
-                let trees = cover.trees.map(\.position).filter { $0.x > box.minEast && $0.x < box.maxEast && $0.y > box.minNorth && $0.y < box.maxNorth }
-                let ground = WoodEdge.Ground(yard: yard, hasTrees: { cover.allowsGuessedTrees(east: $0.x, north: $0.y) }, trees: trees, tracks: streets.filter { $0.kind == .track }.map(\.points), lines: lines,
-                                             halfWidth: { way.width(at: $0) / 2 }, isPath: { way.isPath(at: $0) })
+                let ground = WoodEdge.Ground(route: route, index: j, data: data, around: near, cover: cover, rivers: rivers, halfWidth: { way.width(at: $0) / 2 }, isPath: { way.isPath(at: $0) },
+                                             heightAt: { east, north in sampler.nearHeight(east: east, north: north).map { $0 - way.trench(route: route, east: east, north: north) } })
                 return LandLife.piece(route: route, from: start, to: start + OSMDetails.length, seed: 7, wishes: .init(hives: wishes.beehives, hides: wishes.hides, logs: wishes.logPiles), isSouth: isSouth, isWinter: isWinter, snowLine: snowLine, on: ground)
             }.value
             guard mine == turn else { return }
