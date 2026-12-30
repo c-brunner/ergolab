@@ -30,15 +30,52 @@ public enum RoadVehicles {
         mesh.addOrientedBox(base: SIMD3(c.x, low.y, c.z), right: SIMD3(1, 0, 0), forward: SIMD3(0, 0, -1), halfRight: (high.x - low.x) / 2, halfForward: (high.z - low.z) / 2, height: high.y - low.y, paletteIndex: colour)
     }
 
+    // MARK: Turning wheels
+
+    /// A wheel that is put on as an entity of its own: where its middle is, and its form.
+    public struct Wheel: Sendable, Hashable {
+        public var place: SIMD3<Float>, radius: Float, half: Float, hub: Int, isLugged: Bool
+        /// Wheels with the same form share a mesh.
+        public var form: Wheel { var form = self; form.place = .zero; return form }
+    }
+    public static let motorcycleWheels = [Wheel(place: SIMD3(0, 0.31, -0.74), radius: 0.31, half: 0.06, hub: I.metal, isLugged: false), Wheel(place: SIMD3(0, 0.31, 0.7), radius: 0.31, half: 0.085, hub: I.metal, isLugged: false)]
+    public static func tractorWheels(look: Int) -> [Wheel] {
+        let hub = [I.flowerYellow, I.frameWhite, I.metal][look % looks]
+        return [Float(-0.85), 0.85].flatMap { x in [Wheel(place: SIMD3(x, 0.78, 0.85), radius: 0.78, half: 0.22, hub: hub, isLugged: true), Wheel(place: SIMD3(x * 0.92, 0.5, -1.2), radius: 0.5, half: 0.16, hub: hub, isLugged: true)] }
+    }
+    public static let trailerWheels = [Float(-0.92), 0.92].flatMap { x in [Float(-0.05), 0.85].map { Wheel(place: SIMD3(x, 0.42, $0), radius: 0.42, half: 0.13, hub: I.metal, isLugged: false) } }
+
+    /// A wheel around its middle that shows that it turns: five dark holes in the hub, and lugs on the tyre of a tractor.
+    public static func mesh(of wheel: Wheel) -> MeshData {
+        var mesh = MeshData()
+        let r = wheel.radius, half = wheel.half, dark = ObjectPalette.uv(I.tyre), hub = ObjectPalette.uv(wheel.hub)
+        Self.wheel(&mesh, centre: .zero, radius: wheel.isLugged ? r * 0.965 : r, half: half, hub: wheel.hub)
+        func at(_ angle: Float, _ r: Float, _ x: Float) -> SIMD3<Float> { SIMD3(x, cos(angle) * r, sin(angle) * r) }
+        for side: Float in [-1, 1] {
+            // (The hub is a flat cone: at its middle 0.8 of the way out, at its rim the whole way.)
+            for k in 0..<5 {
+                let a = Float(k) / 5 * 2 * .pi, x = side * (half + 0.004)
+                mesh.addFlatQuad(at(a - 0.3, r * 0.27, x), at(a + 0.3, r * 0.27, x), at(a + 0.3, r * 0.52, x), at(a - 0.3, r * 0.52, x), uv: dark, awayFrom: .zero)
+            }
+            for k in 0..<8 { mesh.addFlatTriangle(SIMD3(side * (half + 0.012), 0, 0), at(Float(k) * .pi / 4, r * 0.18, side * half * 0.9), at(Float(k + 1) * .pi / 4, r * 0.18, side * half * 0.9), uv: hub, awayFrom: .zero) }
+            if wheel.isLugged {
+                for k in 0..<14 {
+                    let a = (Float(k) + (side < 0 ? 0.5 : 0)) / 14 * 2 * .pi
+                    mesh.addBeam(from: at(a, r * 0.975, side * half * 1.02), to: at(a + 0.16, r * 0.975, side * half * 0.05), width: r * 0.05, height: r * 0.07, paletteIndex: I.post)
+                }
+            }
+        }
+        return mesh
+    }
+
     // MARK: Motorcycle
 
     public static let motorcycleLamp = SIMD3<Float>(0, 0.88, -0.74)
     /// The motorcycle with its rider, who leans forward a little.
-    public static func motorcycle(look: Int) -> MeshData {
+    public static func motorcycle(look: Int, wheels: Bool = true) -> MeshData {
         var mesh = MeshData()
         let paint = [I.shutterRed, I.flowerBlue, I.post][look % looks], suit = [I.tyre, I.post, I.shutterBrown][look % looks], helmet = [I.frameWhite, I.flowerRed, I.flowerYellow][look % looks]
-        wheel(&mesh, centre: SIMD3(0, 0.31, -0.74), radius: 0.31, half: 0.06, hub: I.metal)
-        wheel(&mesh, centre: SIMD3(0, 0.31, 0.7), radius: 0.31, half: 0.085, hub: I.metal)
+        if wheels { for one in motorcycleWheels { wheel(&mesh, centre: one.place, radius: one.radius, half: one.half, hub: one.hub) } }
         let ahead = SIMD3<Float>(0, 0, -1)
         func blob(_ c: SIMD3<Float>, _ r: SIMD3<Float>, _ along: SIMD3<Float>, _ colour: Int) {
             let axis = simd_normalize(along)
@@ -94,12 +131,11 @@ public enum RoadVehicles {
     // MARK: Tractor and trailer
 
     public static let tractorLamps = [SIMD3<Float>(-0.28, 1.12, -1.92), SIMD3<Float>(0.28, 1.12, -1.92)]
-    public static func tractor(look: Int) -> MeshData {
+    public static func tractor(look: Int, wheels: Bool = true) -> MeshData {
         var mesh = MeshData()
-        let paint = [I.shutterGreen, I.shutterRed, I.flowerBlue][look % looks], hub = [I.flowerYellow, I.frameWhite, I.metal][look % looks]
+        let paint = [I.shutterGreen, I.shutterRed, I.flowerBlue][look % looks]
+        if wheels { for one in tractorWheels(look: look) { wheel(&mesh, centre: one.place, radius: one.radius, half: one.half, hub: one.hub) } }
         for x: Float in [-0.85, 0.85] {
-            wheel(&mesh, centre: SIMD3(x, 0.78, 0.85), radius: 0.78, half: 0.22, hub: hub)
-            wheel(&mesh, centre: SIMD3(x * 0.92, 0.5, -1.2), radius: 0.5, half: 0.16, hub: hub)
             // Mudguard over the large wheel.
             for k in 0..<5 {
                 func at(_ n: Int) -> SIMD3<Float> { let a = Float(n) / 5 * 2.3 - 1.25; return SIMD3(x, 0.78 + cos(a) * 0.88, 0.85 + sin(a) * 0.88) }
@@ -131,9 +167,9 @@ public enum RoadVehicles {
     }
 
     /// The trailer around its own middle: with bales of hay, with cut grass, or empty.
-    public static func trailer(look: Int) -> MeshData {
+    public static func trailer(look: Int, wheels: Bool = true) -> MeshData {
         var mesh = MeshData()
-        for x: Float in [-0.92, 0.92] { for z: Float in [-0.05, 0.85] { wheel(&mesh, centre: SIMD3(x, 0.42, z), radius: 0.42, half: 0.13, hub: I.metal) } }
+        if wheels { for one in trailerWheels { wheel(&mesh, centre: one.place, radius: one.radius, half: one.half, hub: one.hub) } }
         mesh.addBeam(from: SIMD3(0, 0.6, -3.2), to: SIMD3(0, 0.78, -1.9), width: 0.1, height: 0.1, paletteIndex: I.post)
         box(&mesh, SIMD3(-0.95, 0.35, -0.12), SIMD3(0.95, 0.48, 0.92), I.post)
         box(&mesh, SIMD3(-1.1, 0.88, -2.05), SIMD3(1.1, 1.0, 2.05), I.post)

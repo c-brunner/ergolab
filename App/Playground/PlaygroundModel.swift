@@ -60,7 +60,7 @@ final class PlaygroundModel {
         var moonPath = true, lakeIce = true
         /// Rings of the rain and of fish on the lakes (`WaterRings`).
         var waterRings = true
-        /// Wheels of cars that turn (`RoadTraffic.wheel`).
+        /// Wheels of cars, motorcycles and tractors that turn (`RoadTraffic.wheel`, `RoadVehicles.mesh(of:)`).
         var turningWheels = true
         /// Bats at dusk (`Bats`), seeds that drift over the meadows and moths around the lamps (`Floaters`).
         var bats = true, seeds = true, moths = true
@@ -72,6 +72,8 @@ final class PlaygroundModel {
         var fountains = true, sprinklers = true
         /// Laundry beside houses and scarecrows on fields (`YardLife`).
         var laundry = true, scarecrows = true
+        /// Dogs of the hikers (`TrailDog`), herons at the lakes (`Herons`).
+        var dogs = true, herons = true
         var aircraftLights = true, burnerFlames = true, carBeams = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true

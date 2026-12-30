@@ -67,13 +67,15 @@ final class PlaygroundScene {
     /// The cyclists among them: frames of the legs by look, the wheels of each, the spray behind the nearest car.
     private var carBeams: [Int: (entity: ModelEntity, start: Double, tiles: Int)] = [:], carBeamMaterial: UnlitMaterial?
     private var motorcycleMeshes: [MeshResource] = [], tractorMeshes: [MeshResource] = [], trailers: [Int: ModelEntity] = [:]
+    /// The turning wheels of motorcycles, tractors and their trailers with their radius, and a mesh for each form.
+    private var vehicleWheels: [Int: [(entity: ModelEntity, radius: Float)]] = [:], vehicleWheelMeshes: [RoadVehicles.Wheel: MeshResource] = [:]
     private var bikeMeshes: [Int: [MeshResource]] = [:], bikesBuilding = false, bikeWheels: [Int: [ModelEntity]] = [:], carSpray = GroundPuffs(), spraySide: Float = 1
     /// Snow that drifts over the road, and leaves behind the wheel.
     private var drift = SnowDrift(), driftEntities: [ModelEntity] = [], driftMaterials: [UnlitMaterial] = [], driftOpen = false, driftCheck = 0.0
     private var whirl = LeafWhirl(), whirlEntities: [ModelEntity] = [], whirlMaterials: [UnlitMaterial] = [], whirlTrees = 0, whirlCheck = 0.0
     private var carStretch: ClosedRange<Double>?, carOpen = 0.0, carCheck = 0.0, roundabouts: [Int: [ClosedRange<Double>]] = [:]
     /// Hikers on the trails (`TrailWalkers`): the simulation, the entities and the side that each group steps to, the frames of the stride by look (the last one stands).
-    private var walkers = TrailWalkers(), hikerEntities: [Int: [ModelEntity]] = [:], hikerSides: [Int: Double] = [:], hikerMeshes: [Int: [MeshResource]] = [:], hikersBuilding = false
+    private var walkers = TrailWalkers(), hikerEntities: [Int: [ModelEntity]] = [:], hikerSides: [Int: Double] = [:], dogs: [Int: ModelEntity] = [:], dogMeshes: [MeshResource] = [], hikerMeshes: [Int: [MeshResource]] = [:], hikersBuilding = false
     /// Marmots and chamois (`AlpineAnimals`) by piece of the way. `rise`: 0 on all fours ... 1 upright.
     private struct AlpineOne { var body: ModelEntity, head: ModelEntity?, animal: AlpineAnimals.Animal, rise: Float = 0, isUp = false }
     private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
@@ -87,6 +89,9 @@ final class PlaygroundScene {
     private var crowd = Crowd()
     /// Snow and cracks on frozen lakes: the pictures (made once), their materials for the light of now, and the layers of each window of the map.
     private var icePixels: ([UInt8], [UInt8])?, iceMaterials: [UnlitMaterial]?, iceBuilding = false, windowIce: [Int: [MeshData]] = [:]
+    /// Herons by window of the map; those that are shown, with the clock at which they flew off (`gone`: until the rider is far away).
+    private struct HeronOne { var heron: Herons.Heron, body: ModelEntity, wings: [ModelEntity], start: Double? = nil, isGone = false }
+    private var lakeHerons: [Int: [Herons.Heron]] = [:], herons: [SIMD2<Int>: HeronOne] = [:], heronMeshes: [MeshResource] = [], heronCheck = 0.0
     private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeLevels: [LakeKey: Double] = [:], windowLakes: [Int: [LakeKey: Double]] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
     /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
     private var railPaths: [RailTraffic.Path] = [], railPieces: Set<Int> = [], railBuilding = false, railCrossings: [LevelCrossingMesh.Crossing] = []
@@ -820,6 +825,7 @@ final class PlaygroundScene {
         waterFords = [:]
         lakeBoats = [:]
         lakeBirds = [:]
+        lakeHerons = [:]
         lakeLevels = [:]
         windowLakes = [:]
         ringLakes = [:]
@@ -917,7 +923,9 @@ final class PlaygroundScene {
         clearBats()
         batMeshes = []
         waterBirdMeshes = []
+        heronMeshes = []
         hikerMeshes = [:]
+        dogMeshes = []
         alpineMeshes = []
         bikeMeshes = [:]
         carWheelMesh = nil
@@ -2301,6 +2309,8 @@ final class PlaygroundScene {
         trailers = [:]
         motorcycleMeshes = []
         tractorMeshes = []
+        vehicleWheels = [:]
+        vehicleWheelMeshes = [:]
         for beam in carBeams.values { beam.entity.removeFromParent() }
         carBeams = [:]
         carBeamMaterial = nil
@@ -2333,6 +2343,17 @@ final class PlaygroundScene {
         sceneryRoot.addChild(entity)
         if shadowShare == 0 { registerHaze(entity, kind: .palette) }
         return entity
+    }
+
+    private func addWheels(_ wheels: [RoadVehicles.Wheel], to entity: ModelEntity) -> [(entity: ModelEntity, radius: Float)] {
+        guard model.settings.turningWheels else { return [] }
+        return wheels.compactMap { wheel in
+            if vehicleWheelMeshes[wheel.form] == nil { vehicleWheelMeshes[wheel.form] = try? MeshResource.generate(from: [figureDescriptor(RoadVehicles.mesh(of: wheel), name: "wheel")]) }
+            guard let mesh = vehicleWheelMeshes[wheel.form], let made = vehicle(mesh) else { return nil }
+            made.position = wheel.place
+            entity.addChild(made)
+            return (made, wheel.radius)
+        }
     }
 
     /// The shine of the lamps in front of a vehicle by night.
@@ -2382,8 +2403,9 @@ final class PlaygroundScene {
         let isMild = environment.season != .winter, below = Double(rider.position.y) < environment.treeline
         let ridesMotorcycles = model.settings.motorcycles && isMild && environment.sunElevation > -3 && precipitationKind == .none, drivesTractors = model.settings.tractors && isMild && environment.sunElevation > 0 && below
         if carStretch != nil {
-            if ridesMotorcycles, motorcycleMeshes.isEmpty { buildAnimalMeshes("motorcycle", into: \.motorcycleMeshes) { (0..<RoadVehicles.looks).map(RoadVehicles.motorcycle) } }
-            if drivesTractors, tractorMeshes.isEmpty { buildAnimalMeshes("tractor", into: \.tractorMeshes) { (0..<RoadVehicles.looks).map(RoadVehicles.tractor) + (0..<RoadVehicles.looks).map { RoadVehicles.trailer(look: $0) } } }
+            let turns = model.settings.turningWheels
+            if ridesMotorcycles, motorcycleMeshes.isEmpty { buildAnimalMeshes("motorcycle", into: \.motorcycleMeshes) { (0..<RoadVehicles.looks).map { RoadVehicles.motorcycle(look: $0, wheels: !turns) } } }
+            if drivesTractors, tractorMeshes.isEmpty { buildAnimalMeshes("tractor", into: \.tractorMeshes) { (0..<RoadVehicles.looks).map { RoadVehicles.tractor(look: $0, wheels: !turns) } + (0..<RoadVehicles.looks).map { RoadVehicles.trailer(look: $0, wheels: !turns) } } }
         }
         traffic.step(dt, rider: distance, stretch: carStretch, open: carOpen, route: route, limit: { [landCover] s in
             let p = route.point(at: s)
@@ -2398,17 +2420,20 @@ final class PlaygroundScene {
         for number in Array(carEntities.keys) where !there.contains(number) {
             carEntities.removeValue(forKey: number)?.removeFromParent()
             for wheel in bikeWheels.removeValue(forKey: number) ?? [] { hazeTargets[ObjectIdentifier(wheel)] = nil }
+            for wheel in vehicleWheels.removeValue(forKey: number) ?? [] { hazeTargets[ObjectIdentifier(wheel.entity)] = nil }
             trailers.removeValue(forKey: number)?.removeFromParent()
         }
         for car in traffic.cars {
             if car.kind == .motorcycle, carEntities[car.number] == nil {
                 guard car.look < motorcycleMeshes.count, let made = vehicle(motorcycleMeshes[car.look]) else { continue }
                 addHeadlights([RoadVehicles.motorcycleLamp], to: made)
+                vehicleWheels[car.number] = addWheels(RoadVehicles.motorcycleWheels, to: made)
                 carEntities[car.number] = made
             }
             if car.kind == .tractor, carEntities[car.number] == nil {
                 guard tractorMeshes.count == 2 * RoadVehicles.looks, let made = vehicle(tractorMeshes[car.look]), let trailer = vehicle(tractorMeshes[RoadVehicles.looks + car.number % RoadVehicles.looks]) else { continue }
                 addHeadlights(RoadVehicles.tractorLamps, to: made)
+                vehicleWheels[car.number] = addWheels(RoadVehicles.tractorWheels(look: car.look), to: made) + addWheels(RoadVehicles.trailerWheels, to: trailer)
                 carEntities[car.number] = made
                 trailers[car.number] = trailer
             }
@@ -2460,6 +2485,9 @@ final class PlaygroundScene {
                 setClear(trailer, car.clear)
             }
             setClear(entity, car.clear)
+            for wheel in vehicleWheels[car.number] ?? [] {
+                wheel.entity.orientation = simd_quatf(angle: Float((car.along / Double(wheel.radius)).truncatingRemainder(dividingBy: 2 * .pi)), axis: [1, 0, 0])
+            }
             if car.kind == .car, let wheels = bikeWheels[car.number] {
                 let spin = simd_quatf(angle: Float((car.along / Double(RoadTraffic.wheelRadius)).truncatingRemainder(dividingBy: 2 * .pi)), axis: [1, 0, 0])
                 for wheel in wheels { wheel.orientation = spin }
@@ -2755,6 +2783,8 @@ final class PlaygroundScene {
         for entity in hikerEntities.values.joined() { entity.removeFromParent() }
         hikerEntities = [:]
         hikerSides = [:]
+        for dog in dogs.values { dog.removeFromParent() }
+        dogs = [:]
         walkers.reset()
         for k in Array(alpine.keys) { removeAlpine(k) }
         alpineCheck = 0
@@ -2797,15 +2827,20 @@ final class PlaygroundScene {
         guard model.settings.hikers, let route, let environment else { return }
         let keptGround = lastGround
         defer { lastGround = keptGround }
-        if hikerMeshes.isEmpty, environment.season != .winter, isTrail(distance, route: route) || isTrail(distance + 200, route: route) { buildHikers() }
+        if hikerMeshes.isEmpty, environment.season != .winter, isTrail(distance, route: route) || isTrail(distance + 200, route: route) {
+            buildHikers()
+            if model.settings.dogs, dogMeshes.isEmpty { buildAnimalMeshes("dog", into: \.dogMeshes) { (0..<TrailDog.looks).flatMap { look in (0..<TrailDog.frames).map { TrailDog.mesh(frame: $0, look: look) } } } }
+        }
+        let dogsReady = !model.settings.dogs || dogMeshes.count == TrailDog.looks * TrailDog.frames
         var k = max(Int(distance / Self.chunkLength), 0)
         while chunks[k] != nil { k += 1 }
         walkers.step(dt, rider: distance, total: route.totalMeters, open: Double(k) * Self.chunkLength,
-                     areOut: hikerMeshes.count == TrailWalkers.looks && environment.season != .winter && TrailWalkers.areOut(sunElevation: environment.sunElevation, precipitation: model.settings.weather.precipitation)) { self.isTrail($0, route: route) }
+                     areOut: hikerMeshes.count == TrailWalkers.looks && dogsReady && environment.season != .winter && TrailWalkers.areOut(sunElevation: environment.sunElevation, precipitation: model.settings.weather.precipitation)) { self.isTrail($0, route: route) }
         let there = Set(walkers.groups.map(\.number))
         for number in Array(hikerEntities.keys) where !there.contains(number) {
             for entity in hikerEntities.removeValue(forKey: number) ?? [] { entity.removeFromParent() }
             hikerSides[number] = nil
+            dogs.removeValue(forKey: number)?.removeFromParent()
         }
         for group in walkers.groups {
             if hikerEntities[group.number] == nil {
@@ -2838,6 +2873,16 @@ final class PlaygroundScene {
                 if entity.model?.mesh !== frames[frame] { entity.model?.mesh = frames[frame] }
                 setClear(entity, group.clear)
             }
+            guard model.settings.dogs, dogsReady, TrailDog.has(group) else { continue }
+            if dogs[group.number] == nil { dogs[group.number] = vehicle(dogMeshes[TrailDog.look(group) * TrailDog.frames]) }
+            guard let dog = dogs[group.number] else { continue }
+            let ahead = min(max(group.along - 1.7, 0), route.totalMeters), half = surfaces.width(at: ahead) / 2, pose = TrailDog.pose(group, halfWidth: half), t = route.tangent(at: ahead)
+            let place = route.point(at: ahead) + SIMD2(t.y, -t.x) * (side * TrailWalkers.offset(group, halfWidth: half) - pose.across)
+            dog.position = SIMD3(Float(place.x), Float(groundHeight(east: place.x, north: place.y) + surfaces.lift(at: ahead) * (1 - group.aside) - (group.aside > 0 ? surfaces.trench(route: route, east: place.x, north: place.y) * group.aside : 0)), Float(-place.y))
+            dog.orientation = simd_quatf(angle: atan2(Float(t.x), Float(-t.y)) + Float(group.aside > 0 ? side * pose.turn : -pose.turn), axis: [0, 1, 0])
+            let mesh = dogMeshes[TrailDog.look(group) * TrailDog.frames + pose.frame]
+            if dog.model?.mesh !== mesh { dog.model?.mesh = mesh }
+            setClear(dog, group.clear)
         }
     }
 
@@ -3007,6 +3052,59 @@ final class PlaygroundScene {
         for one in waterBirds.values.joined() { one.entity.removeFromParent() }
         waterBirds = [:]
         waterBirdCheck = 0
+        for cell in Array(herons.keys) { removeHeron(cell) }
+        heronCheck = 0
+    }
+
+    private func removeHeron(_ cell: SIMD2<Int>) {
+        guard let one = herons.removeValue(forKey: cell) else { return }
+        one.body.removeFromParent()
+    }
+
+    private func updateHerons(dt: Double) {
+        heronCheck -= dt
+        if heronCheck <= 0, let environment {
+            heronCheck = 1
+            let stands = model.settings.herons && Herons.stand(sunElevation: environment.sunElevation, season: environment.season, precipitation: model.settings.weather.precipitation)
+            var wanted: [SIMD2<Int>: Herons.Heron] = [:]
+            if stands { for k in lakeHerons.keys.sorted() { for heron in lakeHerons[k] ?? [] where wanted[heron.cell] == nil && simd_distance(heron.foot, rider.position) < 340 { wanted[heron.cell] = heron } } }
+            for (cell, one) in Array(herons) where one.heron != wanted[cell] { removeHeron(cell) }
+            if !wanted.isEmpty, heronMeshes.isEmpty { buildAnimalMeshes("heron", into: \.heronMeshes) { [Herons.standing(), Herons.flying(), Herons.wing(side: 1), Herons.wing(side: -1)] } }
+            // (Not a `vehicle`: the wings are seen from both sides.)
+            guard heronMeshes.count == 4, var material: any Material = figureMaterial else { return }
+            if var plain = material as? UnlitMaterial { plain.faceCulling = .none; material = plain } else if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; material = lit }
+            for (cell, heron) in wanted where herons[cell] == nil {
+                let body = ModelEntity(mesh: heronMeshes[0], materials: [material])
+                body.isEnabled = false
+                let wings = [Float(1), -1].map { side in
+                    let wing = ModelEntity(mesh: heronMeshes[side > 0 ? 2 : 3], materials: [material])
+                    wing.position = Herons.shoulder * SIMD3(side, 1, 1)
+                    wing.isEnabled = false
+                    body.addChild(wing)
+                    return wing
+                }
+                sceneryRoot.addChild(body)
+                herons[cell] = HeronOne(heron: heron, body: body, wings: wings)
+            }
+        }
+        for cell in herons.keys {
+            guard var one = herons[cell] else { continue }
+            let away = simd_distance(one.heron.foot, rider.position)
+            if one.start == nil, !one.isGone, away < Herons.shy {
+                one.start = birdClock
+                one.body.model?.mesh = heronMeshes[1]
+                for wing in one.wings { wing.isEnabled = true }
+            }
+            if let start = one.start, birdClock - start > Herons.flight { (one.start, one.isGone) = (nil, true) }
+            herons[cell] = one
+            let pose = Herons.pose(one.heron, time: birdClock, flying: one.start.map { birdClock - $0 }, away: away), shows = !one.isGone && pose.clear > 0.005
+            if one.body.isEnabled != shows { one.body.isEnabled = shows }
+            guard shows else { continue }
+            one.body.position = pose.position
+            one.body.orientation = pose.orientation
+            if let wings = pose.wings { for (n, wing) in one.wings.enumerated() { wing.orientation = simd_quatf(angle: n == 0 ? wings : -wings, axis: [0, 0, 1]) } }
+            setClear(one.body, pose.clear)
+        }
     }
 
     private func updateWaterBirds(dt: Double) {
@@ -3621,6 +3719,7 @@ final class PlaygroundScene {
         updateHikers(dt: dt)
         updateAlpineAnimals(dt: dt)
         updateWaterBirds(dt: dt)
+        updateHerons(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
         updateFinishCrowd(dt: dt)
 
@@ -4076,6 +4175,7 @@ final class PlaygroundScene {
             waterFords[k] = nil
             lakeBoats[k] = nil
             lakeBirds[k] = nil
+            lakeHerons[k] = nil
             windowLakes[k] = nil
             ringLakes[k] = nil
             ringPlace = nil
@@ -4125,13 +4225,14 @@ final class PlaygroundScene {
                 } : []
                 let fleet = result.lakes.flatMap { LakeBoats.boats(on: $0, clip: clip, wayDistance: far) }
                 let birds = WaterBirds.groups(banks: result.banks, lakes: result.lakes, houses: houses + piers, isKnown: { p in !missing.contains { p.x > $0.minEast && p.x < $0.maxEast && p.y > $0.minNorth && p.y < $0.maxNorth } }, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1, limit: 200) })
-                await self.finishWater(k, result, banks, fleet, birds, fine, isFrozen ? [LakeIce.layer(result.mesh), LakeIce.rim(result.shore)] : [], started, serial)
+                let waders = Herons.herons(banks: result.banks, birds: birds, houses: houses + piers, isKnown: { p in !missing.contains { p.x > $0.minEast && p.x < $0.maxEast && p.y > $0.minNorth && p.y < $0.maxNorth } }, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: far)
+                await self.finishWater(k, result, banks, fleet, birds, waders, fine, isFrozen ? [LakeIce.layer(result.mesh), LakeIce.rim(result.shore)] : [], started, serial)
             }
             return
         }
     }
 
-    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ fine: Set<LakeKey>, _ ice: [MeshData], _ started: Int, _ serial: Int) {
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ waders: [Herons.Heron], _ fine: Set<LakeKey>, _ ice: [MeshData], _ started: Int, _ serial: Int) {
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -4141,6 +4242,7 @@ final class PlaygroundScene {
             waterFords[k] = result.fords
             lakeBoats[k] = fleet
             lakeBirds[k] = birds
+            lakeHerons[k] = waders
             // (The first level that was measured on fine ground counts for all windows of the lake.)
             for lake in result.lakes { if let key = lake.key, fine.contains(key), lakeLevels[key] == nil { lakeLevels[key] = lake.level } }
             windowLakes[k] = Dictionary(result.lakes.compactMap { lake in lake.key.map { ($0, lake.level) } }, uniquingKeysWith: { a, _ in a })
@@ -5765,7 +5867,7 @@ final class PlaygroundScene {
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight, \(aircraftLights.count(where: { $0.entity.isEnabled })) with lights" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near, \(balloons.values.flatMap(\.list).count(where: { $0.flame?.isEnabled == true })) burn" : "off"); light of \(carBeams.count) cars on the road
         At the finish: \(settings.spectators ? "\(crowd.count) people" : "people off"), flags \(settings.finishFlags ? (crowd.flags == nil ? "not yet" : "wave") : "off")
         On the way: wheels of cars \(settings.turningWheels ? "turn" : "stand still"), cyclists \(settings.cyclists ? "\(traffic.cars.count(where: \.isBike))" : "off"), motorcycles \(settings.motorcycles ? "\(traffic.cars.count { $0.kind == .motorcycle })" : "off"), tractors \(settings.tractors ? "\(traffic.cars.count { $0.kind == .tractor })" : "off"), spray \(carSpray.puffs.count(where: \.isAlive)), snow \(drift.streaks.count(where: \.isAlive)), leaves \(whirl.leaves.count(where: \.isAlive)), cars \(settings.cars ? "\(traffic.cars.count(where: { !$0.isBike }))\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
-        On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
+        On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"), dogs \(settings.dogs ? "\(dogs.count)" : "off"), herons at the lakes \(settings.herons ? "\(herons.values.count { !$0.isGone })" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off"); deer \(settings.deer ? "\(alpine.values.joined().count(where: { $0.animal.kind == .doe || $0.animal.kind == .buck }))" : "off"), swans and ducks \(settings.waterBirds ? "\(waterBirds.values.joined().count)" : "off")
         In the sun: glare \(settings.sunGlare ? (glare.isEnabled ? "step \(glareStep) of 24" : "none now") : "off"); paragliders \(settings.paragliders ? "\(gliders.values.joined().count)" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
