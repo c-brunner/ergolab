@@ -44,6 +44,22 @@ import simd
         #expect(Herons.stand(sunElevation: 10, season: .summer, precipitation: .none) && !Herons.stand(sunElevation: 10, season: .winter, precipitation: .none) && !Herons.stand(sunElevation: -10, season: .summer, precipitation: .none))
     }
 
+    /// A lake is built again and again during a ride; a heron that has flown off must not stand there again.
+    @Test func aHeronStaysAsItIsWhenItsLakeIsBuiltAgain() {
+        let heron = Herons.Heron(cell: .zero, foot: SIMD3(10, 440, -20), inward: SIMD3(0, 0, -1), own: 0.2)
+        var higher = heron, elsewhere = heron
+        higher.foot.y += 0.1
+        elsewhere.foot.x += 30
+        for next in [heron, higher, elsewhere, nil] {
+            #expect(Herons.after(heron, next: next, hasLeft: true, away: 20) == heron && Herons.after(heron, next: next, hasLeft: true, away: 330) == heron)
+            #expect(Herons.after(heron, next: next, hasLeft: true, away: 341) == nil && Herons.after(heron, next: next, hasLeft: false, away: 341) == nil)
+            // Too far away to be seen: whatever stands there now.
+            #expect(Herons.after(heron, next: next, hasLeft: false, away: 310) == next)
+        }
+        #expect(Herons.after(heron, next: higher, hasLeft: false, away: 60) == higher && Herons.after(heron, next: elsewhere, hasLeft: false, away: 60) == heron && Herons.after(heron, next: nil, hasLeft: false, away: 60) == heron)
+        #expect(Herons.pose(heron, time: 5, flying: nil, away: Herons.fades).clear == 0 && Herons.tooNear > Herons.shy)
+    }
+
     @Test func aHeronFliesOffOverTheLake() {
         for own in [Float(0.2), 0.8] {
             let heron = Herons.Heron(cell: .zero, foot: SIMD3(10, 440, -20), inward: SIMD3(0, 0, -1), own: own)

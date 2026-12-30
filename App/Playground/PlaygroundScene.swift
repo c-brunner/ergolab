@@ -90,7 +90,7 @@ final class PlaygroundScene {
     /// Snow and cracks on frozen lakes: the pictures (made once), their materials for the light of now, and the layers of each window of the map.
     private var icePixels: ([UInt8], [UInt8])?, iceMaterials: [UnlitMaterial]?, iceBuilding = false, windowIce: [Int: [MeshData]] = [:]
     /// Herons by window of the map; those that are shown, with the clock at which they flew off (`gone`: until the rider is far away).
-    private struct HeronOne { var heron: Herons.Heron, body: ModelEntity, wings: [ModelEntity], start: Double? = nil, isGone = false }
+    private struct HeronOne { var heron: Herons.Heron, body: ModelEntity, wings: [ModelEntity], start: Double? = nil, isGone = false, born: Double }
     private var lakeHerons: [Int: [Herons.Heron]] = [:], herons: [SIMD2<Int>: HeronOne] = [:], heronMeshes: [MeshResource] = [], heronCheck = 0.0
     private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeLevels: [LakeKey: Double] = [:], windowLakes: [Int: [LakeKey: Double]] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
     /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
@@ -143,7 +143,7 @@ final class PlaygroundScene {
     }
     private var movingGraphs: [MovingKind: ShaderGraphMaterial] = [:], movingLoading: Set<MovingKind> = [], movingProblem: String?, detailMoving: [Int: [(kind: MovingKind, entity: ModelEntity)]] = [:]
     /// Sprinklers, laundry and scarecrows by detail piece (`YardLife`): they need the land and the houses.
-    private struct Yard { var stands: ModelEntity?, moving: [(kind: MovingKind, entity: ModelEntity)] = [], sprinklers = 0, lines = 0, scarecrows = 0, tiles = 0, isOpen = false }
+    private struct Yard { var stands: ModelEntity?, moving: [(kind: MovingKind, entity: ModelEntity)] = [], sprinklers = 0, lines = 0, scarecrows = 0, tiles = 0, isOpen = false, clear: Float = 0 }
     private var yards: [Int: Yard] = [:], yardBuilding = false, yardCheck = 0.0
     private var detailExtras: [Int: DetailExtras] = [:]
     private var floaterGraphs: [Floaters.Kind: ShaderGraphMaterial] = [:], floatersLoading: Set<Floaters.Kind> = [], floaterProblem: String?, seedsFly = false, seedPlace: Double?, seedTiles = 0, seedCount = 0, seedsBuilding = false, mothsFly = false
@@ -3067,8 +3067,11 @@ final class PlaygroundScene {
             heronCheck = 1
             let stands = model.settings.herons && Herons.stand(sunElevation: environment.sunElevation, season: environment.season, precipitation: model.settings.weather.precipitation)
             var wanted: [SIMD2<Int>: Herons.Heron] = [:]
-            if stands { for k in lakeHerons.keys.sorted() { for heron in lakeHerons[k] ?? [] where wanted[heron.cell] == nil && simd_distance(heron.foot, rider.position) < 340 { wanted[heron.cell] = heron } } }
-            for (cell, one) in Array(herons) where one.heron != wanted[cell] { removeHeron(cell) }
+            if stands { for k in lakeHerons.keys.sorted() { for heron in lakeHerons[k] ?? [] where wanted[heron.cell] == nil && simd_distance(heron.foot, rider.position) < Herons.range { wanted[heron.cell] = heron } } }
+            for (cell, one) in Array(herons) {
+                let away = simd_distance(one.heron.foot, rider.position)
+                if stands, let heron = Herons.after(one.heron, next: wanted[cell], hasLeft: one.start != nil || one.isGone, away: away) { herons[cell]?.heron = heron } else { removeHeron(cell) }
+            }
             if !wanted.isEmpty, heronMeshes.isEmpty { buildAnimalMeshes("heron", into: \.heronMeshes) { [Herons.standing(), Herons.flying(), Herons.wing(side: 1), Herons.wing(side: -1)] } }
             // (Not a `vehicle`: the wings are seen from both sides.)
             guard heronMeshes.count == 4, var material: any Material = figureMaterial else { return }
@@ -3084,7 +3087,7 @@ final class PlaygroundScene {
                     return wing
                 }
                 sceneryRoot.addChild(body)
-                herons[cell] = HeronOne(heron: heron, body: body, wings: wings)
+                herons[cell] = HeronOne(heron: heron, body: body, wings: wings, isGone: simd_distance(heron.foot, rider.position) < Herons.tooNear, born: birdClock)
             }
         }
         for cell in herons.keys {
@@ -3097,13 +3100,13 @@ final class PlaygroundScene {
             }
             if let start = one.start, birdClock - start > Herons.flight { (one.start, one.isGone) = (nil, true) }
             herons[cell] = one
-            let pose = Herons.pose(one.heron, time: birdClock, flying: one.start.map { birdClock - $0 }, away: away), shows = !one.isGone && pose.clear > 0.005
+            let pose = Herons.pose(one.heron, time: birdClock, flying: one.start.map { birdClock - $0 }, away: away), clear = pose.clear * Float(min((birdClock - one.born) / 2, 1)), shows = !one.isGone && clear > 0.005
             if one.body.isEnabled != shows { one.body.isEnabled = shows }
             guard shows else { continue }
             one.body.position = pose.position
             one.body.orientation = pose.orientation
             if let wings = pose.wings { for (n, wing) in one.wings.enumerated() { wing.orientation = simd_quatf(angle: n == 0 ? wings : -wings, axis: [0, 0, 1]) } }
-            setClear(one.body, pose.clear)
+            setClear(one.body, clear)
         }
     }
 
@@ -4835,6 +4838,12 @@ final class PlaygroundScene {
     }
 
     private func updateYards(dt: Double) {
+        // (They come in softly, once the materials are there.)
+        for (j, yard) in yards where yard.clear < 1 && (movingProblem != nil || yard.moving.allSatisfy { $0.entity.isEnabled }) {
+            let clear = min(yard.clear + Float(dt) / 1.5, 1)
+            yards[j]?.clear = clear
+            for entity in [yard.stands].compactMap({ $0 }) + yard.moving.map(\.entity) { setClear(entity, clear) }
+        }
         yardCheck -= dt
         guard yardCheck <= 0, !yardBuilding, let route, let sampler, let environment, let land = landCover else { return }
         yardCheck = 0.6
@@ -4862,8 +4871,9 @@ final class PlaygroundScene {
             }.value
             yardBuilding = false
             guard started == generation, serial == courseSerial else { return }
+            let clear = yards[j]?.clear ?? 0          // (one that is made again does not fade in again)
             removeYard(j)
-            var yard = Yard(sprinklers: piece.sprinklers, lines: piece.lines, scarecrows: piece.scarecrows, tiles: tiles, isOpen: piece.isOpen)
+            var yard = Yard(sprinklers: piece.sprinklers, lines: piece.lines, scarecrows: piece.scarecrows, tiles: tiles, isOpen: piece.isOpen, clear: clear)
             if !piece.mesh.isEmpty, let objectMaterial, let resource = try? MeshResource.generate(from: [descriptor(piece.mesh, name: "yards \(j)", shaded: true, receives: true)]) {
                 let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
                 sceneryRoot.addChild(entity)
@@ -4871,6 +4881,7 @@ final class PlaygroundScene {
                 yard.stands = entity
             }
             for (kind, mesh) in [(MovingKind.sprinkler, piece.water), (.laundry, piece.laundry)] { if let entity = addMoving(kind, mesh, j) { yard.moving.append((kind, entity)) } }
+            for entity in [yard.stands].compactMap({ $0 }) + yard.moving.map(\.entity) { setClear(entity, clear) }
             yards[j] = yard
         }
     }

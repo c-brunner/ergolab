@@ -42,6 +42,19 @@ public enum Herons {
         return found
     }
 
+    /// Herons are known up to this distance (m); from `fades` on they cannot be seen. One that turns up nearer than `tooNear` is not shown: it would come out of nothing.
+    public static let range: Float = 340, fades: Float = 300, tooNear: Float = 40
+
+    /// What becomes of a heron that is there when its lake has been built again, which happens often during a ride. `next`: the heron of its cell now.
+    /// One that flies or has flown off (`hasLeft`) stays so until the rider is far away; one that stands stays where it is, on the ground as it is known now.
+    public static func after(_ heron: Heron, next: Heron?, hasLeft: Bool, away: Float) -> Heron? {
+        if away >= range { return nil }
+        if hasLeft { return heron }
+        if away >= fades { return next }
+        guard let next, hypot(next.foot.x - heron.foot.x, next.foot.z - heron.foot.z) < 1 else { return heron }
+        return next
+    }
+
     public struct Pose: Sendable, Equatable {
         public var position: SIMD3<Float>, orientation: simd_quatf
         /// How the wings stand (radians, up); `nil`: it stands, with folded wings.
@@ -51,7 +64,7 @@ public enum Herons {
 
     /// `flying`: seconds since it flew off.
     public static func pose(_ heron: Heron, time: Double, flying: Double?, away: Float) -> Pose {
-        let out = simd_normalize(heron.inward), side = SIMD3(-out.z, 0, out.x) * (heron.own < 0.5 ? -1 : 1), near = smoothstep(300, 220, away)
+        let out = simd_normalize(heron.inward), side = SIMD3(-out.z, 0, out.x) * (heron.own < 0.5 ? -1 : 1), near = smoothstep(fades, 220, away)
         guard let flying else {
             // It stands still and turns a little now and then; it looks along the shore.
             let look = side + out * 0.5, slow = Float(time.truncatingRemainder(dividingBy: 10_000)), turn = 0.35 * tanh(4 * sin(slow * 0.11 + heron.own * 30))
