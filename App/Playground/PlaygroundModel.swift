@@ -68,6 +68,10 @@ final class PlaygroundModel {
         var skyHalo = true, warningLights = true, fogGlow = true
         /// Crystals that glint on snow (`SnowGlints`), icicles under the eaves (`Icicles`), snow that slides off conifers (`SnowSlides`).
         var snowGlints = true, icicles = true, snowSlides = true
+        /// Water in the fountains and sprinklers on fields (`WaterJets`).
+        var fountains = true, sprinklers = true
+        /// Laundry beside houses and scarecrows on fields (`YardLife`).
+        var laundry = true, scarecrows = true
         var aircraftLights = true, burnerFlames = true, carBeams = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true

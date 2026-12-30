@@ -125,7 +125,21 @@ final class PlaygroundScene {
     private var glintGraph: ShaderGraphMaterial?, glintProblem: String?, glintLoading = false, glintsShine = false, glintPlace: Double?, glintTiles = 0, glintCount = 0, glintsBuilding = false, glintOpen: Float = 0, glintWanted: Float = 0, glintStep = -1, glintCheck = 0.0
     private var slides = SnowSlides(), slideSnow = GroundPuffs(), snowTrees: [Int: [SnowSlides.Tree]] = [:]
     /// What else belongs to a detail piece.
-    private struct DetailExtras: Sendable { var icicles = 0 }
+    private struct DetailExtras: Sendable { var icicles = 0, fountains = 0, moving: [(kind: MovingKind, mesh: MeshData)] = [] }
+    /// Things of a detail piece that their material moves: each kind has one, loaded when it is first needed.
+    private enum MovingKind: String, CaseIterable, Sendable {
+        case fountain, sprinkler, laundry
+        var graph: (path: String, text: String) { switch self {
+        case .fountain: (WaterJetGraph.materialPath, WaterJetGraph.usda(.fountain))
+        case .sprinkler: (WaterJetGraph.materialPath, WaterJetGraph.usda(.sprinkler))
+        case .laundry: (LaundryGraph.materialPath, LaundryGraph.usda())
+        } }
+        var margin: Float { self == .laundry ? 0.5 : WaterJets.margin(self == .fountain ? .fountain : .sprinkler) }
+    }
+    private var movingGraphs: [MovingKind: ShaderGraphMaterial] = [:], movingLoading: Set<MovingKind> = [], movingProblem: String?, detailMoving: [Int: [(kind: MovingKind, entity: ModelEntity)]] = [:]
+    /// Sprinklers, laundry and scarecrows by detail piece (`YardLife`): they need the land and the houses.
+    private struct Yard { var stands: ModelEntity?, moving: [(kind: MovingKind, entity: ModelEntity)] = [], sprinklers = 0, lines = 0, scarecrows = 0, tiles = 0, isOpen = false }
+    private var yards: [Int: Yard] = [:], yardBuilding = false, yardCheck = 0.0
     private var detailExtras: [Int: DetailExtras] = [:]
     private var floaterGraphs: [Floaters.Kind: ShaderGraphMaterial] = [:], floatersLoading: Set<Floaters.Kind> = [], floaterProblem: String?, seedsFly = false, seedPlace: Double?, seedTiles = 0, seedCount = 0, seedsBuilding = false, mothsFly = false
     /// Rings of the rain and of fish on the lakes.
@@ -823,6 +837,9 @@ final class PlaygroundScene {
         for entity in Array(detailLamps.values) + Array(detailSmoke.values) { entity.removeFromParent() }
         for entity in detailBeacons.values { entity.removeFromParent() }
         detailBeacons = [:]
+        for one in detailMoving.values.joined() { one.entity.removeFromParent() }
+        detailMoving = [:]
+        for j in Array(yards.keys) { removeYard(j) }
         detailSmoke = [:]
         detailLamps = [:]
         leafTrees = [:]
@@ -3590,6 +3607,7 @@ final class PlaygroundScene {
         updateSeeds()
         updateGlints(dt: dt)
         updateSnowSlides(dt: dt)
+        updateYards(dt: dt)
         updateBats(dt: dt)
         updateMist()
         updateSnow(dt: dt)
@@ -4509,7 +4527,8 @@ final class PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0, hasIcicles = model.settings.icicles && environment?.season == .winter
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0, isWinter = environment?.season == .winter, hasIcicles = model.settings.icicles && isWinter
+            let hasFountains = model.settings.fountains && environment.map { WaterJets.hasWater(season: $0.season) } ?? false
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
                 // Where the finest heights are not in yet (after a jump along the course), the things stand on the coarse ground that is drawn there,
@@ -4521,10 +4540,9 @@ final class PlaygroundScene {
                     return snapshot.height(east: east, north: north)
                 }
                 _ = StreetTexture.pixels          // (baked here once and not on the main thread)
-                var mesh = MeshData()
+                var mesh = MeshData(), extras = DetailExtras()
                 let houses = BuildingMesh.build(data.buildings, heightAt: heightAt, avoiding: route, texturedWalls: true)
                 mesh.append(houses.mesh)
-                var extras = DetailExtras()
                 if hasIcicles { let ice = Icicles.mesh(eaves: houses.eaves, near: route); mesh.append(ice); extras.icicles = ice.triangleCount / 4 }
                 let streets = StreetMesh.build(streets: data.streets, railways: data.railways, heightAt: heightAt, avoiding: route, roadWidth: roadWidth,
                                                bridges: data.bridges, tunnels: data.tunnels, surfaces: way, textured: true, snowLine: snowLine)
@@ -4537,8 +4555,12 @@ final class PlaygroundScene {
                 mesh.append(wires.mesh)
                 let rocks = CliffMesh.build(cliffs: data.cliffs, boulders: data.boulders, heightAt: heightAt, avoiding: route)
                 mesh.append(rocks.mesh)
-                let furniture = FurnitureMesh.build(furniture: data.furniture, route: route, heightAt: heightAt)
+                let furniture = FurnitureMesh.build(furniture: data.furniture, route: route, heightAt: heightAt, isWinter: isWinter)
                 mesh.append(furniture.mesh)
+                if hasFountains, !furniture.fountains.isEmpty {
+                    extras.fountains = furniture.fountains.count
+                    extras.moving.append((.fountain, WaterJets.mesh(.fountain, at: furniture.fountains)))
+                }
                 // (A lamp near the end of a piece is in the data of both.)
                 let lamps = isNight ? furniture.lamps.filter { Int($0.along / OSMDetails.length) == j } : []
                 var lampLight = MeshData()
@@ -4585,6 +4607,7 @@ final class PlaygroundScene {
         detailClimbs[j] = nil
         detailLamps.removeValue(forKey: j)?.removeFromParent()
         detailBeacons.removeValue(forKey: j)?.removeFromParent()
+        for one in detailMoving.removeValue(forKey: j) ?? [] { one.entity.removeFromParent() }
         detailSmoke.removeValue(forKey: j)?.removeFromParent()
         detailLabels.removeValue(forKey: j)?.removeFromParent()
         if detailLifts.removeValue(forKey: j) != nil { assembleLifts() }
@@ -4669,6 +4692,11 @@ final class PlaygroundScene {
                 triangles += lampLight.triangleCount
             }
             addBeacons(beacons, j)
+            for (kind, mesh) in extras.moving {
+                guard let entity = addMoving(kind, mesh, j) else { continue }
+                detailMoving[j, default: []].append((kind, entity))
+                triangles += mesh.triangleCount
+            }
             if !smoke.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(smoke, name: "smoke \(j)")]) {
                 let entity = ModelEntity(mesh: resource, materials: [])
                 entity.model?.boundsMargin = ChimneySmoke.margin
@@ -4683,6 +4711,90 @@ final class PlaygroundScene {
                 assembleLifts()
             }
             if triangles > 0 { chunkTriangles[-10_000 - j] = triangles } else { chunkTriangles[-10_000 - j] = nil }
+        }
+    }
+
+    /// Water of fountains and sprinklers, laundry. It stays hidden until its material is loaded.
+    private func addMoving(_ kind: MovingKind, _ mesh: MeshData, _ j: Int) -> ModelEntity? {
+        guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "\(kind.rawValue) \(j)")]) else { return nil }
+        let entity = ModelEntity(mesh: resource, materials: [])
+        entity.model?.boundsMargin = kind.margin
+        entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+        sceneryRoot.addChild(entity)
+        show(kind, on: entity)
+        loadMoving(kind)
+        return entity
+    }
+
+    private func removeYard(_ j: Int) {
+        guard let yard = yards.removeValue(forKey: j) else { return }
+        yard.stands?.removeFromParent()
+        for one in yard.moving { one.entity.removeFromParent() }
+    }
+
+    private func updateYards(dt: Double) {
+        yardCheck -= dt
+        guard yardCheck <= 0, !yardBuilding, let route, let sampler, let environment, let land = landCover else { return }
+        yardCheck = 0.6
+        let weather = model.settings.weather.precipitation
+        let wishes = YardLife.Wishes(sprinklers: model.settings.sprinklers && WaterJets.sprinkle(season: environment.season, sunElevation: environment.sunElevation, precipitation: weather),
+                                     laundry: model.settings.laundry && YardLife.hangsOut(season: environment.season, sunElevation: environment.sunElevation, precipitation: weather), scarecrows: model.settings.scarecrows)
+        let wanted = OSMDetails.indices(route: route, from: distance - 300, to: distance + 900)
+        for j in Array(yards.keys) where !wanted.contains(j) { removeYard(j) }
+        guard wishes.sprinklers || wishes.laundry || wishes.scarecrows, objectMaterial != nil else { return }
+        // (The land and the houses have to be known first.)
+        guard let j = wanted.first(where: { j in
+            guard yards[j].map({ $0.isOpen && $0.tiles != tilesArrived }) ?? true, osmDetailData[j] != nil else { return false }
+            let start = Double(j) * OSMDetails.length
+            return [start + 1, min(start + OSMDetails.length, route.totalMeters) - 1].allSatisfy { if case .loaded? = osmStatus[OSMWindows.index(atDistance: $0, route: route)] { true } else { false } }
+        }), let data = osmDetailData[j] else { return }
+        yardBuilding = true
+        let started = generation, serial = courseSerial, tiles = tilesArrived, season = environment.season, way = surfaces
+        // (Houses of the next piece can stand near too.)
+        let houses = [j - 1, j, j + 1].compactMap { osmDetailData[$0] }.flatMap(\.buildings).map(\.ring)
+        Task {
+            let piece = await Task.detached(priority: .utility) {
+                let ground = YardLife.Ground(landClass: { land.landClass(east: $0.x, north: $0.y) }, houses: houses, streets: data.streets.map(\.points), rows: data.polygons.filter { $0.crop != nil }.map(\.ring),
+                                             heightAt: { east, north in sampler.nearHeight(east: east, north: north).map { $0 - way.trench(route: route, east: east, north: north) } })
+                return YardLife.piece(route: route, from: Double(j) * OSMDetails.length, to: Double(j + 1) * OSMDetails.length, season: season, seed: 7, wishes: wishes, homes: data.buildings.filter(\.isHome).map(\.ring), on: ground)
+            }.value
+            yardBuilding = false
+            guard started == generation, serial == courseSerial else { return }
+            removeYard(j)
+            var yard = Yard(sprinklers: piece.sprinklers, lines: piece.lines, scarecrows: piece.scarecrows, tiles: tiles, isOpen: piece.isOpen)
+            if !piece.mesh.isEmpty, let objectMaterial, let resource = try? MeshResource.generate(from: [descriptor(piece.mesh, name: "yards \(j)", shaded: true, receives: true)]) {
+                let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
+                sceneryRoot.addChild(entity)
+                registerHaze(entity, kind: .palette)
+                yard.stands = entity
+            }
+            for (kind, mesh) in [(MovingKind.sprinkler, piece.water), (.laundry, piece.laundry)] { if let entity = addMoving(kind, mesh, j) { yard.moving.append((kind, entity)) } }
+            yards[j] = yard
+        }
+    }
+
+    private func show(_ kind: MovingKind, on entity: ModelEntity) {
+        entity.isEnabled = false
+        guard var material = movingGraphs[kind], let environment else { return }
+        do {
+            try material.setParameter(name: WaterJetGraph.Input.light.rawValue, value: .float(SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))))
+            entity.model?.materials = [material]
+            entity.isEnabled = true
+        } catch { movingProblem = String(describing: error) }
+    }
+
+    private func loadMoving(_ kind: MovingKind) {
+        guard movingGraphs[kind] == nil, movingProblem == nil, movingLoading.insert(kind).inserted else { return }
+        Task {
+            do {
+                let graph = kind.graph
+                var material = try await ShaderGraphMaterial(named: graph.path, from: Data(graph.text.utf8))
+                material.writesDepth = kind == .laundry
+                material.faceCulling = .none
+                movingGraphs[kind] = material
+                for one in Array(detailMoving.values.joined()) + yards.values.flatMap(\.moving) where one.kind == kind { show(kind, on: one.entity) }
+            } catch { movingProblem = String(describing: error) }
+            movingLoading.remove(kind)
         }
     }
 
@@ -5659,6 +5771,7 @@ final class PlaygroundScene {
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")
         In the snow: glints \(settings.snowGlints ? (glintProblem ?? (glintsShine ? "\(glintCount), light \(glintStep) of 12" : "none now")) : "off"), icicles \(settings.icicles ? (environment?.season == .winter ? "\(detailExtras.values.map(\.icicles).reduce(0, +))" : "none now") : "off"), trees with snow \(settings.snowSlides ? "\(snowTrees.values.map(\.count).reduce(0, +)), \(slides.count) slides" : "off")
+        Water that flies: \(movingProblem.map { $0 + ", " } ?? "")fountains \(settings.fountains ? "\(detailExtras.values.map(\.fountains).reduce(0, +))" : "off"), sprinklers \(settings.sprinklers ? "\(yards.values.map(\.sprinklers).reduce(0, +))" : "off"); in the yards and fields: laundry \(settings.laundry ? "\(yards.values.map(\.lines).reduce(0, +)) lines" : "off"), scarecrows \(settings.scarecrows ? "\(yards.values.map(\.scarecrows).reduce(0, +))" : "off")
         Lights: ring around the sun or moon \(settings.skyHalo ? (halo.isEnabled ? "on" : "none now") : "off"), warning lights \(settings.warningLights ? "\(detailBeacons.values.map(\.children.count).reduce(0, +))" : "off"), lamps in fog \(settings.fogGlow ? (veilProblem ?? (veilMaterial == nil ? "none now" : "glow")) : "off")
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms

@@ -6,7 +6,7 @@ import simd
 
 /// Street furniture from the map beside the route: street lamps (a 6 m post with an arm and a lamp over the road), benches (facing the road),
 /// bus stops (a post with a yellow sign), traffic signals (a post with a black head and three lights), picnic tables (table and two benches),
-/// shelters (four posts and a roof), fountains (a round basin with a jet), bollards (a short white post with a red band) and gates
+/// shelters (four posts and a roof), fountains (a round basin with a bowl on a post, `WaterJets`), bollards (a short white post with a red band) and gates
 /// (a red post with an opened white boom, as a lift gate on a forest road),
 /// guideposts (a wooden post with yellow direction plates, as on hiking trails) and information boards (two posts and a panel), waste baskets (a dark bin on a post) and bicycle racks (a row of metal loops). Placed like the traffic signs
 /// (`TrafficSignMesh.placement`): within 30 m of the route, moved out of the road when the map puts them nearer.
@@ -22,13 +22,15 @@ public enum FurnitureMesh {
         public var lights: [TrafficLight] = []
         /// The street lamps, for their light (`LampLight`).
         public var lamps: [LampLight.Lamp] = []
+        /// The bowls of the fountains, for their water (`WaterJets`).
+        public var fountains: [SIMD3<Float>] = []
     }
 
     public static let lampHeight: Float = 6
     static let lampArm: Float = 1.4
     public static let signalHeight: Float = 3.5
 
-    public static func build(into mesh: inout MeshData, base: SIMD3<Float>, facing: SIMD2<Float>, toRoad: SIMD2<Float>, kind: FurnitureKind) {
+    public static func build(into mesh: inout MeshData, base: SIMD3<Float>, facing: SIMD2<Float>, toRoad: SIMD2<Float>, kind: FurnitureKind, isWinter: Bool = false) {
         func unit(_ v: SIMD2<Float>, fallback: SIMD2<Float>) -> SIMD2<Float> {
             let length = simd_length(v)
             return length > 1e-4 ? v / length : fallback
@@ -136,15 +138,12 @@ public enum FurnitureMesh {
                 mesh.addBeam(from: foot + road * 0.7 + SIMD3(0, 0.85, 0), to: foot + road * 0.7, width: 0.05, height: 0.05, paletteIndex: metal)
             }
         case .fountain:
-            mesh.addCone(base: base, radius: 1.1, height: 0.5, sides: 12, rotation: 0, paletteIndex: ObjectPalette.Index.wallStone, bottom: false)
-            mesh.addOrientedBox(base: base + SIMD3(0, 0.5, 0), right: right, forward: forward, halfRight: 0.1, halfForward: 0.1, height: 0.9,
-                                paletteIndex: ObjectPalette.Index.wallStone)
-            mesh.addCone(base: base + SIMD3(0, 1.4, 0), radius: 0.25, height: 0.3, sides: 8, rotation: 0, paletteIndex: ObjectPalette.Index.window, bottom: false)
+            WaterJets.addFountain(at: base, isWinter: isWinter, into: &mesh)
         }
     }
 
     public static func build(furniture: [OSMFurniture], route: LocalRoute, heightAt: (_ east: Double, _ north: Double) -> Double?,
-                             reach: Double = 30, limit: Int = 400) -> Result {
+                             reach: Double = 30, limit: Int = 400, isWinter: Bool = false) -> Result {
         var result = Result()
         for item in furniture {
             guard result.count < limit,
@@ -158,7 +157,8 @@ public enum FurnitureMesh {
                 continue
             }
             build(into: &result.mesh, base: base, facing: place.facing,
-                  toRoad: place.toRoad, kind: item.kind)
+                  toRoad: place.toRoad, kind: item.kind, isWinter: isWinter)
+            if item.kind == .fountain { result.fountains.append(base + SIMD3(0, WaterJets.bowl, 0)) }
             if item.kind == .trafficSignal, let along = route.nearest(east: item.position.x, north: item.position.y, limit: reach)?.along {
                 result.lights.append(TrafficLight(base: base, facing: place.facing, along: along))
             }
