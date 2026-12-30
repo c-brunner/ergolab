@@ -64,7 +64,7 @@ public enum FieldLife {
     private typealias Index = ObjectPalette.Index
 
     /// A body along `forward`: rings of eight corners, light on the back, dark on the belly (things of the colour table have no light of their own).
-    private static func addBody(_ rings: [(x: Float, y: Float, high: Float, wide: Float)], at foot: SIMD3<Float>, forward: SIMD3<Float>, side: SIMD3<Float>,
+    static func addBody(_ rings: [(x: Float, y: Float, high: Float, wide: Float)], at foot: SIMD3<Float>, forward: SIMD3<Float>, side: SIMD3<Float>,
                                 colours: (back: Int, flank: Int, belly: Int), into mesh: inout MeshData) {
         let corners = 8
         func point(_ r: Int, _ k: Int) -> SIMD3<Float> {

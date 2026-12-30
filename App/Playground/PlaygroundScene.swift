@@ -61,6 +61,11 @@ final class PlaygroundScene {
     /// Oncoming cars (`RoadTraffic`): the simulation, what is drawn, and what is looked up now and then: the usable stretch, roundabouts by detail piece.
     private var traffic = RoadTraffic(), carEntities: [Int: ModelEntity] = [:], carMeshes: [Int: MeshResource] = [:]
     private var carStretch: ClosedRange<Double>?, carOpen = 0.0, carCheck = 0.0, roundabouts: [Int: [ClosedRange<Double>]] = [:]
+    /// Hikers on the trails (`TrailWalkers`): the simulation, the entities and the side that each group steps to, the frames of the stride by look (the last one stands).
+    private var walkers = TrailWalkers(), hikerEntities: [Int: [ModelEntity]] = [:], hikerSides: [Int: Double] = [:], hikerMeshes: [Int: [MeshResource]] = [:]
+    /// Marmots and chamois (`AlpineAnimals`) by piece of the way. `rise`: 0 on all fours ... 1 upright.
+    private struct AlpineOne { var body: ModelEntity, head: ModelEntity?, animal: AlpineAnimals.Animal, rise: Float = 0, isUp = false }
+    private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
     /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
     private var railPaths: [RailTraffic.Path] = [], railPieces: Set<Int> = [], railBuilding = false, railCrossings: [LevelCrossingMesh.Crossing] = []
     private var train: RailTraffic.Train?, trainTime = 0.0, trainWait = 6.0, trainCheck = 0.0, trainCount = 0
@@ -823,6 +828,9 @@ final class PlaygroundScene {
         clearBoats()
         clearHerds()
         clearTraffic()
+        clearTrailLife()
+        hikerMeshes = [:]
+        alpineMeshes = []
         carMeshes = [:]          // (their texture coordinates follow the settings)
         trainMeshes = nil
         headlightMaterial = nil
@@ -2122,6 +2130,138 @@ final class PlaygroundScene {
         }
     }
 
+    // MARK: Hikers, marmots and chamois
+
+    private func clearTrailLife() {
+        for entity in hikerEntities.values.joined() { entity.removeFromParent() }
+        hikerEntities = [:]
+        hikerSides = [:]
+        walkers.reset()
+        for k in Array(alpine.keys) { removeAlpine(k) }
+        alpineCheck = 0
+    }
+
+    private func removeAlpine(_ k: Int) { for one in alpine.removeValue(forKey: k) ?? [] { one.body.removeFromParent() } }
+
+    /// Whether hikers can be at a place of the ride: a path on the ground, not planks, stairs, a bridge or a tunnel.
+    private func isTrail(_ s: Double, route: LocalRoute) -> Bool {
+        guard s > 0, s < route.totalMeters, TrailWalkers.walk(on: surfaces.surface(at: s)) else { return false }
+        let p = route.point(at: s), ground = groundHeight(east: p.x, north: p.y)
+        return roadLevels.resolve(at: s, ground: ground).mode == .ground && !detailClimbs.values.joined().contains { $0.lift(at: s) > 0.01 }
+    }
+
+    private func updateHikers(dt: Double) {
+        guard model.settings.hikers, let route, let environment else { return }
+        let keptGround = lastGround
+        defer { lastGround = keptGround }
+        var k = max(Int(distance / Self.chunkLength), 0)
+        while chunks[k] != nil { k += 1 }
+        walkers.step(dt, rider: distance, total: route.totalMeters, open: Double(k) * Self.chunkLength,
+                     areOut: environment.season != .winter && TrailWalkers.areOut(sunElevation: environment.sunElevation, precipitation: model.settings.weather.precipitation)) { self.isTrail($0, route: route) }
+        let there = Set(walkers.groups.map(\.number))
+        for number in Array(hikerEntities.keys) where !there.contains(number) {
+            for entity in hikerEntities.removeValue(forKey: number) ?? [] { entity.removeFromParent() }
+            hikerSides[number] = nil
+        }
+        for group in walkers.groups {
+            if hikerEntities[group.number] == nil {
+                for n in 0..<group.count {
+                    let look = (group.look + n) % TrailWalkers.looks
+                    guard hikerMeshes[look] == nil else { continue }
+                    hikerMeshes[look] = (0...HikerMesh.frames).compactMap { f in
+                        try? MeshResource.generate(from: [figureDescriptor(HikerMesh.build(phase: f == HikerMesh.frames ? nil : Double(f) / Double(HikerMesh.frames), look: look), name: "hiker \(look)")])
+                    }
+                }
+                hikerEntities[group.number] = (0..<group.count).compactMap { n in hikerMeshes[(group.look + n) % TrailWalkers.looks]?.last.flatMap { vehicle($0) } }
+            }
+            // They step to the side where the ground is more level. (To the right: 1.)
+            if group.aside == 0 { hikerSides[group.number] = nil } else if hikerSides[group.number] == nil {
+                let t = route.tangent(at: group.along), p = route.point(at: group.along), out = surfaces.width(at: group.along) / 2 + 0.65, middle = groundHeight(east: p.x, north: p.y)
+                func step(_ side: Double) -> Double {
+                    let q = p + SIMD2(t.y, -t.x) * side * out
+                    return abs(groundHeight(east: q.x, north: q.y) - middle) + (landCover?.landClass(east: q.x, north: q.y) == .water ? 5 : 0)
+                }
+                hikerSides[group.number] = step(1) < step(-1) - 0.05 ? 1 : -1
+            }
+            let side = hikerSides[group.number] ?? 0
+            for (n, entity) in (hikerEntities[group.number] ?? []).enumerated() {
+                guard let frames = hikerMeshes[(group.look + n) % TrailWalkers.looks], frames.count == HikerMesh.frames + 1 else { continue }
+                let s = min(group.place(n), route.totalMeters), half = surfaces.width(at: s) / 2, t = route.tangent(at: s), gait = TrailWalkers.gait(group, halfWidth: half)
+                let place = route.point(at: s) + SIMD2(t.y, -t.x) * side * TrailWalkers.offset(group, halfWidth: half)
+                let height = groundHeight(east: place.x, north: place.y) + surfaces.lift(at: s) * (1 - group.aside)
+                    - (group.aside > 0 ? surfaces.trench(route: route, east: place.x, north: place.y) * group.aside : 0)
+                entity.position = SIMD3(Float(place.x), Float(height), Float(-place.y))
+                // (They come towards the rider; the right of the rider is their left.)
+                entity.orientation = simd_quatf(angle: atan2(Float(t.x), Float(-t.y)) + Float(side * gait.turn), axis: [0, 1, 0])
+                var frame = HikerMesh.frames
+                if let strides = gait.strides {
+                    let phase = strides + Double(n) * 0.37
+                    frame = min(Int((phase - phase.rounded(.down)) * Double(HikerMesh.frames)), HikerMesh.frames - 1)
+                }
+                if entity.model?.mesh !== frames[frame] { entity.model?.mesh = frames[frame] }
+                setClear(entity, group.clear)
+            }
+        }
+    }
+
+    private func updateAlpineAnimals(dt: Double) {
+        guard model.settings.alpineAnimals, let route, let sampler, let environment, let landCover, let frame else { return }
+        alpineClock += dt
+        alpineCheck -= dt
+        // (The drawn ground lies lower than the data beside a road, and becomes finer when the rider comes nearer.)
+        func drawnGround(_ east: Double, _ north: Double) -> Double? { sampler.nearHeight(east: east, north: north).map { $0 - surfaces.trench(route: route, east: east, north: north) } }
+        if alpineCheck <= 0 {
+            alpineCheck = 1
+            let pieces = AlpineAnimals.pieces(at: distance, total: route.totalMeters), treeline = SeasonRules.treeline(latitude: frame.origin.latitude)
+            for k in Array(alpine.keys) where !pieces.contains(k) { removeAlpine(k) }
+            for k in pieces where alpine[k] == nil {
+                guard let animals = AlpineAnimals.animals(piece: k, route: route, season: environment.season, isDay: environment.sunElevation > -3, treeline: treeline, isOpen: { [.meadow, .scrub, .scree, .rock, .unknown].contains(landCover.landClass(east: $0, north: $1)) },
+                                                          heightAt: drawnGround) else { continue }
+                if !animals.isEmpty, alpineMeshes.isEmpty {
+                    alpineMeshes = [AlpineAnimals.marmotMesh(isUpright: false), AlpineAnimals.marmotMesh(isUpright: true), AlpineAnimals.chamoisBody(), AlpineAnimals.chamoisHead()].compactMap {
+                        try? MeshResource.generate(from: [figureDescriptor($0, name: "alpine animal")])
+                    }
+                }
+                guard animals.isEmpty || alpineMeshes.count == 4 else { return }
+                alpine[k] = animals.compactMap { animal in
+                    guard let body = vehicle(alpineMeshes[animal.kind == .marmot ? 0 : 2]) else { return nil }
+                    body.position = animal.foot
+                    body.isEnabled = false
+                    var head: ModelEntity?
+                    if animal.kind == .chamois {
+                        head = vehicle(alpineMeshes[3])
+                        head?.position = AlpineAnimals.neck
+                        if let head { body.addChild(head) }
+                    }
+                    return AlpineOne(body: body, head: head, animal: animal)
+                }
+            }
+        }
+        let place = rider.position(relativeTo: sceneryRoot), readsGround = alpineCheck == 1
+        for k in alpine.keys {
+            for n in alpine[k]!.indices {
+                if readsGround, let h = drawnGround(Double(alpine[k]![n].animal.foot.x), Double(-alpine[k]![n].animal.foot.z)) { alpine[k]![n].animal.foot.y = Float(h) }
+                let one = alpine[k]![n], away = simd_distance(SIMD2(one.animal.foot.x, one.animal.foot.z), SIMD2(place.x, place.z)), pose = AlpineAnimals.pose(one.animal, time: alpineClock, away: away)
+                let shows = pose.clear > 0.005 && pose.up > 0.005
+                if one.body.isEnabled != shows { one.body.isEnabled = shows }
+                guard shows else { continue }
+                setClear(one.body, pose.clear)
+                one.body.orientation = simd_quatf(angle: pose.turn, axis: [0, 1, 0])
+                one.body.position = one.animal.foot
+                if let head = one.head { head.orientation = simd_quatf(angle: AlpineAnimals.graze * (1 - pose.head), axis: [1, 0, 0]); continue }
+                // A marmot rises and drops on its feet, and goes down into its burrow.
+                let rise = min(max(one.rise + Float(pose.isUpright ? dt : -dt) * 4, 0), 1), isUp = rise > 0.5
+                alpine[k]![n].rise = rise
+                if isUp != one.isUp {
+                    alpine[k]![n].isUp = isUp
+                    one.body.model?.mesh = alpineMeshes[isUp ? 1 : 0]
+                }
+                one.body.scale = SIMD3(1, isUp ? 0.55 + 0.9 * (rise - 0.5) : 1 + 0.6 * rise, 1)
+                one.body.position = one.animal.foot - SIMD3(0, (1 - pose.up) * 0.95, 0)
+            }
+        }
+    }
+
     // MARK: Butterflies and fireflies
 
     private func configureInsects(_ environment: LiveEnvironment) {
@@ -2398,6 +2538,7 @@ final class PlaygroundScene {
             puffs.reset()
             breath.reset()
             clearTraffic()
+            clearTrailLife()
             clearConfetti()
         }
 
@@ -2449,6 +2590,8 @@ final class PlaygroundScene {
         updateLifts(dt: dt)
         updateCars(dt: dt)
         updateTrains(dt: dt)
+        updateHikers(dt: dt)
+        updateAlpineAnimals(dt: dt)
         updateConfetti(from: distanceBefore, dt: dt)
 
         metricsClock += dt
@@ -4435,6 +4578,7 @@ final class PlaygroundScene {
         Shadows of clouds: \(settings.cloudShadows ? (farProblem ?? (cloudShadeAmount == 0 ? "none now" : farGraph == nil ? "loading" : "on")) : "off"); rainbow \(settings.rainbow ? (rainbow.isEnabled ? "on" : "none now") : "off")
         In the air: aircraft \(settings.aircraft ? "\(aircraft.filter(\.isEnabled).count) in sight" : "off"), balloons \(settings.balloons ? "\(balloons.values.map(\.list.count).reduce(0, +)) near" : "off")
         On the way: cars \(settings.cars ? "\(traffic.cars.count)\(carStretch == nil ? " (none on this way)" : "")" : "off"); trains \(settings.trains ? "\(railPaths.count) tracks, \(train == nil ? "none now" : "one under way"), \(gates.count) barriers\(gates.contains { $0.state != .open } ? ", closed" : "")" : "off")
+        On the trail: hikers \(settings.hikers ? "\(walkers.groups.map(\.count).reduce(0, +))" : "off"); above the trees \(settings.alpineAnimals ? "\(alpine.values.joined().count(where: { $0.animal.kind == .marmot })) marmots, \(alpine.values.joined().count(where: { $0.animal.kind == .chamois })) chamois" : "off")
         Shooting stars: \(settings.shootingStars ? (meteorsFall ? "now and then" : "none now") : "off"); breath in the cold \(settings.coldBreath ? "\(breath.puffs.count(where: \.isAlive)) puffs" : "off"); glow on the mountains \(settings.alpineGlow ? "on" : "off")
         Snow on the ground: \(!settings.settlingSnow ? "off" : snowSettles ? "step \(snowStep) of \(SettlingSnow.steps)" : "none now")
         Chimneys: \(settings.chimneySmoke ? (smokeProblem ?? (smokeAmount == 0 ? "no smoke now" : smokeMaterial == nil ? "loading" : "smoke in \(detailSmoke.count) pieces")) : "no smoke")

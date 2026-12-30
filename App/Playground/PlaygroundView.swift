@@ -272,6 +272,8 @@ struct PlaygroundView: View {
                 Toggle("Wake behind the boats", isOn: $model.settings.boatWakes)
                 Toggle("Oncoming cars", isOn: $model.settings.cars)
                 Toggle("Trains and barriers", isOn: $model.settings.trains)
+                Toggle("Hikers on paths and trails", isOn: $model.settings.hikers)
+                Toggle("Marmots and chamois above the tree line", isOn: $model.settings.alpineAnimals)
                 Toggle("Snow settles while it snows", isOn: $model.settings.settlingSnow)
                 Toggle("Smoke from chimneys when it is cold", isOn: $model.settings.chimneySmoke)
                 Toggle("Stars, moon, lamps and bike light at night", isOn: $model.settings.nightLights)

@@ -47,6 +47,8 @@ final class PlaygroundModel {
         var alpineGlow = true, shootingStars = true, coldBreath = true, boatWakes = true
         /// Cars that come towards the rider (`RoadTraffic`), trains on the railways of the map with the barriers of their crossings (`RailTraffic`).
         var cars = true, trains = true
+        /// Hikers on paths and trails (`TrailWalkers`), marmots and chamois above the tree line (`AlpineAnimals`).
+        var hikers = true, alpineAnimals = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).
