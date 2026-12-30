@@ -338,7 +338,7 @@ public enum SkyBaker {
         Key(elevation: 40, zenith: rgb(62, 118, 206), horizon: rgb(178, 208, 236))
     ]
 
-    private static func colours(sunElevation e: Double, sky: SkyConditions) -> (zenith: SIMD3<Float>, horizon: SIMD3<Float>) {
+    static func colours(sunElevation e: Double, sky: SkyConditions) -> (zenith: SIMD3<Float>, horizon: SIMD3<Float>) {
         var result: (zenith: SIMD3<Float>, horizon: SIMD3<Float>)
         if e <= keys[0].elevation {
             result = (keys[0].zenith, keys[0].horizon)
@@ -390,26 +390,17 @@ public enum SkyBaker {
         colours(sunElevation: sunElevation, sky: sky).horizon
     }
 
-    /// The cloud layer seen from below: `value` is the raw noise (0 ... 1, for shading) and `density` how much cloud there is
-    /// (0 = blue sky, 1 = solid). The layer is a flat plane overhead, so clouds shrink towards the horizon like in a photo.
-    /// `shift` moves the look-up in the plane (used to look towards the sun for the shading). Zero for `direction.y <= 0`.
-    public static func cloudField(direction: SIMD3<Float>, cover: Double, shift: SIMD2<Double> = .zero) -> (value: Float, density: Float) {
-        guard cover > 0.001, direction.y > 0.01 else { return (0, 0) }
-        let scale = 2.4 / (Double(direction.y) + 0.14)
-        let x = Double(direction.x) * scale + 31.7 + shift.x, y = Double(direction.z) * scale - 12.3 + shift.y
-        let detail = ValueNoise.fbm(x, y, octaves: 4, seed: 77)
-        let groups = ValueNoise.fbm(x * 0.35 + 9, y * 0.35, octaves: 2, seed: 5)
-        let value = Float(detail * 0.72 + groups * 0.28)
-        let threshold = Float(0.84 - 0.62 * cover)
-        return (value, smoothstep(threshold, threshold + 0.16, value))
+    /// How much cloud there is in a direction (0 = blue sky, 1 = solid; see `CloudDetail`). The layer is a flat plane overhead, so clouds shrink towards
+    /// the horizon like in a photo.
+    public static func cloudDensity(direction: SIMD3<Float>, cover: Double) -> Float {
+        guard cover > 0.001, direction.y > 0.01 else { return 0 }
+        let limit = CloudDetail.limit(cover: cover)
+        return smoothstep(limit, limit + CloudDetail.edge, CloudDetail.value(CloudDetail.layer(direction)))
     }
-
-    /// Just the density of `cloudField`.
-    public static func cloudDensity(direction: SIMD3<Float>, cover: Double) -> Float { cloudField(direction: direction, cover: cover).density }
 
     /// An equirectangular sky: x = azimuth 0 ... 360 degrees from north, row 0 = straight up, the last row = 10 degrees
     /// below the horizon (the same mapping as `SkyDomeMesh`). Gradient, glow and disc of the sun, then the clouds on top
-    /// (so a cloud in front of the sun hides it), shaded by looking through the cloud layer towards the sun.
+    /// (so a cloud in front of the sun hides it).
     public static func bake(width: Int, height: Int, environment env: LiveEnvironment, layer: SkyLayer = .all) -> [UInt8] {
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         let sky = env.sky
@@ -421,17 +412,7 @@ public enum SkyBaker {
         let greyAmount: Float = env.season == .winter ? 0.12 : 0
         let fogDimming = 1 - 0.7 * Float(sky.fog)
 
-        // Clouds: lit by the sun (white at midday, orange low down), their shade bluish grey; dark at night.
-        let dayLight = smoothstep(-8, 12, Float(env.sunElevation))
-        let litColour = glowColour * (0.22 + 0.8 * dayLight)
-        let shadeColour = mix(zenith, horizon, 0.5) * 0.55 + SIMD3<Float>(repeating: 0.06 * dayLight)
-        let towardSun = SIMD2<Double>(Double(sun.x), Double(sun.z))
-        let towardLength = max(hypot(towardSun.x, towardSun.y), 1e-3)
-        let shift = towardSun / towardLength * 0.22
-        let drawsClouds = sky.cloudCover > 0.001
-
-        // Cloud layer: pixels without cloud keep a neutral cloud colour (alpha 0), so that smoothing at the edges does not darken.
-        let emptyCloud = mix(shadeColour, litColour, 0.6)
+        let clouds = sky.cloudCover > 0.001 ? CloudLook(environment: env) : nil
         for row in 0..<height {
             let elevation = 90 - 100 * Double(row) / Double(max(height - 1, 1))
             let e = Float(elevation * .pi / 180)
@@ -443,9 +424,8 @@ public enum SkyBaker {
                 let direction = SIMD3<Float>(sin(a) * cos(e), sin(e), -cos(a) * cos(e))
                 let angle = acos(min(max(simd_dot(direction, sun), -1), 1))
                 var colour = base
-                var glow: Float = 0
                 if env.sunElevation > -6 {
-                    glow = (0.55 * exp(-pow(angle / 0.45, 2)) + 0.25 * exp(-pow(angle / 1.1, 2))) * fogDimming
+                    let glow = (0.55 * exp(-pow(angle / 0.45, 2)) + 0.25 * exp(-pow(angle / 1.1, 2))) * fogDimming
                     colour += glowColour * glow * SunLight.strength(elevation: env.sunElevation + 6)
                     if env.sunElevation > 0 {
                         // The disc (about 1.3 degrees) with a soft edge and a small bloom; fog softens it.
@@ -459,34 +439,13 @@ public enum SkyBaker {
                 // The colours of the layers are clamped before they are mixed, so that the base and the cloud layer (each stored in bytes) add
                 // up to the whole sky.
                 colour = simd_clamp(colour, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
-                var alpha: Float = 1
-                if layer == .clouds {
-                    colour = emptyCloud
-                    alpha = 0
-                }
-                if layer != .base, drawsClouds, elevation > 0 {
-                    let field = cloudField(direction: direction, cover: sky.cloudCover)
-                    if field.density > 0.004 {
-                        let toward = cloudField(direction: direction, cover: sky.cloudCover, shift: shift).density
-                        // Thick cloud between here and the sun means shade; the raw value adds mottling (important when it is overcast).
-                        var light = 1 - min(max((toward - field.density) * 1.8 + field.density * 0.4 + (0.55 - field.value) * 0.9, 0), 0.85)
-                        light = min(light, 1)
-                        var cloud = mix(shadeColour, litColour, light)
-                        cloud *= 1 - 0.3 * sky.greyness
-                        cloud += glowColour * (glow * 0.5 * (1 - field.density * 0.5)) * sunStrength            // bright rims near the sun
-                        cloud = simd_clamp(cloud, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
-                        let fade = smoothstep(0.0, 0.12, sin(e))
-                        if layer == .clouds {
-                            colour = cloud
-                            alpha = field.density * fade
-                        } else {
-                            colour = mix(colour, cloud, field.density * fade)
-                        }
-                    }
-                }
                 if greyAmount > 0 {
                     let grey = (colour.x + colour.y + colour.z) / 3
                     colour = mix(colour, SIMD3<Float>(repeating: grey), greyAmount)
+                }
+                var alpha: Float = layer == .clouds ? 0 : 1
+                if layer != .base, let cloud = clouds?.cloud(direction) {
+                    if layer == .clouds { colour = cloud.colour; alpha = cloud.alpha } else { colour = mix(colour, cloud.colour, cloud.alpha) }
                 }
                 let index = (row * width + column) * 4
                 let rgba = bytes(colour)

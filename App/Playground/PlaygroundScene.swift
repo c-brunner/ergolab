@@ -49,8 +49,15 @@ final class PlaygroundScene {
     /// The clouds: a second, slightly smaller dome with a transparent cloud texture that turns slowly (the wind).
     private let cloudSky = ModelEntity()
     private var cloudAngle = 0.0
-    private var cloudNormalMaterial: UnlitMaterial?
-    private var cloudFlashMaterial: UnlitMaterial?
+    private var cloudNormalMaterial: (any Material)?
+    private var cloudFlashMaterial: (any Material)?
+    /// The material that draws the clouds for every pixel, its pattern, and the turn of the dome that its sun belongs to. What went wrong is in the
+    /// report; the clouds are then a picture.
+    private var cloudGraph: ShaderGraphMaterial?
+    private var cloudPattern: TextureResource?
+    private var cloudLoading = false
+    private var cloudProblem: String?
+    private var cloudSunAngle = 0.0
     private let rider = ModelEntity()
     private let frontWheel = ModelEntity()
     private let rearWheel = ModelEntity()
@@ -738,6 +745,7 @@ final class PlaygroundScene {
                                           mipmaps: false, alpha: true) {
                 cloudFlashMaterial = cloudMaterial(lit)
             }
+            if settings.cloudDetail { drawClouds(environment) }
             cloudSky.isEnabled = true
         }
         if let mesh = try? MeshResource.generate(from: [descriptor(SkyDomeMesh.build(radius: 120_000, rings: 24, segments: 48, flipV: settings.flipV), name: "sky")]) {
@@ -1162,6 +1170,51 @@ final class PlaygroundScene {
         let speed = model.settings.weather.hasLightning ? 0.0012 : 0.0005
         cloudAngle = (cloudAngle + dt * speed).truncatingRemainder(dividingBy: 2 * .pi)
         cloudSky.orientation = simd_quatf(angle: Float(cloudAngle), axis: SIMD3<Float>(0, 1, 0))
+        if cloudGraph != nil, abs(cloudAngle - cloudSunAngle) > 0.02, model.settings.cloudDetail, let environment { drawClouds(environment) }
+    }
+
+    /// Gives the cloud dome its drawn clouds, as soon as their material is loaded.
+    private func drawClouds(_ environment: LiveEnvironment) {
+        guard let cloudGraph, let cloudPattern else { return loadCloudGraph() }
+        guard cloudProblem == nil else { return }
+        let look = CloudLook(environment: environment)
+        // The dome turns with the wind, the sun does not.
+        cloudSunAngle = cloudAngle
+        let sun = simd_quatf(angle: Float(-cloudAngle), axis: SIMD3<Float>(0, 1, 0)).act(look.sun)
+        func material(flash: Float) throws -> ShaderGraphMaterial {
+            var material = cloudGraph
+            func set(_ input: CloudGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+            try set(.pattern, .textureResource(cloudPattern))
+            try set(.limit, .float(look.limit))
+            try set(.thick, .float(look.thick))
+            try set(.lit, .simd3Float(look.lit))
+            try set(.shade, .simd3Float(look.shade))
+            try set(.rim, .simd3Float(look.rim))
+            try set(.sun, .simd3Float(sun))
+            try set(.flash, .float(flash))
+            return material
+        }
+        do {
+            let normal = try material(flash: 0), lightning = try material(flash: 0.8)
+            cloudNormalMaterial = normal
+            cloudFlashMaterial = lightning
+            cloudSky.model?.materials = [skyFlashing ? lightning : normal]
+        } catch { cloudProblem = String(describing: error) }
+    }
+
+    private func loadCloudGraph() {
+        guard cloudGraph == nil, !cloudLoading, cloudProblem == nil else { return }
+        cloudLoading = true
+        Task {
+            do {
+                let pixels = await Task.detached { CloudDetail.pattern }.value
+                let graph = try await ShaderGraphMaterial(named: CloudGraph.materialPath, from: Data(CloudGraph.usda().utf8))
+                cloudPattern = try makeTexture(rgba: pixels, width: CloudDetail.size, height: CloudDetail.size, mipmaps: true, isData: true)
+                cloudGraph = graph
+            } catch { cloudProblem = String(describing: error) }
+            cloudLoading = false
+            if let environment, cloudSky.isEnabled, model.settings.cloudDetail { drawClouds(environment) }
+        }
     }
 
     /// Tells the picture effects where the sun is and how far one can see.
@@ -3140,6 +3193,7 @@ final class PlaygroundScene {
         Sound here: \(rideText)
         Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
         Ground detail: \(settings.groundDetail ? (groundProblem ?? (groundMaterials == nil ? "loading" : "on")) : "off")
+        Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")

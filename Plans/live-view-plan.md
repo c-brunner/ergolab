@@ -55,7 +55,7 @@ Legal note: take the *general approach* only. Do not copy the worlds, rider mode
 3. **Grass that reads as grass**: saturated, chunky blade cards, densest next to the road, sprinkled with flowers. *(Built 29 Dec: `GrassMesh`, blades in the colour of the ground, moving in the wind.)*
 4. **Rock with character**: large faceted slabs with visible layering, a slope-driven rock material on steep ground, boulders near the path. *(Built 29 Dec: `GroundDetail`; the large faceted slabs themselves are not.)*
 5. **Slightly stylised conifers** with layered skirts; bare scrub in cold areas; snow patches on rock by altitude and slope.
-6. **Light does the work**: low sun, warm rim light, long soft shadows, haze, gradient sky with a few soft clouds.
+6. **Light does the work**: low sun, warm rim light, long soft shadows, haze, gradient sky with a few soft clouds. *(Clouds with crisp edges, bright tops and grey undersides since 30 Dec: `CloudDetail`.)*
 7. **Chase camera** about 2 to 3 m behind and above, figure in the lower third, the road ahead curving into the view (matches 4.3).
 8. **Figure**: Our code-built figure should still have tapered limbs, helmet, shoes, shorts and jersey with a stripe, so it reads as a person; it will be simpler than the references.
 
@@ -286,7 +286,7 @@ Ten techniques were checked against the renderer and the iOS 27.3 SDK. Nothing h
 | Blender | Optional | A tool for assets, not a render stage: figure, bike, a few landmarks; scenery stays generated from the map |
 | Global illumination | Not in real time | None found in the SDK; an ambient light from the sky instead; baked probes do not suit a streamed world |
 | Screen space reflections | No; sky mirror built as a test (29 Dec) | Not in the SDK; lakes, rivers and wet roads can show the sky texture instead: Playground switch "Sky in water and wet roads (test)", off |
-| Volumetric clouds | No | Too much heat for a sky seen from the road; improve the cloud dome |
+| Volumetric clouds | No | Too much heat for a sky seen from the road; the cloud dome is drawn sharp instead since 30 Dec (`CloudDetail`, `CloudGraph`) |
 
 **Order:** (1) terrain triangles and level of detail for the plants: built 28 Dec, to be seen on the device; (2) Release run of 30 minutes on the iPhone; (3) instancing; (4) the lighting test behind a Playground switch, compared by screenshots, frame rate and heat: the shadow part is built (28 Dec, before (2) and (3), because it does not depend on them), PBR surfaces are not; (5) normal maps if the lit look wins (bloom: tried and left out). If the lighting test fails, the scene stays unlit and shadow map, PBR and normal maps are dropped.
 

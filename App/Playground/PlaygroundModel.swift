@@ -25,6 +25,8 @@ final class PlaygroundModel {
         var denseGrass = true
         /// Leaves, needles and bark on the plants, and trees that move in the wind (`PlantDetail`).
         var treeDetail = true
+        /// Clouds drawn for every pixel (`CloudGraph`) instead of a picture of them.
+        var cloudDetail = true
         /// Grain, stones and rock layers on the ground near the rider (`GroundDetail`).
         var groundDetail = true
         /// Test: trees, houses and the rider cast shadows on the ground and the road (`PlaygroundScene.groundMaterial`).
