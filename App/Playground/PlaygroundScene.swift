@@ -73,7 +73,9 @@ final class PlaygroundScene {
     private var alpine: [Int: [AlpineOne]] = [:], alpineMeshes: [MeshResource] = [], alpineClock = 0.0, alpineCheck = 0.0
     /// Swans and ducks: the groups by window of the map, and those that swim.
     private var animalMeshesBuilding = Set<String>()
-    private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeSheets: [Int: WaterBirds.Sheet] = [:], waterBirdLevels: [SIMD2<Int>: Float] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
+    /// Snow and cracks on frozen lakes: the pictures (made once), their materials for the light of now, and the layers of each window of the map.
+    private var icePixels: ([UInt8], [UInt8])?, iceMaterials: [UnlitMaterial]?, iceBuilding = false, windowIce: [Int: [MeshData]] = [:]
+    private var lakeBirds: [Int: [WaterBirds.Group]] = [:], lakeLevels: [LakeKey: Double] = [:], windowLakes: [Int: [LakeKey: Double]] = [:], waterBirds: [SIMD2<Int>: [(entity: ModelEntity, bird: WaterBirds.Bird)]] = [:], waterBirdMeshes: [MeshResource] = [], waterBirdCheck = 0.0
     /// The tracks around the rider (`RailTraffic`), the detail pieces they were made of, and the train that is under way.
     private var railPaths: [RailTraffic.Path] = [], railPieces: Set<Int> = [], railBuilding = false, railCrossings: [LevelCrossingMesh.Crossing] = []
     private var train: RailTraffic.Train?, trainTime = 0.0, trainWait = 6.0, trainCheck = 0.0, trainCount = 0
@@ -770,8 +772,9 @@ final class PlaygroundScene {
         waterFords = [:]
         lakeBoats = [:]
         lakeBirds = [:]
-        lakeSheets = [:]
-        waterBirdLevels = [:]
+        lakeLevels = [:]
+        windowLakes = [:]
+        windowIce = [:]
         reedBanks = [:]
         reedPlace = nil
         reeds?.removeFromParent()
@@ -835,6 +838,7 @@ final class PlaygroundScene {
         configureNight(environment)
         configureLeaves()
         configureShine()
+        configureIce()
         configureBikeLight()
         configureSmoke()
         configureMist()
@@ -1573,9 +1577,12 @@ final class PlaygroundScene {
                 var material = shineGraph
                 let sky = environment.sky, colour = SunLight.color(elevation: environment.sunElevation), light = SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))
                 func set(_ input: WaterShineGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
-                try set(.sun, .simd3Float(environment.sunDirection))
-                try set(.sunColour, .color(CGColor(srgbRed: CGFloat(colour.x), green: CGFloat(colour.y), blue: CGFloat(colour.z), alpha: 1)))
-                try set(.glitter, .float(WaterShine.glitter(elevation: environment.sunElevation, sky: sky, season: environment.season)))
+                // After the sun the moon has its path on the water (they never shine together).
+                let moonPath = model.settings.moonPath && model.settings.nightLights ? WaterShine.moonPath(elevation: environment.sunElevation, sky: sky, season: environment.season) : 0
+                let shine = moonPath > 0.01 ? NightSky.moonColour * 0.62 * moonPath : colour
+                try set(.sun, .simd3Float(moonPath > 0.01 ? NightSky.moonDirection(sunAzimuth: environment.sunAzimuth) : environment.sunDirection))
+                try set(.sunColour, .color(CGColor(srgbRed: CGFloat(shine.x), green: CGFloat(shine.y), blue: CGFloat(shine.z), alpha: 1)))
+                try set(.glitter, .float(moonPath > 0.01 ? 0.8 : WaterShine.glitter(elevation: environment.sunElevation, sky: sky, season: environment.season)))
                 try set(.foam, .float(0.85))
                 try set(.foamLight, .float(0.8 * light))
                 try set(.fogLength, .float(sky.hasObjectHaze ? Float(sky.hazeLength) : 5000))
@@ -1584,6 +1591,40 @@ final class PlaygroundScene {
             } catch { shineProblem = String(describing: error) }
         }
         for water in Array(waterEntities.values) + Array(streamEntities.values) { shine(on: water) }
+    }
+
+    /// Snow and cracks on frozen lakes; made once for a light. Not in fog (it would shine through it).
+    private func configureIce() {
+        iceMaterials = nil
+        guard model.settings.lakeIce, let environment, environment.season == .winter, !environment.sky.hasObjectHaze, !iceBuilding else { return }
+        iceBuilding = true
+        let started = generation
+        Task {
+            if icePixels == nil { icePixels = await Task.detached(priority: .utility) { (LakeIce.pixels(), LakeIce.rimPixels()) }.value }
+            iceBuilding = false
+            guard started == generation else { return configureIce() }
+            let tint = CGFloat(SunLight.unlitFactor(elevation: environment.sunElevation))
+            guard let icePixels, let ice = try? makeTexture(rgba: icePixels.0, width: LakeIce.size, height: LakeIce.size, mipmaps: true, alpha: true),
+                  let rim = try? makeTexture(rgba: icePixels.1, width: LakeIce.rimSize, height: LakeIce.rimSize, mipmaps: true, alpha: true) else { return }
+            iceMaterials = [ice, rim].map { texture in
+                var material = seeThrough(texture)
+                material.color.tint = UIColor(red: tint, green: tint, blue: tint, alpha: 1)
+                material.color.texture?.sampler = Self.repeatSampler
+                return material
+            }
+            for (k, lakes) in windowIce { if let water = waterEntities[k] { addIce(lakes, to: water) } }
+        }
+    }
+
+    private func addIce(_ layers: [MeshData], to water: ModelEntity) {
+        guard let iceMaterials, water.findEntity(named: "ice") == nil else { return }
+        for (n, mesh) in layers.enumerated() where !mesh.isEmpty {
+            guard let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "ice")]) else { continue }
+            let layer = ModelEntity(mesh: resource, materials: [iceMaterials[n]])
+            layer.name = "ice"
+            layer.components.set(DynamicLightShadowComponent(castsShadow: false))
+            water.addChild(layer)
+        }
     }
 
     private func shine(on water: ModelEntity) {
@@ -2588,10 +2629,6 @@ final class PlaygroundScene {
             for cell in Array(waterBirds.keys) where waterBirds[cell]?.map(\.bird) != wanted[cell]?.birds { for one in waterBirds.removeValue(forKey: cell) ?? [] { one.entity.removeFromParent() } }
             if !wanted.isEmpty, waterBirdMeshes.isEmpty { buildAnimalMeshes("water bird", into: \.waterBirdMeshes) { WaterBirds.Kind.allCases.map(WaterBirds.mesh) } }
             guard waterBirdMeshes.count == WaterBirds.Kind.allCases.count else { return }
-            for (cell, group) in wanted where waterBirdLevels[cell] == nil {
-                let place = group.birds[0].centre
-                waterBirdLevels[cell] = Float(WaterBirds.level(at: SIMD2(Double(place.x), Double(-place.z)), sheets: Array(lakeSheets.values)) ?? Double(place.y))
-            }
             for (cell, group) in wanted where waterBirds[cell] == nil {
                 waterBirds[cell] = group.birds.compactMap { bird in
                     guard let entity = vehicle(waterBirdMeshes[bird.kind.rawValue]) else { return nil }
@@ -2600,15 +2637,15 @@ final class PlaygroundScene {
                 }
             }
         }
-        for (cell, birds) in waterBirds { for one in birds {
+        for one in waterBirds.values.joined() {
             let clear = WaterBirds.clear(away: simd_distance(one.bird.centre, rider.position))
             if one.entity.isEnabled != (clear > 0.005) { one.entity.isEnabled = clear > 0.005 }
             guard clear > 0.005 else { continue }
             let pose = WaterBirds.pose(one.bird, time: birdClock)
-            one.entity.position = pose.position + SIMD3(0, (waterBirdLevels[cell] ?? one.bird.centre.y) - one.bird.centre.y, 0)
+            one.entity.position = pose.position
             one.entity.orientation = pose.orientation
             setClear(one.entity, clear)
-        } }
+        }
     }
 
     // MARK: Butterflies and fireflies
@@ -3399,9 +3436,8 @@ final class PlaygroundScene {
             waterFords[k] = nil
             lakeBoats[k] = nil
             lakeBirds[k] = nil
-            lakeSheets[k] = nil
-            waterBirdLevels = [:]
-            waterBirdCheck = 0
+            windowLakes[k] = nil
+            windowIce[k] = nil
             reedBanks[k] = nil
             waterComplete[k] = nil
             waterTileCount[k] = nil
@@ -3414,15 +3450,19 @@ final class PlaygroundScene {
             // The houses near the lake come with the detail pieces: the water is built again when one more of them has arrived.
             let from = Double(k) * OSMWindows.length - 800, to = Double(k + 1) * OSMWindows.length + 800
             let pieces = OSMDetails.indices(route: route, from: max(from, 0), to: to).filter { osmDetailData[$0] != nil }
-            if waterComplete[k] == true, waterPieceCount[k] == pieces.count { continue }
-            if let seen = waterTileCount[k], seen == tilesArrived, waterPieceCount[k] == pieces.count { continue }
+            // (And when another window has measured one of its lakes better.)
+            let isShared = (windowLakes[k] ?? [:]).allSatisfy { key, level in lakeLevels[key].map { abs($0 - level) < 0.001 || abs($0 - level) >= WaterMesh.widestShare } ?? true }
+            if isShared {
+                if waterComplete[k] == true, waterPieceCount[k] == pieces.count { continue }
+                if let seen = waterTileCount[k], seen == tilesArrived, waterPieceCount[k] == pieces.count { continue }
+            }
             waterTileCount[k] = tilesArrived
             waterPieceCount[k] = pieces.count
             waterBuilding.insert(k)
             let snapshot = sampler
             let started = generation
             let serial = courseSerial
-            let clip = OSMWindows.bounds(route: route, index: k, padding: 800)
+            let clip = OSMWindows.bounds(route: route, index: k, padding: 800), levelsNow = lakeLevels
             let houses = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.buildings.map { $0.ring } }
             // (No birds where the houses and piers are not known yet.)
             let piers = pieces.compactMap { osmDetailData[$0] }.flatMap { $0.piers.map(\.points) }
@@ -3431,20 +3471,25 @@ final class PlaygroundScene {
             let start = Double(k) * OSMWindows.length, hasReeds = model.settings.reeds
             Task.detached(priority: .utility) {
                 let levels = RoadLevels.make(route: route, landCover: land, from: start - 800, to: start + OSMWindows.length + 800) { snapshot.height(east: $0, north: $1) }
-                let result = WaterMesh.build(data, clip: clip, buildings: houses, crossings: .init(route: route, surfaces: way, levels: levels)) { east, north in snapshot.height(east: east, north: north) }
+                let result = WaterMesh.build(data, clip: clip, buildings: houses, levels: levelsNow, crossings: .init(route: route, surfaces: way, levels: levels)) { east, north in snapshot.height(east: east, north: north) }
                 let far = { route.distanceToRoute(east: $0, north: $1) }
+                // Which of the lakes were measured on the finest ground: most of the shore near the way.
+                let fine = Set(result.lakes.compactMap { lake -> LakeKey? in
+                    let near = lake.ring.filter { $0.x > clip.minEast && $0.x < clip.maxEast && $0.y > clip.minNorth && $0.y < clip.maxNorth && route.distanceToRoute(east: $0.x, north: $0.y, limit: 300) < 300 }
+                    return near.count >= 8 && near.count(where: { snapshot.nearHeight(east: $0.x, north: $0.y) != nil }) * 10 >= near.count * 9 ? lake.key : nil
+                })
                 let banks = hasReeds ? ReedBelt.useful(result.banks).filter { bank in
                     !houses.contains { PolygonTriangulator.contains($0, bank.place) } && land?.landClass(east: bank.place.x, north: bank.place.y) != .urban
                 } : []
                 let fleet = result.lakes.flatMap { LakeBoats.boats(on: $0, clip: clip, wayDistance: far) }
                 let birds = WaterBirds.groups(banks: result.banks, lakes: result.lakes, houses: houses + piers, isKnown: { p in !missing.contains { p.x > $0.minEast && p.x < $0.maxEast && p.y > $0.minNorth && p.y < $0.maxNorth } }, heightAt: { snapshot.height(east: $0, north: $1) }, wayDistance: { route.distanceToRoute(east: $0, north: $1, limit: 200) })
-                await self.finishWater(k, result, banks, fleet, birds, .init(clip: clip, lakes: result.lakes), started, serial)
+                await self.finishWater(k, result, banks, fleet, birds, fine, started, serial)
             }
             return
         }
     }
 
-    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ sheet: WaterBirds.Sheet, _ started: Int, _ serial: Int) {
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ fine: Set<LakeKey>, _ started: Int, _ serial: Int) {
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -3454,8 +3499,9 @@ final class PlaygroundScene {
             waterFords[k] = result.fords
             lakeBoats[k] = fleet
             lakeBirds[k] = birds
-            lakeSheets[k] = result.lakes.isEmpty ? nil : sheet
-            waterBirdLevels = [:]
+            // (The first level that was measured on fine ground counts for all windows of the lake.)
+            for lake in result.lakes { if let key = lake.key, fine.contains(key), lakeLevels[key] == nil { lakeLevels[key] = lake.level } }
+            windowLakes[k] = Dictionary(result.lakes.compactMap { lake in lake.key.map { ($0, lake.level) } }, uniquingKeysWith: { a, _ in a })
             waterBirdCheck = 0
             reedBanks[k] = banks.isEmpty ? nil : banks
             reedPlace = nil
@@ -3487,6 +3533,8 @@ final class PlaygroundScene {
                 sceneryRoot.addChild(lakes)
                 waterEntities[k] = lakes
                 addShine(WaterShine.layer(result.mesh, shore: result.shore), to: lakes)
+                windowIce[k] = model.settings.lakeIce && environment?.season == .winter ? [LakeIce.layer(result.mesh), LakeIce.rim(result.shore)] : nil
+                if let layers = windowIce[k] { addIce(layers, to: lakes) }
             }
             if let streams = add(result.streams, "streams", streamMaterial(band: 0), haze: .stream) {
                 receiveShadows(streams)
@@ -4155,6 +4203,16 @@ final class PlaygroundScene {
     }
 
     /// Without this the last pixels of a tile mix with those of its opposite side (a bright or dark line along the border).
+    private static let repeatSampler: MaterialParameters.Texture.Sampler = {
+        let d = MTLSamplerDescriptor()
+        d.minFilter = .linear
+        d.magFilter = .linear
+        d.mipFilter = .linear
+        d.maxAnisotropy = 8
+        d.sAddressMode = .repeat
+        d.tAddressMode = .repeat
+        return .init(d)
+    }()
     private static let edgeSampler: MaterialParameters.Texture.Sampler = {
         let descriptor = MTLSamplerDescriptor()
         descriptor.minFilter = .linear
@@ -4937,7 +4995,7 @@ final class PlaygroundScene {
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
         Trees: \(settings.treeDetail ? (plantProblem ?? (plantGraphs == nil ? "loading" : "leaves and wind")) : "plain")
         Falling leaves: \(settings.fallingLeaves ? (leafProblem ?? (leafTiles.isEmpty ? "none now" : "\(leafTiles.filter(\.isEnabled).count) of \(leafTiles.count) tiles with \(leafKinds.contains(.leaves) ? "leaves" : "petals")")) : "off")
-        On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off")
+        On the water: \(settings.waterShine ? (shineProblem ?? (environment?.season == .winter ? "none in winter, \(iceMaterials == nil ? "plain ice" : "snow and cracks on the ice")" : shineMaterial == nil ? "loading" : "glitter and foam")) : "off"); \(lakeLevels.count) lakes with one level for all windows
         Birds: \(settings.birds ? "\(flights.values.map(\.count).reduce(0, +)) near" : "off"); mist in the valleys \(settings.valleyMist ? (mistProblem ?? (mist.isEnabled ? "on" : "none now")) : "off")
         At the lakes: reeds \(settings.reeds ? "\(reeds == nil ? 0 : reedTriangles) triangles" : "off"), boats \(settings.boats ? "\(boats.values.joined().filter(\.entity.isEnabled).count)" : "off"); animals \(settings.movingHerds ? "\(beasts.values.map(\.count).reduce(0, +)) moving" : "stand still")
         In the meadow: \(settings.insects ? (insectProblem ?? (insectKind == nil ? "nothing flies now" : "\(insectCount) \(insectKind == .butterflies ? "butterflies" : "fireflies")")) : "off")

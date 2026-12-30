@@ -23,7 +23,7 @@ public enum NightSky {
         let a = Float((sunAzimuth + 150) * .pi / 180), e: Float = 27 * .pi / 180
         return SIMD3(sin(a) * cos(e), sin(e), -cos(a) * cos(e))
     }
-    static let moonColour = SIMD3<Float>(0.95, 0.94, 0.88)
+    public static let moonColour = SIMD3<Float>(0.95, 0.94, 0.88)
     /// The shine around the moon in the picture of the sky.
     static func moonShine(angle: Float) -> SIMD3<Float> {
         SIMD3<Float>(0.62, 0.72, 1) * (0.2 * exp(-pow(angle / 0.06, 2)) + 0.09 * exp(-pow(angle / 0.28, 2)))

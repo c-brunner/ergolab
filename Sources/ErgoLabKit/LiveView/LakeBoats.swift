@@ -9,6 +9,8 @@ public enum LakeBoats {
     /// The outline of a lake with its islands and the height of the water.
     public struct Lake: Sendable, Equatable {
         public var ring: [SIMD2<Double>], holes: [[SIMD2<Double>]], level: Double
+        /// Which lake it is, for the level that all windows of the map share.
+        public var key: LakeKey?
     }
     public enum Kind: Sendable, Equatable { case sailing, rowing }
     public struct Boat: Sendable, Equatable {

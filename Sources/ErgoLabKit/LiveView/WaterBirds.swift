@@ -69,19 +69,6 @@ public enum WaterBirds {
         }
     }
 
-    /// The height of the water that is seen at a place. Every window of the map measures the level of a lake for itself, and where two of them
-    /// overlap the higher sheet hides the lower one.
-    public static func level(at place: SIMD2<Double>, sheets: [Sheet]) -> Double? {
-        sheets.compactMap { sheet -> Double? in
-            guard place.x >= sheet.clip.minEast, place.x <= sheet.clip.maxEast, place.y >= sheet.clip.minNorth, place.y <= sheet.clip.maxNorth else { return nil }
-            return sheet.lakes.filter { PolygonTriangulator.contains($0.ring, place) }.map(\.level).max()
-        }.max()
-    }
-    public struct Sheet: Sendable {
-        public var clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double), lakes: [LakeBoats.Lake]
-        public init(clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double), lakes: [LakeBoats.Lake]) { self.clip = clip; self.lakes = lakes }
-    }
-
     /// It swims round a crooked loop at about a third of a metre a second. The meshes look along -z, the water is at y = 0.
     public static func pose(_ bird: Bird, time: Double) -> (position: SIMD3<Float>, orientation: simd_quatf) {
         let side: Float = bird.own < 0.5 ? -1 : 1, slow = 0.24 / bird.reach

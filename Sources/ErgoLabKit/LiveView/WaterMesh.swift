@@ -77,6 +77,17 @@ public enum PolygonTriangulator {
 }
 
 /// Flat water surfaces for lakes and ribbons for rivers, as meshes in scene units (x east, y up, z south).
+/// The same lake in more than one window of the map: the number of points and the box of its outline (m).
+public struct LakeKey: Hashable, Sendable {
+    let count: Int, box: SIMD4<Int32>
+    public init(ring: [SIMD2<Double>]) {
+        var low = SIMD2(repeating: Double.infinity), high = -low
+        for p in ring { low = simd_min(low, p); high = simd_max(high, p) }
+        count = ring.count
+        box = ring.isEmpty ? .zero : SIMD4(Int32(low.x.rounded()), Int32(low.y.rounded()), Int32(high.x.rounded()), Int32(high.y.rounded()))
+    }
+}
+
 public enum WaterMesh {
     public struct Result: Sendable {
         /// Lakes and other water areas (colour table).
@@ -107,7 +118,7 @@ public enum WaterMesh {
     /// `clip` (local metres) is the part of the world that is drawn: a lake with a long outline (more than `detailedOutlinePoints` points) is
     /// filled in rows over its whole mapped outline, but only inside this box.
     public static func build(_ data: OSMData, clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)? = nil,
-                             buildings: [[SIMD2<Double>]] = [], buildingMargin: Double = 3, crossings: StreamMesh.Crossings? = nil,
+                             buildings: [[SIMD2<Double>]] = [], buildingMargin: Double = 3, levels: [LakeKey: Double] = [:], crossings: StreamMesh.Crossings? = nil,
                              heightAt: (_ east: Double, _ north: Double) -> Double?, lakeLift: Double = 0.25,
                              riverLift: Double = 0.15, drapeLift: Double = 0.35) -> Result {
         var result = Result()
@@ -138,6 +149,9 @@ public enum WaterMesh {
                 // Houses at the shore: the flat level stands above the coarse ground there (the elevation data is smoothed, the terrain
                 // along the route is lowered), so water that reached a wall flooded the house. Buildings near the lake are cut out of the
                 // surface (with a margin), which needs the row fill.
+                // Another window of the map may have measured this lake already: one level, or the edge of a sheet shows where they overlap.
+                let key = LakeKey(ring: polygon.ring)
+                func shared(_ own: Double) -> Double { levels[key].flatMap { abs($0 - own) < Self.widestShare ? $0 : nil } ?? own }
                 let nearby = Self.buildings(near: polygon.ring, clip: clip, in: buildings, margin: buildingMargin)
                 if polygon.ring.count > Self.detailedOutlinePoints || !nearby.isEmpty {
                     // A long outline (a big lake such as the Woerthersee, 300 evenly picked points of it lie 150 m apart and cut across the
@@ -145,13 +159,13 @@ public enum WaterMesh {
                     // shore near the drawn part.
                     if polygon.ring.count > Self.detailedOutlinePoints,
                        let local = Self.localShoreLevel(polygon.ring, clip: clip, heightAt: heightAt) { levelHeight = local }
-                    let level = Float(levelHeight + lakeLift)
+                    let level = Float(shared(levelHeight + lakeLift))
                     Self.addRows(ring: polygon.ring, holes: polygon.holes, clip: clip, level: level, uv: uv, mesh: &result.mesh, obstacles: nearby)
                     WaterShine.addShore(ring: polygon.ring, holes: polygon.holes, clip: clip, level: Double(level), obstacles: nearby, heightAt: heightAt, into: &result.shore, banks: &result.banks)
-                    result.lakes.append(.init(ring: polygon.ring, holes: polygon.holes, level: Double(level)))
+                    result.lakes.append(.init(ring: polygon.ring, holes: polygon.holes, level: Double(level), key: key))
                     continue
                 }
-                let level = Float(levelHeight + lakeLift)
+                let level = Float(shared(levelHeight + lakeLift))
                 var index = 0
                 while index + 2 < triangles.count {
                     let a = ring[triangles[index]], b = ring[triangles[index + 1]], c = ring[triangles[index + 2]]
@@ -161,7 +175,7 @@ public enum WaterMesh {
                     index += 3
                 }
                 WaterShine.addShore(ring: ring, holes: polygon.holes, clip: clip, level: Double(level), heightAt: heightAt, into: &result.shore, banks: &result.banks)
-                result.lakes.append(.init(ring: ring, holes: polygon.holes, level: Double(level)))
+                result.lakes.append(.init(ring: ring, holes: polygon.holes, level: Double(level), key: key))
             } else {
                 // A river bank or a reservoir on a slope: a flat level would float over the valley, so the surface follows the
                 // terrain. The triangles are cut into small ones first so that they can follow it.
@@ -210,6 +224,8 @@ public enum WaterMesh {
 
     /// Outlines with more points than this are filled in rows (`addRows`) instead of by ear clipping on a reduced outline.
     static let detailedOutlinePoints = 300
+    /// A level from another window is taken when it differs from the own one by less than this (m).
+    public static let widestShare = 0.6
 
     /// The level of a lake from the shore points inside the drawn box (a little around it): the lower quarter of their heights; `nil` with fewer
     /// than 8 known heights.

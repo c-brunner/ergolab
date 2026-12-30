@@ -74,6 +74,12 @@ public enum WaterShine {
         return nil
     }
 
+    /// The path of the moon on the water: how bright, with the moon as it is drawn (`NightSky.moon`), not on ice.
+    public static func moonPath(elevation: Double, sky: SkyConditions, season: LiveSeason) -> Float {
+        guard season != .winter, !sky.hasObjectHaze else { return 0 }
+        return NightSky.moon(sunElevation: elevation) * (1 - 0.7 * sky.greyness)
+    }
+
     /// How strong the glitter is: only with the sun up and not behind thick cloud, never on ice.
     public static func glitter(elevation: Double, sky: SkyConditions, season: LiveSeason) -> Float {
         guard season != .winter, sky.sunVisibility > 0.3, !sky.hasObjectHaze else { return 0 }

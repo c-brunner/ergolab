@@ -55,6 +55,7 @@ final class PlaygroundModel {
         var sunGlare = true, paragliders = true, reedsSway = true
         /// Swans and ducks near the shore (`WaterBirds`), roe deer at the edge of the wood at dusk and dawn (`RoeDeer`).
         var waterBirds = true, deer = true
+        var moonPath = true, lakeIce = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
         var settlingSnow = true
         /// Smoke from chimneys when it is cold (`ChimneySmoke`).

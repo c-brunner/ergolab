@@ -33,7 +33,7 @@ import simd
     }
     private let ReedBeltReach: Float = 3.2
 
-    @Test func theyStayAwayFromHousesAndLandAndLieOnTheVisibleWater() {
+    @Test func theyStayAwayFromHousesAndLand() {
         let all = WaterBirds.groups(banks: Self.banks, lakes: [Self.lake]) { _, n in n + 20 }
         let c = all[0].birds.reduce(SIMD3<Float>.zero) { $0 + $1.centre } / Float(all[0].birds.count), x = Double(c.x), y = Double(-c.z)
         // A boat house 9 m beside the first group: that group moves or goes, no bird is within 8 m of the wall.
@@ -46,9 +46,6 @@ import simd
         #expect(WaterBirds.groups(banks: Self.banks, lakes: [Self.lake], heightAt: { _, _ in nil }) { _, n in n + 20 }.isEmpty)
         let part = WaterBirds.groups(banks: Self.banks, lakes: [Self.lake], isKnown: { $0.x > 750 }) { _, n in n + 20 }
         #expect(!part.isEmpty && part.count < all.count && part.allSatisfy(all.contains))
-        var high = Self.lake; high.level = 440.2
-        let low = WaterBirds.Sheet(clip: (0, 0, 1000, 400), lakes: [Self.lake]), over = WaterBirds.Sheet(clip: (800, 0, 1500, 400), lakes: [high])
-        #expect(WaterBirds.level(at: SIMD2(500, 50), sheets: [over, low]) == 440 && WaterBirds.level(at: SIMD2(900, 50), sheets: [low, over]) == 440.2 && WaterBirds.level(at: SIMD2(900, 500), sheets: [low, over]) == nil)
     }
 
     @Test func theBirdsFloat() {
