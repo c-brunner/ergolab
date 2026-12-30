@@ -4,7 +4,7 @@
 import Foundation
 import simd
 
-/// Cars that come towards the rider in the other lane. A small simulation: they keep their distance, slow down for bends and stop at a closed barrier. None
+/// Cars, and now and then a cyclist, that come towards the rider in the other lane. A small simulation: they keep their distance, slow down for bends and stop at a closed barrier. None
 /// overtakes (it would drive through the camera), and none is on paths, narrow roads and roundabouts.
 public struct RoadTraffic: Sendable {
     public struct Car: Sendable, Equatable {
@@ -12,6 +12,9 @@ public struct RoadTraffic: Sendable {
         /// Metres along the ride (it gets smaller), m/s, and seconds since it appeared.
         public var along: Double, speed: Double, age: Double
         public var look: Int
+        /// A cyclist (`RoadCyclist`), and the turns of the pedals so far.
+        public var isBike = false, turns = 0.0
+        public var length: Double { isBike ? 1.9 : RoadTraffic.length }
         /// It comes out of the haze: 0 ... 1.
         public var clear: Float { smoothstep(0, 2.5, Float(age)) }
     }
@@ -61,32 +64,38 @@ public struct RoadTraffic: Sendable {
     }
 
     /// Moves everything on. `open`: the end of the road that is built. `limit`: the speed limit at a place (m/s). `stops`: closed barriers (m along the ride).
-    public mutating func step(_ dt: Double, rider: Double, stretch: ClosedRange<Double>?, open: Double, route: LocalRoute, limit: (Double) -> Double, stops: [Double] = []) {
+    public mutating func step(_ dt: Double, rider: Double, stretch: ClosedRange<Double>?, open: Double, route: LocalRoute, limit: (Double) -> Double, stops: [Double] = [],
+                              cars hasCars: Bool = true, bikes hasBikes: Bool = false, grade: (Double) -> Double = { _ in 0 }) {
         let dt = min(max(dt, 0), 0.1)
         // From the one nearest to the start of the ride on: everyone looks at the car in front.
         cars.sort { $0.along < $1.along }
         for i in cars.indices {
             let s = cars[i].along
-            var wanted = min(limit(s), Self.bendSpeed(at: s, route: route))
+            let isBike = cars[i].isBike
+            var wanted = min(isBike ? RoadCyclist.speed(grade: grade(s)) : limit(s), Self.bendSpeed(at: s, route: route))
             func keepOff(_ place: Double, _ speed: Double) {
-                let room = s - place - Self.length - 3
+                let room = s - place - (Self.length + (isBike ? 1.9 : Self.length)) / 2 - 3
                 wanted = min(wanted, room <= 0 ? 0 : (speed * speed + 2 * 2.5 * room).squareRoot(), max(room / 1.2, 0) + speed * 0.5)
             }
             if i > 0 { keepOff(cars[i - 1].along, cars[i - 1].speed) }
             for stop in stops where stop < s && s - stop < 150 { keepOff(stop, 0) }
-            cars[i].speed = wanted > cars[i].speed ? min(cars[i].speed + 1.8 * dt, wanted) : max(cars[i].speed - 6 * dt, wanted)
+            cars[i].speed = wanted > cars[i].speed ? min(cars[i].speed + (isBike ? 0.7 : 1.8) * dt, wanted) : max(cars[i].speed - 6 * dt, wanted)
             cars[i].along -= cars[i].speed * dt
             cars[i].age += dt
+            if isBike, cars[i].speed < RoadCyclist.rolls { cars[i].turns += cars[i].speed * dt / RoadCyclist.gear }
         }
         let floor = stretch?.lowerBound ?? rider
         cars.removeAll { $0.along < rider - Self.behind || ($0.along < max(floor, 3) && $0.along < rider - 8) }
         wait -= dt
-        guard wait <= 0, let stretch, cars.count < Self.capacity else { return }
+        guard wait <= 0, hasCars || hasBikes, let stretch, cars.count < Self.capacity else { return }
         let start = min(rider + Self.far, stretch.upperBound - 5, open - 10)
         guard start > rider + Self.nearest, (cars.last?.along ?? -1000) < start - 60 else { wait = 1; return }
         made += 1
-        let speed = min(limit(start), Self.bendSpeed(at: start, route: route))
-        cars.append(Car(number: made, along: start, speed: speed, age: 0, look: Int(random.unit() * Double(Self.looks)) % Self.looks))
+        // (One cyclist at a time: no car overtakes, and a queue would grow behind each of them.)
+        let isBike = hasBikes && !cars.contains { $0.isBike } && (!hasCars || random.unit() < 0.3), looks = isBike ? RoadCyclist.looks : Self.looks
+        guard isBike || hasCars else { wait = 2; return }
+        let speed = min(isBike ? RoadCyclist.speed(grade: grade(start)) : limit(start), Self.bendSpeed(at: start, route: route))
+        cars.append(Car(number: made, along: start, speed: speed, age: 0, look: Int(random.unit() * Double(looks)) % looks, isBike: isBike))
         // Now and then two or three behind each other, then nobody for a while.
         wait = random.unit() < 0.3 ? random.range(3, 6) : random.range(10, 38)
     }

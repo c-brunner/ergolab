@@ -49,6 +49,8 @@ final class PlaygroundModel {
         var cars = true, trains = true
         /// Hikers on paths and trails (`TrailWalkers`), marmots and chamois above the tree line (`AlpineAnimals`).
         var hikers = true, alpineAnimals = true
+        /// Cyclists that come towards the rider (`RoadCyclist`), spray behind cars in rain, snow that drifts over the road (`SnowDrift`), leaves that the wheels throw up (`LeafWhirl`).
+        var cyclists = true, carSpray = true, snowDrift = true, leafWhirl = true
         /// The sun blinds when the rider looks towards it (`SunGlare`), paragliders over the slopes (`Paragliders`), reeds that move in the wind.
         var sunGlare = true, paragliders = true, reedsSway = true
         /// Snow that stays on the ground, roofs and plants while it snows (`SettlingSnow`).
