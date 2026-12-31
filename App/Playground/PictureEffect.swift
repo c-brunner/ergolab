@@ -46,7 +46,7 @@ final class PictureState: Sendable {
 /// Runs the passes of `PictureShader` on the finished picture: contact shadows (half size), sun rays (quarter size), both put on the picture, then the blur and the
 /// colours. The passes are compiled on another thread, each by itself: until they are there, and where one cannot be made, the picture goes on without them.
 struct PictureEffect: PostProcessEffect {
-    private struct Targets: @unchecked Sendable { let contact, rays: any MTLTexture, whole: [any MTLTexture] }
+    private struct Targets: @unchecked Sendable { let contact, rays, raysSoft: any MTLTexture, whole: [any MTLTexture] }
 
     let state: PictureState
     private let kitchen = Kitchen()
@@ -80,13 +80,16 @@ struct PictureEffect: PostProcessEffect {
             encoder.endEncoding()
         }
         if features.contains(.contact), let contact = pipelines[.contact] { pass(contact, into: targets.contact, [depth]) } else { params.contact.x = 0 }
-        if features.contains(.rays), params.sun.w > 0, let rays = pipelines[.rays] { pass(rays, into: targets.rays, [depth, source]) } else { params.rays.x = 0 }
+        if features.contains(.rays), params.sun.w > 0, let rays = pipelines[.rays], let soft = pipelines[.raysSoft] {
+            pass(rays, into: targets.rays, [depth])
+            pass(soft, into: targets.raysSoft, [targets.rays])
+        } else { params.rays.x = 0 }
         // The last pass of all draws into the picture itself.
         var after: [(any MTLRenderPipelineState, needsDepth: Bool)] = []
         if features.contains(.blur), MotionBlur.isBuilt, params.blur.x > 0, let blur = pipelines[.blur] { after.append((blur, true)) }
         if features.contains(.grading), let grade = pipelines[.grade] { after.append((grade, false)) }
         var picture = after.isEmpty ? target : targets.whole[0]
-        pass(finish, into: picture, [depth, source, targets.contact, targets.rays])
+        pass(finish, into: picture, [depth, source, targets.contact, targets.raysSoft])
         for (n, one) in after.enumerated() {
             let next = n == after.count - 1 ? target : targets.whole[(n + 1) % 2]
             pass(one.0, into: next, one.needsDepth ? [depth, picture] : [picture])
@@ -116,7 +119,7 @@ struct PictureEffect: PostProcessEffect {
                         let descriptor = MTLRenderPipelineDescriptor()
                         descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
                         descriptor.fragmentFunction = library.makeFunction(name: pass.rawValue)
-                        descriptor.colorAttachments[0].pixelFormat = pass == .contact || pass == .rays ? .r8Unorm : format
+                        descriptor.colorAttachments[0].pixelFormat = pass == .contact ? .r8Unorm : pass == .rays || pass == .raysSoft ? .rgba16Float : format
                         let one = Made(pipelines: [pass: try await device.makeRenderPipelineState(descriptor: descriptor)])
                         made.withLock { $0.pipelines.merge(one.pipelines) { $1 } }
                     } catch { state.problem = "\(pass.rawValue): \(error.localizedDescription)" }
@@ -132,7 +135,7 @@ struct PictureEffect: PostProcessEffect {
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let contact = texture(2, .r8Unorm), let rays = texture(4, .r8Unorm), let first = texture(1, format), let second = texture(1, format) else { return nil }
-        return Targets(contact: contact, rays: rays, whole: [first, second])
+        guard let contact = texture(2, .r8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let first = texture(1, format), let second = texture(1, format) else { return nil }
+        return Targets(contact: contact, rays: rays, raysSoft: raysSoft, whole: [first, second])
     }
 }

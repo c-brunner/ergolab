@@ -78,10 +78,22 @@ import simd
     }
 
     @Test func layoutIsThatOfTheShader() {
-        #expect(MemoryLayout<PictureShader.Params>.stride == 224)
+        #expect(MemoryLayout<PictureShader.Params>.stride == 240)
         var p = PictureShader.Params()
         p.setProjection(simd_float4x4(columns: (SIMD4(1.5, 0, 0, 0), SIMD4(0, 2, 0, 0), SIMD4(0, 0, 0.001, -1), SIMD4(0, 0, 0.3, 0))))
         #expect(p.projection == SIMD4(1.5, 2, 0.001, 0.3))
+    }
+
+    @Test func raysAndColoursKeepOutOfEachOthersValues() {
+        var air = SunRays.Air()
+        (air.height, air.shade, air.ridge, air.clouds, air.place) = (1.5, 40, 900, 0.7, SIMD2(0.2, 0.6))
+        var one = PictureShader.Params(), other = PictureShader.Params()
+        one.setAir(air)
+        one.setGrading(.lowSun)
+        other.setGrading(.lowSun)
+        #expect(one.grade == other.grade && one.shade == other.shade && one.look == other.look)
+        other.setAir(air)
+        #expect(one == other && one.air == SIMD4(0, 900, 0, 1.5))
     }
 
     @Test func raysOnlyTowardsALowClearSun() {

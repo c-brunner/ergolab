@@ -26,32 +26,42 @@ public enum PictureShader {
         /// this radius (m), for the handlebar. The rider is not blurred.
         public var rider = SIMD4<Float>(0, 0, -3, 0)
         /// Free values of each pass; `x` of `contact` and `rays`: how strong (0 = off). `blur`: the longest smear as a share of the
-        /// shorter side of the picture (0 = off), and the turn from the camera to the rider (imaginary part, the real one is not below 0). `grade` and `shade`: `setGrading`.
-        public var contact = SIMD4<Float>(1, 0, 0, 0), rays = SIMD4<Float>(1, 0, 0, 0), blur = SIMD4<Float>.zero, grade = SIMD4<Float>.zero, shade = SIMD4<Float>.zero
+        /// shorter side of the picture (0 = off), and the turn from the camera to the rider (imaginary part, the real one is not below 0). `grade` and `shade`: `setGrading`; `air`: `setAir`.
+        public var contact = SIMD4<Float>(1, 0, 0, 0), rays = SIMD4<Float>(1, 0, 0, 0), blur = SIMD4<Float>.zero, grade = SIMD4<Float>.zero, shade = SIMD4<Float>.zero, air = SIMD4<Float>.zero
         public init() {}
 
         public mutating func setProjection(_ m: simd_float4x4) {
             projection = SIMD4(m.columns.0.x, m.columns.1.y, m.columns.2.z, m.columns.3.z)
         }
 
-        /// How strong the rays are: nothing with the sun behind the rider, under a grey sky or below the horizon; strongest when it stands low.
-        public static func rays(sunElevation: Double, visibility: Float, towardSun: Float) -> Float {
-            guard sunElevation > -2, visibility > 0.45, towardSun > 0 else { return 0 }
-            let low = Float(1 - 0.6 * min(max((sunElevation - 8) / 40, 0), 1)), rise = Float(min(max((sunElevation + 2) / 4, 0), 1))
+        /// How strong the rays are: nothing with the sun far behind the rider, under a grey sky, in rain or below the horizon; strongest when it stands
+        /// low, more with mist in the valley, hardly anything at noon.
+        public static func rays(sunElevation: Double, visibility: Float, towardSun: Float, isDry: Bool = true, mist: Float = 0) -> Float {
+            guard sunElevation > -2, visibility > 0.45, towardSun > -0.4, isDry else { return 0 }
+            let low = 1 - 0.92 * smoothstep(8, 50, Float(sunElevation)), rise = Float(min(max((sunElevation + 2) / 4, 0), 1))
             let clear = min((visibility - 0.45) / 0.4, 1)
-            return 0.55 * low * rise * clear * smoothstep(0.2, 0.75, towardSun)
+            return 0.8 * low * rise * clear * (1 + 0.5 * mist) * smoothstep(-0.4, 0.3, towardSun)
+        }
+
+        /// The place and the air for the rays (`SunRays`).
+        public mutating func setAir(_ air: SunRays.Air) {
+            // (The length of the direction carries the distance.)
+            self.air = SIMD4(air.up * max(air.ridge, 1), air.height)
+            (rays.y, rays.z, rays.w) = (air.shade, air.place.x, air.place.y)
+            sunColour.w = air.clouds
         }
     }
 
     /// The passes in the order in which they run: the shadows and rays on small pictures, `finish` puts them on the picture and smooths the edges, then
     /// the blur, last the colours. Each is compiled by itself (`source(of:)`), so that a mistake in one does not stop the others.
-    public enum Pass: String, CaseIterable, Sendable { case contact = "pictureContact", rays = "pictureRays", finish = "pictureFinish", blur = "pictureBlur", grade = "pictureGrade" }
+    public enum Pass: String, CaseIterable, Sendable { case contact = "pictureContact", rays = "pictureRays", raysSoft = "pictureRaysSoft", finish = "pictureFinish", blur = "pictureBlur", grade = "pictureGrade" }
 
     public static func source(of pass: Pass) -> String {
         switch pass {
         case .contact: common + ContactShadows.source
         case .rays: common + SunRays.source
-        case .finish: common + finish
+        case .raysSoft: common + SunRays.soft
+        case .finish: common + SunRays.lay + finish
         case .blur: common + MotionBlur.source
         case .grade: common + ColourGrading.source
         }
@@ -65,7 +75,7 @@ public enum PictureShader {
     struct Params {
         float4 projection, sun, sunColour, look;
         float4x4 before;
-        float4 rider, contact, rays, blur, grade, shade;
+        float4 rider, contact, rays, blur, grade, shade, air;
     };
     struct Corner { float4 position [[position]]; float2 uv; };
 
@@ -133,7 +143,6 @@ public enum PictureShader {
 
     fragment float4 pictureFinish(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]],
                                   texture2d<float> picture [[texture(1)]], texture2d<float> contact [[texture(2)]], texture2d<float> rays [[texture(3)]]) {
-        constexpr sampler smooth(filter::linear, address::clamp_to_edge);
         constexpr sampler near(filter::nearest, address::clamp_to_edge);
         float3 c = smoothed(picture, in.uv);
         float far = metres(depth, in.uv, p);
@@ -149,7 +158,7 @@ public enum PictureShader {
             }
             c *= mix(1.0, sum / total, p.look.x * p.contact.x);
         }
-        c += rays.sample(smooth, in.uv).r * p.sunColour.rgb * p.rays.x;
+        if (p.rays.x > 0) c = withRays(c, in.uv, in.position.xy, far, rays, p);
         return float4(saturate(c), 1);
     }
     """

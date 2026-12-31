@@ -261,6 +261,8 @@ final class PlaygroundScene {
     private var tunnelDark = 0.0
     /// The look of the colours now, on its way to that of the hour and the weather.
     private var gradingLook: GradingLook?
+    /// Valley and mountains around, for the light in the air (`SunRays`).
+    private var airAround = SunRays.Surroundings()
     private var environment: LiveEnvironment?
     private var generation = 0
     private var tileStatus: [TileID: TileStatus] = [:]
@@ -624,6 +626,7 @@ final class PlaygroundScene {
         // The height sampler belongs to the frame of the course: a new course has a new origin, and the old sampler would look up
         // heights at the wrong place (the first course worked, every later one never found terrain under its road).
         sampler = nil
+        airAround = SunRays.Surroundings()
         roadLevels = RoadLevels()
         roadLevelsKey = nil
         tunnelDark = 0
@@ -1497,9 +1500,17 @@ final class PlaygroundScene {
         guard model.pictureEffects, let environment else { return }
         var params = PictureShader.Params()
         let toSun = camera.orientation(relativeTo: nil).inverse.act(environment.sunDirection)
-        let rays = PictureShader.Params.rays(sunElevation: environment.sunElevation, visibility: environment.sky.sunVisibility, towardSun: -toSun.z)
+        let weather = model.settings.weather.precipitation
+        let rays = PictureShader.Params.rays(sunElevation: environment.sunElevation, visibility: environment.sky.sunVisibility, towardSun: -toSun.z, isDry: weather == .none,
+                                             mist: ValleyMist.strength(sunElevation: environment.sunElevation, sunAzimuth: environment.sunAzimuth, sky: environment.sky, precipitation: weather))
         params.sun = SIMD4(toSun, rays * Float(1 - tunnelDark))
-        params.sunColour = SIMD4(environment.sunElevation < 12 ? SIMD3(1, 0.78, 0.5) : SIMD3(1, 0.94, 0.8), 0)
+        params.sunColour = SIMD4(simd_mix(SunLight.color(elevation: environment.sunElevation), SIMD3(repeating: 1), SIMD3(repeating: 0.05)), 0)
+        if rays > 0, model.picture.contains(.rays), let sampler {
+            var air = airAround.air(eye: SIMD3<Double>(camera.position(relativeTo: root)), sun: SIMD3<Double>(environment.sunDirection), dt: dt, tiles: tilesArrived) { sampler.height(east: $0, north: $1) }
+            air.up = camera.orientation(relativeTo: nil).inverse.act(SIMD3(0, 1, 0))
+            air.clouds = SunRays.clouds(environment.sky)
+            params.setAir(air)
+        }
         params.contact.x = model.picture.contains(.contact) ? 1 : 0
         params.rays.x = model.picture.contains(.rays) ? 1 : 0
         picture.features = model.picture
