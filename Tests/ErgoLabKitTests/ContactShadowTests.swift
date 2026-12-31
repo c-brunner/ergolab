@@ -55,19 +55,19 @@ import simd
     }
 
     private final class Bench {
-        let device: any MTLDevice, queue: any MTLCommandQueue, contact, finish: any MTLRenderPipelineState
+        let device: any MTLDevice, queue: any MTLCommandQueue, distances, contact, finish: any MTLRenderPipelineState
 
         init?() throws {
             guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory, let queue = device.makeCommandQueue() else { return nil }
-            func pipeline(_ pass: PictureShader.Pass) throws -> any MTLRenderPipelineState {
+            func pipeline(_ pass: PictureShader.Pass, _ format: MTLPixelFormat = .rgba8Unorm) throws -> any MTLRenderPipelineState {
                 let library = try device.makeLibrary(source: PictureShader.source(of: pass), options: nil), descriptor = MTLRenderPipelineDescriptor()
                 descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
                 descriptor.fragmentFunction = library.makeFunction(name: pass.rawValue)
-                descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
+                descriptor.colorAttachments[0].pixelFormat = format
                 return try device.makeRenderPipelineState(descriptor: descriptor)
             }
             (self.device, self.queue) = (device, queue)
-            (contact, finish) = (try pipeline(.contact), try pipeline(.finish))
+            (distances, contact, finish) = (try pipeline(.distances, .r16Unorm), try pipeline(.contact), try pipeline(.finish))
         }
 
         func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int, _ usage: MTLTextureUsage = .shaderRead) throws -> any MTLTexture {
@@ -91,8 +91,8 @@ import simd
             return texture
         }
 
-        func draw(_ pipeline: any MTLRenderPipelineState, _ params: PictureShader.Params, _ width: Int, _ height: Int, _ textures: [any MTLTexture]) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
-            let target = try texture(.rgba8Unorm, width, height, [.renderTarget, .shaderRead]), pass = MTLRenderPassDescriptor()
+        func draw(_ pipeline: any MTLRenderPipelineState, _ params: PictureShader.Params, _ width: Int, _ height: Int, _ textures: [any MTLTexture], _ format: MTLPixelFormat = .rgba8Unorm) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
+            let target = try texture(format, width, height, [.renderTarget, .shaderRead]), pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
             pass.colorAttachments[0].loadAction = .clear
             pass.colorAttachments[0].storeAction = .store
@@ -106,19 +106,26 @@ import simd
             buffer.commit()
             buffer.waitUntilCompleted()
             #expect(buffer.error == nil)
-            var out = [SIMD4<UInt8>](repeating: .zero, count: width * height)
+            var out = [SIMD4<UInt8>](repeating: .zero, count: format == .rgba8Unorm ? width * height : 0)
+            guard !out.isEmpty else { return (target, out) }
             out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0) }
             return (target, out)
         }
 
+        /// The distances at half size.
+        func small(_ depth: any MTLTexture, _ params: PictureShader.Params) throws -> any MTLTexture {
+            try draw(distances, params, depth.width / 2, depth.height / 2, [depth], .r16Unorm).0
+        }
+
         func shade(_ view: View, _ params: PictureShader.Params) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
-            try draw(contact, params, view.width / 2, view.height / 2, [try depth(view)])
+            let depth = try depth(view)
+            return try draw(contact, params, view.width / 2, view.height / 2, [depth, try small(depth, params)])
         }
 
         /// A picture of one colour after both passes.
         func whole(_ view: View, _ params: PictureShader.Params, colour: SIMD4<UInt8> = SIMD4(200, 200, 200, 255)) throws -> [SIMD4<UInt8>] {
-            let depth = try depth(view), shade = try draw(contact, params, view.width / 2, view.height / 2, [depth]).0
-            return try draw(finish, params, view.width, view.height, [depth, try plain(colour, view.width, view.height), shade, try plain(SIMD4(0, 0, 0, 255), 4, 4)]).1
+            let depth = try depth(view), small = try small(depth, params), shade = try draw(contact, params, view.width / 2, view.height / 2, [depth, small]).0
+            return try draw(finish, params, view.width, view.height, [depth, try plain(colour, view.width, view.height), shade, try plain(SIMD4(0, 0, 0, 255), 4, 4), small]).1
         }
     }
 

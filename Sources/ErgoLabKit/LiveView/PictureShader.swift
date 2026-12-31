@@ -53,12 +53,13 @@ public enum PictureShader {
         }
     }
 
-    /// The passes in the order in which they run: the shadows and rays on small pictures, `finish` puts them on the picture and smooths the edges, then
+    /// The passes in the order in which they run: the distances at half size, the shadows and rays on small pictures, `finish` puts them on the picture and smooths the edges, then
     /// the blur. The colours (`ColourGrading`) belong to the last of the two: every pass over the whole picture costs the graphics chip its memory traffic once more. Each is compiled by itself (`source(of:)`), so that a mistake in one does not stop the others.
-    public enum Pass: String, CaseIterable, Sendable { case contact = "pictureContact", rays = "pictureRays", raysSoft = "pictureRaysSoft", finish = "pictureFinish", finishGraded = "pictureFinishGraded", blur = "pictureBlur", blurGraded = "pictureBlurGraded" }
+    public enum Pass: String, CaseIterable, Sendable { case distances = "pictureDistances", contact = "pictureContact", rays = "pictureRays", raysSoft = "pictureRaysSoft", finish = "pictureFinish", finishGraded = "pictureFinishGraded", blur = "pictureBlur", blurGraded = "pictureBlurGraded" }
 
     public static func source(of pass: Pass) -> String {
         switch pass {
+        case .distances: common + ContactShadows.distances
         case .contact: common + ContactShadows.source
         case .rays: common + SunRays.source
         case .raysSoft: common + SunRays.soft
@@ -144,10 +145,11 @@ public enum PictureShader {
     }
 
     fragment float4 \(graded ? Pass.finishGraded.rawValue : Pass.finish.rawValue)(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]],
-                                  texture2d<float> picture [[texture(1)]], texture2d<float> contact [[texture(2)]], texture2d<float> rays [[texture(3)]]) {
+                                  texture2d<float> picture [[texture(1)]], texture2d<float> contact [[texture(2)]], texture2d<float> rays [[texture(3)]],
+                                  texture2d<float> distances [[texture(4)]]) {
         float3 c = smoothed(picture, in.uv);
         float far = metres(depth, in.uv, p);
-        if (far < p.look.y && p.contact.x > 0) c = grounded(c, in.uv, far, depth, contact, p);
+        if (far < p.look.y && p.contact.x > 0) c = grounded(c, in.uv, far, depth, contact, distances, p);
         if (p.rays.x > 0) c = withRays(c, in.uv, in.position.xy, far, rays, p);
         return float4(\(graded ? "graded(c, in, p)" : "saturate(c)"), 1);
     }

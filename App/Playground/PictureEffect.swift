@@ -25,7 +25,8 @@ final class PictureState: Sendable {
 
     private let graphics = Mutex<(sum: Double, frames: Int, average: Double)>((0, 0, 0))
 
-    /// Milliseconds the graphics chip works on a frame (mean of the last 120), for the report; 0 = not known yet. Only the effects can measure it.
+    /// Milliseconds the graphics chip takes for a frame (mean of the last 120), for the report; 0 = not known yet. Only the effects can measure it. It says little about
+    /// the work: the chip lowers its clock until a frame just fits. To compare two pictures it has to be kept busy (`Plans/engine-review.md`).
     var graphicsTime: Double { graphics.withLock { $0.average } }
 
     func addGraphicsTime(_ seconds: Double) {
@@ -43,10 +44,10 @@ final class PictureState: Sendable {
     }
 }
 
-/// Runs the passes of `PictureShader` on the finished picture: contact shadows (half size), sun rays (quarter size), both put on the picture, then the blur. The last
+/// Runs the passes of `PictureShader` on the finished picture: the distances and with them the contact shadows (half size), sun rays (quarter size), both put on the picture, then the blur. The last
 /// of them grades the colours too. The passes are compiled on another thread, each by itself: until they are there, and where one cannot be made, the picture goes on without them.
 struct PictureEffect: PostProcessEffect {
-    private struct Targets: @unchecked Sendable { let contact, rays, raysSoft: any MTLTexture, whole: any MTLTexture }
+    private struct Targets: @unchecked Sendable { let distances, contact, rays, raysSoft: any MTLTexture, whole: any MTLTexture }
 
     let state: PictureState
     private let kitchen = Kitchen()
@@ -81,7 +82,10 @@ struct PictureEffect: PostProcessEffect {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
         }
-        if features.contains(.contact), let contact = pipelines[.contact] { pass(contact, into: targets.contact, [depth]) } else { params.contact.x = 0 }
+        if features.contains(.contact), let distances = pipelines[.distances], let contact = pipelines[.contact] {
+            pass(distances, into: targets.distances, [depth])
+            pass(contact, into: targets.contact, [depth, targets.distances])
+        } else { params.contact.x = 0 }
         if features.contains(.rays), params.sun.w > 0, let rays = pipelines[.rays], let soft = pipelines[.raysSoft] {
             pass(rays, into: targets.rays, [depth])
             pass(soft, into: targets.raysSoft, [targets.rays])
@@ -89,7 +93,7 @@ struct PictureEffect: PostProcessEffect {
         // The last pass of all draws into the picture itself.
         let blur = isBlurred ? (grades ? pipelines[.blurGraded] : nil) ?? pipelines[.blur] : nil
         let first = blur == nil && grades ? pipelines[.finishGraded] ?? finish : finish
-        pass(first, into: blur == nil ? target : targets.whole, [depth, source, targets.contact, targets.raysSoft])
+        pass(first, into: blur == nil ? target : targets.whole, [depth, source, targets.contact, targets.raysSoft, targets.distances])
         if let blur { pass(blur, into: target, [depth, targets.whole]) }
     }
 
@@ -104,6 +108,16 @@ struct PictureEffect: PostProcessEffect {
         private struct Made: @unchecked Sendable { var isStarted = false, pipelines: [PictureShader.Pass: any MTLRenderPipelineState] = [:] }
         private let made = Mutex(Made())
 
+        /// What a pass draws into; `nil` = the picture.
+        private static func format(of pass: PictureShader.Pass) -> MTLPixelFormat? {
+            switch pass {
+            case .distances: .r16Unorm
+            case .contact: .rg8Unorm
+            case .rays, .raysSoft: .rgba16Float
+            case .finish, .finishGraded, .blur, .blurGraded: nil
+            }
+        }
+
         var pipelines: [PictureShader.Pass: any MTLRenderPipelineState] { made.withLock { Made(pipelines: $0.pipelines) }.pipelines }
 
         func start(device: any MTLDevice, format: MTLPixelFormat, state: PictureState) {
@@ -115,7 +129,7 @@ struct PictureEffect: PostProcessEffect {
                         let descriptor = MTLRenderPipelineDescriptor()
                         descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
                         descriptor.fragmentFunction = library.makeFunction(name: pass.rawValue)
-                        descriptor.colorAttachments[0].pixelFormat = pass == .contact ? .rgba8Unorm : pass == .rays || pass == .raysSoft ? .rgba16Float : format
+                        descriptor.colorAttachments[0].pixelFormat = Self.format(of: pass) ?? format
                         let one = Made(pipelines: [pass: try await device.makeRenderPipelineState(descriptor: descriptor)])
                         made.withLock { $0.pipelines.merge(one.pipelines) { $1 } }
                     } catch { state.problem = "\(pass.rawValue): \(error.localizedDescription)" }
@@ -131,7 +145,7 @@ struct PictureEffect: PostProcessEffect {
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let contact = texture(2, .rgba8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let whole = texture(1, format) else { return nil }
-        return Targets(contact: contact, rays: rays, raysSoft: raysSoft, whole: whole)
+        guard let distances = texture(2, .r16Unorm), let contact = texture(2, .rg8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let whole = texture(1, format) else { return nil }
+        return Targets(distances: distances, contact: contact, rays: rays, raysSoft: raysSoft, whole: whole)
     }
 }

@@ -45,12 +45,17 @@ import simd
             return texture
         }
 
-        func run(_ name: String, _ params: PictureShader.Params, size: Int, height: Int? = nil, _ textures: [any MTLTexture]) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
-            let height = height ?? size, target = try texture(.rgba8Unorm, size: size, height: height, usage: [.renderTarget, .shaderRead])
+        /// The shade at half size, with the distances it needs.
+        func contact(_ params: PictureShader.Params, size: Int, height: Int? = nil, _ depth: any MTLTexture) throws -> [SIMD4<UInt8>] {
+            try run("pictureContact", params, size: size, height: height, [depth, try run("pictureDistances", params, size: size, height: height, [depth], .r16Unorm).0]).1
+        }
+
+        func run(_ name: String, _ params: PictureShader.Params, size: Int, height: Int? = nil, _ textures: [any MTLTexture], _ format: MTLPixelFormat = .rgba8Unorm) throws -> (any MTLTexture, [SIMD4<UInt8>]) {
+            let height = height ?? size, target = try texture(format, size: size, height: height, usage: [.renderTarget, .shaderRead])
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = libraries[name]?.makeFunction(name: "pictureCorner")
             descriptor.fragmentFunction = libraries[name]?.makeFunction(name: name)
-            descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
+            descriptor.colorAttachments[0].pixelFormat = format
             let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
@@ -66,7 +71,8 @@ import simd
             buffer.commit()
             buffer.waitUntilCompleted()
             #expect(buffer.error == nil)
-            var out = [SIMD4<UInt8>](repeating: .zero, count: size * height)
+            var out = [SIMD4<UInt8>](repeating: .zero, count: format == .rgba8Unorm ? size * height : 0)
+            guard !out.isEmpty else { return (target, out) }
             out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: size * 4, from: MTLRegionMake2D(0, 0, size, height), mipmapLevel: 0) }
             return (target, out)
         }
@@ -108,15 +114,28 @@ import simd
         #expect(rays(10, 0.2, 1) == 0)
     }
 
+    /// Packed into 16 bits the distances stay exact to 0.02 %, from the rider's hands to the far shore; the sky is far away.
+    @Test func smallDistancesAreExact() throws {
+        guard let bench = try Bench() else { return }
+        let n = Self.size, away = { (y: Int) in Float(0.2 * pow(5000, Double(y) / Double(n - 1))) }          // 0.2 to 1,000 m
+        let (texture, _) = try bench.run("pictureDistances", plain, size: n / 2, [try bench.depth { x, y in x < n / 2 ? 0.3 / away(y) : 0 }], .r16Unorm)
+        var packed = [UInt16](repeating: 0, count: n * n / 4)
+        packed.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow: n, from: MTLRegionMake2D(0, 0, n / 2, n / 2), mipmapLevel: 0) }
+        func metres(_ value: UInt16) -> Float { exp2(Float(value) / 65535 * 14) * 0.1 }
+        let worst = (0..<n / 2).map { abs(metres(packed[$0 * n / 2]) / away($0 * 2) - 1) }.max() ?? 1
+        #expect(worst < 0.0002)
+        #expect((0..<n / 2).allSatisfy { metres(packed[$0 * n / 2 + n / 2 - 1]) > 1500 })
+    }
+
     @Test func contactShadowsLieInCornersOnly() throws {
         guard let bench = try Bench() else { return }
         // A floor 1.5 m below the eye that meets a wall 6 m away; then the floor alone; then nothing but sky.
         let n = Self.size
         func floor(_ y: Int) -> Float { let ndc = 1 - (Float(y) + 0.5) / Float(n) * 2; return ndc < 0 ? 1.5 / -ndc : .infinity }
         let corner = try bench.depth { _, y in 0.3 / min(floor(y), 6) }
-        let (_, dark) = try bench.run("pictureContact", plain, size: n / 2, [corner])
-        let (_, open) = try bench.run("pictureContact", plain, size: n / 2, [try bench.depth { _, y in 0.3 / min(floor(y), 1e7) }])
-        let (_, sky) = try bench.run("pictureContact", plain, size: n / 2, [try bench.depth { _, _ in 0 }])
+        let dark = try bench.contact(plain, size: n / 2, corner)
+        let open = try bench.contact(plain, size: n / 2, try bench.depth { _, y in 0.3 / min(floor(y), 1e7) })
+        let sky = try bench.contact(plain, size: n / 2, try bench.depth { _, _ in 0 })
         func row(_ pixels: [SIMD4<UInt8>], _ y: Int) -> Int { (16..<48).reduce(0) { $0 + Int(pixels[y * n / 2 + $1].x) } / 32 }
         // The wall meets the floor at ndc -0.25: row 40 of 64.
         #expect(row(dark, 40) < 190)
@@ -138,7 +157,7 @@ import simd
                 let along = -simd_dot(way, n)
                 return along > 0 ? 0.3 * along / distance : 0
             }
-            let shade = try bench.run("pictureContact", p, size: size.x / 2, height: size.y / 2, [plane]).1
+            let shade = try bench.contact(p, size: size.x / 2, height: size.y / 2, plane)
             let darkest = shade.map(\.x).min() ?? 0, dark = shade.filter { $0.x < 250 }.count
             #expect(dark == 0, "\(size) \(normal): \(dark) of \(shade.count) darkened, darkest \(darkest)")
         }
@@ -169,7 +188,7 @@ import simd
             p.setGrading(look)
             p.blur.x = 0.05
             p.before = simd_float4x4(columns: (SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0.2, 0, -0.6, 1)))
-            for (name, textures) in [("pictureFinish", [depth, picture, one, none]), ("pictureBlur", [depth, picture])] {
+            for (name, textures) in [("pictureFinish", [depth, picture, one, none, try bench.run("pictureDistances", p, size: n / 2, [depth], .r16Unorm).0]), ("pictureBlur", [depth, picture])] {
                 let apart = try bench.run("alone", p, size: n, [try bench.run(name, p, size: n, textures).0]).1, together = try bench.run(name + "Graded", p, size: n, textures).1
                 let worst = zip(apart, together).map { a, b in (0..<3).map { abs(Int(a[$0]) - Int(b[$0])) }.max()! }.max()!
                 #expect(worst <= 2)
