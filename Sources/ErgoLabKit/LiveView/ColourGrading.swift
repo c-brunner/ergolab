@@ -3,15 +3,14 @@
 
 import Foundation
 
-/// The colours of the finished picture. The last pass of the picture effects (`PictureShader`); the numbers come from `GradingLook`.
+/// The colours of the finished picture. The last thing that the last pass of the picture effects (`PictureShader`) does; the numbers come from `GradingLook`.
 ///
 /// Formulas and no table of colours (a 3D texture): a table of 32 steps a side in 8 bits would bring bands of its own into the sky, would have to be made and
 /// uploaded again while one look goes over into the next, and white and grey would only nearly stay what they are. The curve costs a few multiplications.
 public enum ColourGrading {
     public static let source = """
-    fragment float4 pictureGrade(Corner in [[stage_in]], constant Params &p [[buffer(0)]], texture2d<float> picture [[texture(0)]]) {
-        // (The picture is as large as the target: its own pixel, no filter.)
-        float3 c = saturate(picture.read(uint2(in.position.xy)).rgb);
+    static float3 graded(float3 c, Corner in, constant Params &p) {
+        c = saturate(c);
         // The texture gives amounts of light; the curve works on how bright they look.
         float3 x = sqrt(c);
         x += x * (1 - x) * mix(p.grade.xyz, p.shade.xyz, x);
@@ -28,7 +27,8 @@ public enum ColourGrading {
         // Less than one step of the 8 bit picture, fixed to the screen: breaks the bands of the sky and does not flicker.
         float grain = fract(52.9829189 * fract(dot(floor(in.position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
         x = saturate(x + grain * 0.9 * p.look.z);
-        return float4(x * x, 1);
+        return x * x;
     }
+
     """
 }

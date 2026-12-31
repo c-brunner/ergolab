@@ -20,7 +20,8 @@ import simd
             self.device = device
             self.queue = queue
             // (Each pass by itself, as the app does it.)
-            libraries = try Dictionary(uniqueKeysWithValues: PictureShader.Pass.allCases.map { ($0.rawValue, try device.makeLibrary(source: PictureShader.source(of: $0), options: nil)) })
+            libraries = try Dictionary(uniqueKeysWithValues: PictureShader.Pass.allCases.map { ($0.rawValue, try device.makeLibrary(source: PictureShader.source(of: $0), options: nil)) }
+                                   + [("alone", try device.makeLibrary(source: PictureShader.common + ColourGrading.source + ColourGradingTests.alone, options: nil))])
         }
 
         func texture(_ format: MTLPixelFormat, size: Int, height: Int? = nil, usage: MTLTextureUsage = .shaderRead) throws -> any MTLTexture {
@@ -155,6 +156,25 @@ import simd
         #expect(hidden.allSatisfy { $0.x == 0 })
         p.sun = SIMD4(0, 0, 1, 0.5)
         #expect(try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0 }, white]).1.allSatisfy { $0.x == 0 })
+    }
+
+    /// The colours in the pass before give what a pass of their own gave (to a step or two of the 8 bits that lay between).
+    @Test func gradingInTheLastPassIsTheSameAsAfterIt() throws {
+        guard let bench = try Bench() else { return }
+        let n = Self.size, depth = try bench.depth { _, y in 0.3 / Float(3 + y) }
+        let picture = try bench.picture { x, y in SIMD4(UInt8(20 + x * 3 / 2), UInt8(30 + y * 3 / 2), UInt8(40 + (x + y) / 2), 255) }
+        let one = try bench.picture { _, _ in SIMD4(255, 255, 255, 255) }, none = try bench.picture { _, _ in SIMD4(0, 0, 0, 255) }
+        for look in [GradingLook.day, .lowSun, .night] {
+            var p = plain
+            p.setGrading(look)
+            p.blur.x = 0.05
+            p.before = simd_float4x4(columns: (SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0.2, 0, -0.6, 1)))
+            for (name, textures) in [("pictureFinish", [depth, picture, one, none]), ("pictureBlur", [depth, picture])] {
+                let apart = try bench.run("alone", p, size: n, [try bench.run(name, p, size: n, textures).0]).1, together = try bench.run(name + "Graded", p, size: n, textures).1
+                let worst = zip(apart, together).map { a, b in (0..<3).map { abs(Int(a[$0]) - Int(b[$0])) }.max()! }.max()!
+                #expect(worst <= 2)
+            }
+        }
     }
 
     @Test func finishKeepsFlatColoursAndSoftensStairs() throws {

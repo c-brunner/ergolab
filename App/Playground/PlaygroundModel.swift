@@ -239,6 +239,17 @@ struct FrameRecorder {
         }
     }
 
+    /// Frames that came late (over 25 ms, over 50 ms) and what the main thread had done just before, by its kind.
+    private(set) var late = (short: 0, long: 0, longest: 0.0), causes: [String: (count: Int, longest: Double)] = [:]
+
+    /// `work`: what ran on the main thread since the frame before, with its milliseconds. (Not in the first seconds: everything is built then.)
+    mutating func note(_ dt: Double, after work: [(kind: String, milliseconds: Double)]) {
+        guard dt > 0.025, dt < 5, seconds > 5 else { return }
+        late = (late.short + 1, late.long + (dt > 0.05 ? 1 : 0), max(late.longest, dt * 1000))
+        let cause = work.filter { $0.milliseconds > 3 }.max { $0.milliseconds < $1.milliseconds }?.kind ?? "nothing of ours"
+        causes[cause] = ((causes[cause]?.count ?? 0) + 1, max(causes[cause]?.longest ?? 0, dt * 1000))
+    }
+
     var averageFPS: Double { frameTimes.isEmpty ? 0 : Double(frameTimes.count) / frameTimes.reduce(0, +) }
 
     /// The frame rate of the slowest 1 % of the frames.

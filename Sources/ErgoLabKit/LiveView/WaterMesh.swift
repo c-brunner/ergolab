@@ -183,16 +183,13 @@ public enum WaterMesh {
                 let houses = Self.buildings(near: polygon.ring, clip: clip, in: buildings, margin: buildingMargin)
                 var maxEdge = max(25, (abs(PolygonTriangulator.signedArea(ring)) / 3000).squareRoot())
                 if !houses.isEmpty { maxEdge = min(maxEdge, 12) }
-                var complete = true
-                var index = 0
-                while index + 2 < triangles.count {
-                    let ok = addDraped(ring[triangles[index]], ring[triangles[index + 1]], ring[triangles[index + 2]], maxEdge: maxEdge,
-                                       depth: 0, heightAt: heightAt, lift: drapeLift, uv: uv, mesh: &result.mesh, steep: &result.steepLeftOut,
-                                       houses: houses)
-                    complete = complete && ok
-                    index += 3
+                withoutActuallyEscaping(heightAt) { heightAt in
+                    var draper = Draper(maxEdge: maxEdge, heightAt: heightAt, lift: drapeLift, uv: uv, houses: houses)
+                    for index in stride(from: 0, to: triangles.count - 2, by: 3) { draper.add(ring[triangles[index]], ring[triangles[index + 1]], ring[triangles[index + 2]]) }
+                    result.mesh.append(draper.mesh())
+                    result.steepLeftOut += draper.steep
+                    if !draper.isComplete { result.skipped += 1 }
                 }
-                if !complete { result.skipped += 1 }
             }
         }
 
@@ -387,35 +384,91 @@ public enum WaterMesh {
         return (heights[heights.count * 3 / 4] - heights[heights.count / 4], heights[heights.count / 2])
     }
 
-    /// A triangle cut (across its longest edge, again and again) until its edges are at most `maxEdge` long, each corner at the
-    /// terrain height plus `lift`. `false` if a corner is where the terrain is not loaded (that part is left out).
-    private static func addDraped(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, maxEdge: Double, depth: Int,
-                                  heightAt: (Double, Double) -> Double?, lift: Double, uv: SIMD2<Float>, mesh: inout MeshData,
-                                  steep: inout Int, houses: [[SIMD2<Double>]] = []) -> Bool {
-        let ab = simd_distance(a, b), bc = simd_distance(b, c), ca = simd_distance(c, a)
-        if max(ab, bc, ca) > maxEdge, depth < 30 {
-            // The longest edge runs from p to q; r is the corner opposite to it. The corners keep their order (and so the winding).
-            let (p, q, r) = ab >= bc && ab >= ca ? (a, b, c) : (bc >= ca ? (b, c, a) : (c, a, b))
-            let m = (p + q) / 2
-            let first = addDraped(p, m, r, maxEdge: maxEdge, depth: depth + 1, heightAt: heightAt, lift: lift, uv: uv, mesh: &mesh, steep: &steep, houses: houses)
-            let second = addDraped(m, q, r, maxEdge: maxEdge, depth: depth + 1, heightAt: heightAt, lift: lift, uv: uv, mesh: &mesh, steep: &steep, houses: houses)
-            return first && second
+    /// How far (m) the surface of draped water may lie below and above the one with all of its small triangles. Hardly any lower: the ground of a
+    /// flat bank is only just under the water and would come through. A little higher is not seen.
+    static let drapeTolerance = (below: 0.005, above: 0.03)
+
+    /// A part of draped water: drawn already (or left out), or still one triangle with its corners on the ground, at most `below` and `above` metres off the small ones.
+    private enum Drape { case done, whole(SIMD3<Double>, below: Double, above: Double) }
+
+    private struct Draper {
+        let maxEdge: Double, heightAt: (Double, Double) -> Double?, lift: Double, uv: SIMD2<Float>, houses: [[SIMD2<Double>]]
+        var steep = 0, isComplete = true
+        /// The triangles that stay, and the height of every corner of them.
+        private var pieces: [(SIMD2<Double>, SIMD2<Double>, SIMD2<Double>)] = [], corners: [SIMD2<Double>: Double] = [:]
+
+        init(maxEdge: Double, heightAt: @escaping (Double, Double) -> Double?, lift: Double, uv: SIMD2<Float>, houses: [[SIMD2<Double>]]) {
+            (self.maxEdge, self.heightAt, self.lift, self.uv, self.houses) = (maxEdge, heightAt, lift, uv, houses)
         }
-        // A triangle that touches a house is left out.
-        if !houses.isEmpty {
-            let middle = (a + b + c) / 3
-            for house in houses where PolygonTriangulator.contains(house, middle) || PolygonTriangulator.contains(house, a)
-                || PolygonTriangulator.contains(house, b) || PolygonTriangulator.contains(house, c) { return true }
+
+        mutating func add(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) {
+            if case .whole(let heights, _, _) = drape(a, b, c, depth: 0) { keep(a, b, c, heights) }
         }
-        guard let ha = heightAt(a.x, a.y), let hb = heightAt(b.x, b.y), let hc = heightAt(c.x, c.y) else { return false }
-        // Water does not lie on a hillside: where the ground is steep the triangle is left out.
-        if max(ha, hb, hc) - min(ha, hb, hc) > steepestWater * max(ab, bc, ca, 1) {
-            steep += 1
-            return true
+
+        /// The surface. A large triangle beside small ones is cut where they have a corner on its edge: without that, points of the ground shine through the joints.
+        func mesh() -> MeshData {
+            var mesh = MeshData(), left = pieces
+            while let (a, b, c) = left.popLast() {
+                if let m = corner(between: a, b) { left += [(a, m, c), (m, b, c)] }
+                else if let m = corner(between: b, c) { left += [(b, m, a), (m, c, a)] }
+                else if let m = corner(between: c, a) { left += [(c, m, b), (m, a, b)] }
+                else if let ha = corners[a], let hb = corners[b], let hc = corners[c] { draw(a, b, c, SIMD3(ha, hb, hc), &mesh) }
+            }
+            return mesh
         }
-        let pa = SIMD3<Float>(Float(a.x), Float(ha + lift), Float(-a.y)), pb = SIMD3<Float>(Float(b.x), Float(hb + lift), Float(-b.y)),
-            pc = SIMD3<Float>(Float(c.x), Float(hc + lift), Float(-c.y))
-        mesh.addFlatTriangle(pa, pb, pc, uv: uv, awayFrom: (pa + pb + pc) / 3 - SIMD3<Float>(0, 1, 0))
-        return true
+
+        /// (Edges are only ever cut in the middle, on both sides of them: a corner on an edge means that there is one in its middle.)
+        private func corner(between a: SIMD2<Double>, _ b: SIMD2<Double>) -> SIMD2<Double>? {
+            let m = (a + b) / 2
+            return m != a && m != b && corners[m] != nil ? m : nil
+        }
+
+        private mutating func keep(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, _ heights: SIMD3<Double>) {
+            pieces.append((a, b, c))
+            (corners[a], corners[b], corners[c]) = (heights.x, heights.y, heights.z)
+        }
+
+        /// A triangle cut (across its longest edge, again and again) until its edges are at most `maxEdge` long, each corner at the terrain height plus `lift`.
+        /// Two halves that lie in one plane (nearly: `drapeTolerance`) are put together again, so level water has few triangles.
+        private mutating func drape(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, depth: Int) -> Drape {
+            let ab = simd_distance(a, b), bc = simd_distance(b, c), ca = simd_distance(c, a)
+            if max(ab, bc, ca) > maxEdge, depth < 30 {
+                // The longest edge runs from p to q; r is the corner opposite to it. The corners keep their order (and so the winding).
+                let turn = ab >= bc && ab >= ca ? 0 : (bc >= ca ? 1 : 2)
+                let (p, q, r) = turn == 0 ? (a, b, c) : (turn == 1 ? (b, c, a) : (c, a, b))
+                let m = (p + q) / 2
+                let first = drape(p, m, r, depth: depth + 1), second = drape(m, q, r, depth: depth + 1)
+                if case .whole(let one, let below1, let above1) = first, case .whole(let two, let below2, let above2) = second {          // (heights at p, m, r and at m, q, r)
+                    let step = (one.x + two.y) / 2 - one.y, below = max(below1, below2) + max(-step, 0), above = max(above1, above2) + max(step, 0)
+                    if below <= drapeTolerance.below, above <= drapeTolerance.above {
+                        let (hp, hq, hr) = (one.x, two.y, one.z)
+                        return .whole(turn == 0 ? SIMD3(hp, hq, hr) : (turn == 1 ? SIMD3(hr, hp, hq) : SIMD3(hq, hr, hp)), below: below, above: above)
+                    }
+                }
+                if case .whole(let heights, _, _) = first { keep(p, m, r, heights) }
+                if case .whole(let heights, _, _) = second { keep(m, q, r, heights) }
+                return .done
+            }
+            // A triangle that touches a house is left out.
+            if !houses.isEmpty {
+                let middle = (a + b + c) / 3
+                for house in houses where PolygonTriangulator.contains(house, middle) || PolygonTriangulator.contains(house, a)
+                    || PolygonTriangulator.contains(house, b) || PolygonTriangulator.contains(house, c) { return .done }
+            }
+            // A corner where the terrain is not loaded: that part is left out.
+            guard let ha = heightAt(a.x, a.y), let hb = heightAt(b.x, b.y), let hc = heightAt(c.x, c.y) else { isComplete = false; return .done }
+            // Water does not lie on a hillside: where the ground is steep the triangle is left out.
+            if max(ha, hb, hc) - min(ha, hb, hc) > steepestWater * max(ab, bc, ca, 1) {
+                steep += 1
+                return .done
+            }
+            return .whole(SIMD3(ha, hb, hc), below: 0, above: 0)
+        }
+
+        private func draw(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, _ heights: SIMD3<Double>, _ mesh: inout MeshData) {
+            let pa = SIMD3<Float>(Float(a.x), Float(heights.x + lift), Float(-a.y)), pb = SIMD3<Float>(Float(b.x), Float(heights.y + lift), Float(-b.y)),
+                pc = SIMD3<Float>(Float(c.x), Float(heights.z + lift), Float(-c.y))
+            mesh.addFlatTriangle(pa, pb, pc, uv: uv, awayFrom: (pa + pb + pc) / 3 - SIMD3<Float>(0, 1, 0))
+        }
     }
 }

@@ -31,7 +31,7 @@ public enum MotionBlur {
         return r.y > 0.02 && abs(r.z) < 1.1 && abs(r.x) < (r.y < 0.1 ? p.rider.w : min(0.16 + 0.5 * r.y, 0.5));
     }
 
-    fragment float4 pictureBlur(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]], texture2d<float> picture [[texture(1)]]) {
+    static float4 blurred(Corner in, constant Params &p, depth2d<float> depth, texture2d<float> picture) {
         int2 pixel = int2(in.position.xy), size = int2(picture.get_width(), picture.get_height());
         float4 sharp = picture.read(uint2(pixel));
         if (p.blur.x <= 0) return sharp;
@@ -61,6 +61,17 @@ public enum MotionBlur {
             total += weight;
         }
         return float4(mix(sharp.rgb, sum / total, saturate(length - 0.75)), sharp.a);
+    }
+
+    """
+    static let plain = """
+    fragment float4 pictureBlur(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]], texture2d<float> picture [[texture(1)]]) {
+        return blurred(in, p, depth, picture);
+    }
+    """
+    static let graded = """
+    fragment float4 pictureBlurGraded(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]], texture2d<float> picture [[texture(1)]]) {
+        return float4(graded(blurred(in, p, depth, picture).rgb, in, p), 1);
     }
     """
 }

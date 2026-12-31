@@ -54,17 +54,18 @@ public enum PictureShader {
     }
 
     /// The passes in the order in which they run: the shadows and rays on small pictures, `finish` puts them on the picture and smooths the edges, then
-    /// the blur, last the colours. Each is compiled by itself (`source(of:)`), so that a mistake in one does not stop the others.
-    public enum Pass: String, CaseIterable, Sendable { case contact = "pictureContact", rays = "pictureRays", raysSoft = "pictureRaysSoft", finish = "pictureFinish", blur = "pictureBlur", grade = "pictureGrade" }
+    /// the blur. The colours (`ColourGrading`) belong to the last of the two: every pass over the whole picture costs the graphics chip its memory traffic once more. Each is compiled by itself (`source(of:)`), so that a mistake in one does not stop the others.
+    public enum Pass: String, CaseIterable, Sendable { case contact = "pictureContact", rays = "pictureRays", raysSoft = "pictureRaysSoft", finish = "pictureFinish", finishGraded = "pictureFinishGraded", blur = "pictureBlur", blurGraded = "pictureBlurGraded" }
 
     public static func source(of pass: Pass) -> String {
         switch pass {
         case .contact: common + ContactShadows.source
         case .rays: common + SunRays.source
         case .raysSoft: common + SunRays.soft
-        case .finish: common + ContactShadows.finish + SunRays.lay + finish
-        case .blur: common + MotionBlur.source
-        case .grade: common + ColourGrading.source
+        case .finish: common + ContactShadows.finish + SunRays.lay + finish(graded: false)
+        case .finishGraded: common + ColourGrading.source + ContactShadows.finish + SunRays.lay + finish(graded: true)
+        case .blur: common + MotionBlur.source + MotionBlur.plain
+        case .blurGraded: common + ColourGrading.source + MotionBlur.source + MotionBlur.graded
         }
     }
 
@@ -112,7 +113,7 @@ public enum PictureShader {
 
     """
 
-    static let finish = """
+    static func finish(graded: Bool) -> String { """
     static float light(float3 c) { return sqrt(dot(c, float3(0.299, 0.587, 0.114))); }
 
     // The picture with softened stairs along its edges.
@@ -142,13 +143,13 @@ public enum PictureShader {
         return l < low || l > high ? near : wide;
     }
 
-    fragment float4 pictureFinish(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]],
+    fragment float4 \(graded ? Pass.finishGraded.rawValue : Pass.finish.rawValue)(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]],
                                   texture2d<float> picture [[texture(1)]], texture2d<float> contact [[texture(2)]], texture2d<float> rays [[texture(3)]]) {
         float3 c = smoothed(picture, in.uv);
         float far = metres(depth, in.uv, p);
         if (far < p.look.y && p.contact.x > 0) c = grounded(c, in.uv, far, depth, contact, p);
         if (p.rays.x > 0) c = withRays(c, in.uv, in.position.xy, far, rays, p);
-        return float4(saturate(c), 1);
+        return float4(\(graded ? "graded(c, in, p)" : "saturate(c)"), 1);
     }
-    """
+    """ }
 }

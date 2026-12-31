@@ -294,6 +294,8 @@ final class PlaygroundScene {
     private var pendingLabels: [String] = []
     private var slowestJobMs = 0.0
     private var slowestJobLabel = ""
+    /// What the main thread has done since the last frame and in the one before, and the jobs of each kind (`enqueue`) so far.
+    private var workDone: [(kind: String, milliseconds: Double)] = [], workBefore: [(kind: String, milliseconds: Double)] = [], jobTimes: [String: (count: Int, sum: Double, longest: Double)] = [:]
     private var jobsRun = 0
     private var chunkRetryAfter: [Int: Date] = [:]
 
@@ -1314,7 +1316,10 @@ final class PlaygroundScene {
         if landMirror == nil, !landMirrorMaking {
             landMirrorMaking = true
             Task {
-                do { landMirror = try MirrorRender() } catch { mirrorProblem = String(describing: error) }
+                do {
+                    landMirror = try MirrorRender()
+                    landMirror?.onWork = { [weak self] in self?.workDone.append(("land in the water", $0)) }
+                } catch { mirrorProblem = String(describing: error) }
                 landMirrorMaking = false
             }
         }
@@ -2094,7 +2099,7 @@ final class PlaygroundScene {
         }
         openSun += (openWanted - openSun) * Float(min(dt * 2, 1))
         let sky = Float(1 - tunnelDark), steps = SIMD2(Int((openSun * sky * 32).rounded()), Int((sky * 32).rounded()))
-        guard steps != openSteps, let image = try? makeImage(rgba: SurfaceRoughness.openPixel(sun: Float(steps.x) / 32, sky: Float(steps.y) / 32), width: 1, height: 1, alpha: false) else { return }
+        guard steps != openSteps, let image = try? Self.makeImage(rgba: SurfaceRoughness.openPixel(sun: Float(steps.x) / 32, sky: Float(steps.y) / 32), width: 1, height: 1, alpha: false) else { return }
         openSteps = steps
         do { try openPicture.replace(withImage: image, options: .init(semantic: .raw, mipmapsMode: .none)) } catch { roadProblem = String(describing: error) }
     }
@@ -4079,16 +4084,18 @@ final class PlaygroundScene {
                 crankPhase += model.sport.cyclesPerSecond(cadence: model.cadence) * dt
                 wheelAngle += model.speedKmh / 3.6 * dt / Double(RiderMesh.wheelRadius)
                 recorder.add(dt)
+                recorder.note(dt, after: workBefore + workDone)
             } else {
                 waitingNow = true
                 waiting += dt
             }
         }
 
+        (workBefore, workDone) = (workDone, [])
         streamingClock += dt
         if streamingClock >= 0.4 {
             streamingClock = 0
-            updateStreaming()
+            timed("streaming") { updateStreaming() }
         }
         runPendingWork()
         hazeClock += dt
@@ -4147,8 +4154,15 @@ final class PlaygroundScene {
             metricsClock = 0
             stepText = String(format: "%.2f ms a frame, longest %.1f", stepTime.sum / Double(max(stepTime.frames, 1)), stepTime.longest)
             stepTime = (0, 0, 0)
-            publishMetrics()
+            timed("report") { publishMetrics() }
         }
+    }
+
+    /// Notes how long something took on the main thread, for the late frames of the report (`FrameRecorder.note`).
+    private func timed(_ kind: String, _ work: () -> Void) {
+        let began = CACurrentMediaTime()
+        work()
+        workDone.append((kind, (CACurrentMediaTime() - began) * 1000))
     }
 
     /// Sound and dust of the wheels or shoes on the ground they touch, after the ride moved on from a distance and a phase of the figure.
@@ -4654,7 +4668,17 @@ final class PlaygroundScene {
         }
     }
 
-    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ waders: [Herons.Heron], _ fine: Set<LakeKey>, _ ice: [MeshData], _ started: Int, _ serial: Int) {
+    private func finishWater(_ k: Int, _ result: WaterMesh.Result, _ banks: [ReedBelt.Bank], _ fleet: [LakeBoats.Boat], _ birds: [WaterBirds.Group], _ waders: [Herons.Heron], _ fine: Set<LakeKey>, _ ice: [MeshData], _ started: Int, _ serial: Int) async {
+        var orders: [MeshShaper.Order] = []
+        if started == generation, serial == courseSerial {
+            orders = [.init(mesh: result.mesh, name: "water \(k)", shaded: true, receives: true), .init(mesh: result.streams, name: "streams \(k)", facesSun: true),
+                      .init(mesh: result.objects, name: "pipes \(k)", shaded: true, receives: true)]
+            if model.settings.waterShine {
+                let shines = await Task.detached(priority: .utility) { [WaterShine.layer(result.mesh, shore: result.shore), WaterShine.layer(result.streams)] }.value
+                orders += [.init(mesh: shines[0], name: "shine water"), .init(mesh: shines[1], name: "shine streams")]
+            }
+        }
+        let made = await shaper.make(orders)
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -4677,18 +4701,15 @@ final class PlaygroundScene {
             streamEntities[k]?.removeFromParent()
             streamEntities[k] = nil
             chunkTriangles[-1 - k] = result.mesh.triangleCount + result.streams.triangleCount + result.objects.triangleCount
-            @MainActor func add(_ mesh: MeshData, _ name: String, _ material: (any Material)?, haze: HazeKind) -> ModelEntity? {
-                var isTable = true
-                if case .stream = haze { isTable = false }
-                guard !mesh.isEmpty, let material, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "\(name) \(k)", shaded: isTable,
-                                                                                                              facesSun: !isTable, receives: isTable)]) else { return nil }
+            @MainActor func add(_ name: String, _ material: (any Material)?, haze: HazeKind) -> ModelEntity? {
+                guard let material, let resource = made["\(name) \(k)"] else { return nil }
                 let entity = ModelEntity(mesh: resource, materials: [material])
                 registerHaze(entity, kind: haze)
                 return entity
             }
             // What lies on the water goes away with it.
-            @MainActor func addShine(_ mesh: MeshData, to water: ModelEntity) {
-                guard model.settings.waterShine, !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "shine \(k)")]) else { return }
+            @MainActor func addShine(_ name: String, to water: ModelEntity) {
+                guard let resource = made["shine \(name)"] else { return }
                 let layer = ModelEntity(mesh: resource, materials: [])
                 layer.name = "shine"
                 layer.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -4696,20 +4717,20 @@ final class PlaygroundScene {
                 shine(on: water)
             }
             // (Water would darken its own bed.)
-            if let lakes = add(result.mesh, "water", waterMaterial(band: 0), haze: .water) {
+            if let lakes = add("water", waterMaterial(band: 0), haze: .water) {
                 lakes.components.set(DynamicLightShadowComponent(castsShadow: false))
                 sceneryRoot.addChild(lakes)
                 waterEntities[k] = lakes
-                addShine(WaterShine.layer(result.mesh, shore: result.shore), to: lakes)
+                addShine("water", to: lakes)
                 windowIce[k] = model.settings.lakeIce && environment?.season == .winter ? ice : nil
                 if let layers = windowIce[k] { addIce(layers, to: lakes) }
             }
-            if let streams = add(result.streams, "streams", streamMaterial(band: 0), haze: .stream) {
+            if let streams = add("streams", streamMaterial(band: 0), haze: .stream) {
                 receiveShadows(streams)
                 sceneryRoot.addChild(streams)
                 streamEntities[k] = streams
-                addShine(WaterShine.layer(result.streams), to: streams)
-                if let mouths = add(result.objects, "pipes", objectMaterial, haze: .palette) { streams.addChild(mouths) }
+                addShine("streams", to: streams)
+                if let mouths = add("pipes", objectMaterial, haze: .palette) { streams.addChild(mouths) }
             }
         }
     }
@@ -4996,23 +5017,23 @@ final class PlaygroundScene {
         }
     }
 
-    private func finishFarMesh(_ k: Int, _ mesh: MeshData, _ skipped: Int, _ started: Int, _ serial: Int) {
+    private func finishFarMesh(_ k: Int, _ mesh: MeshData, _ skipped: Int, _ started: Int, _ serial: Int) async {
+        let made = started == generation ? await shaper.make([.init(mesh: mesh, name: "roads \(k)", facesSun: true)]) : [:]
         enqueue("roads \(k)") { [self] in
             farBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
             farComplete[k] = skipped == 0
             farEntities[k]?.removeFromParent()
             farEntities[k] = nil
-            guard let entity = streetEntity(mesh, name: "roads \(k)") else { return }
+            guard let entity = streetEntity(made["roads \(k)"]) else { return }
             farEntities[k] = entity
             chunkTriangles[-20_000 - k] = mesh.triangleCount
         }
     }
 
     /// The surfaces of streets from the map in the scene.
-    private func streetEntity(_ mesh: MeshData, name: String) -> ModelEntity? {
-        guard !mesh.isEmpty, let material = roadMaterial(.streets, band: 0),
-              let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, facesSun: true)]) else { return nil }
+    private func streetEntity(_ resource: MeshResource?) -> ModelEntity? {
+        guard let resource, let material = roadMaterial(.streets, band: 0) else { return nil }
         let entity = ModelEntity(mesh: resource, materials: [material])
         receiveShadows(entity)
         sceneryRoot.addChild(entity)
@@ -5142,7 +5163,20 @@ final class PlaygroundScene {
     }
 
     private func finishDetailMesh(_ j: Int, _ mesh: MeshData, _ streets: MeshData, _ walls: [Int: MeshData], _ rotors: [LandmarkMesh.Rotor], _ lifts: [LiftLine],
-                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ moths: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ extras: DetailExtras, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) {
+                                  _ climbs: [StairMesh.Climb], _ lights: [TrafficLight], _ lampLight: MeshData, _ veil: MeshData, _ moths: MeshData, _ beacons: [SIMD3<Float>], _ smoke: MeshData, _ lettering: SignPainter.Lettering?, _ extras: DetailExtras, _ flights: [OSMStairs], _ way: RouteSurfaces, _ skipped: Int, _ started: Int, _ serial: Int) async {
+        var orders: [MeshShaper.Order] = []
+        if started == generation, serial == courseSerial {
+            let hasRelief = surfacesLit && model.settings.render.contains(.normals)
+            orders = [.init(mesh: mesh, name: "details \(j)", shaded: true, receives: true), .init(mesh: streets, name: "streets \(j)", facesSun: true), .init(mesh: lampLight, name: "lamp light \(j)"),
+                      .init(mesh: veil, name: "fog light \(j)"), .init(mesh: moths, name: "moths \(j)"), .init(mesh: smoke, name: "smoke \(j)")]
+            if let lettering { orders.append(.init(mesh: lettering.mesh, name: "signs \(j)")) }
+            orders += walls.map { .init(mesh: $1, name: "walls \(j) \($0)", receives: true, hasTangents: hasRelief) }
+            orders += rotors.enumerated().map { .init(mesh: $1.mesh, name: "rotor \(j) \($0)", shaded: true) }
+            orders += extras.moving.map { .init(mesh: $0.1, name: "\($0.0.rawValue) \(j)") }
+        }
+        let made = await shaper.make(orders)
+        var signs: TextureResource?
+        if !orders.isEmpty, let lettering { signs = try? await TextureResource(image: lettering.image, withName: nil, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)) }
         enqueue("details \(j)") { [self] in
             detailBuilding.remove(j)
             guard started == generation, serial == courseSerial else { return }
@@ -5156,8 +5190,7 @@ final class PlaygroundScene {
             removeDetailMesh(j)
             detailExtras[j] = extras
             var triangles = 0
-            if !mesh.isEmpty, let objectMaterial,
-               let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "details \(j)", shaded: true, receives: true)]) {
+            if let objectMaterial, let resource = made["details \(j)"] {
                 let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
                 sceneryRoot.addChild(entity)
                 detailEntities[j] = entity
@@ -5168,12 +5201,7 @@ final class PlaygroundScene {
             // The walls: one entity per wall colour, with the tiled texture of that colour (brick, stone, boards, plaster ...).
             var wallEntities: [ModelEntity] = []
             for (index, wallMesh) in walls.sorted(by: { $0.key < $1.key }) where !wallMesh.isEmpty {
-                var shape = descriptor(wallMesh, name: "walls \(j) \(index)", receives: true)
-                if surfacesLit, model.settings.render.contains(.normals) {
-                    let sides = WallRelief.tangents(wallMesh)
-                    (shape.tangents, shape.bitangents) = (MeshBuffers.Tangents(sides.along), MeshBuffers.Tangents(sides.up))
-                }
-                guard let material = wallMaterial(index, band: 0), let resource = try? MeshResource.generate(from: [shape]) else { continue }
+                guard let material = wallMaterial(index, band: 0), let resource = made["walls \(j) \(index)"] else { continue }
                 let entity = ModelEntity(mesh: resource, materials: [material])
                 entity.name = "wall \(index)"
                 sceneryRoot.addChild(entity)
@@ -5183,7 +5211,7 @@ final class PlaygroundScene {
                 triangles += wallMesh.triangleCount
             }
             // (Taken down together with the walls.)
-            if let entity = streetEntity(streets, name: "streets \(j)") {
+            if let entity = streetEntity(made["streets \(j)"]) {
                 wallEntities.append(entity)
                 triangles += streets.triangleCount
             }
@@ -5192,7 +5220,7 @@ final class PlaygroundScene {
             var spinning: [SpinningRotor] = []
             if let objectMaterial {
                 for (n, rotor) in rotors.enumerated() where !rotor.mesh.isEmpty {
-                    guard let resource = try? MeshResource.generate(from: [descriptor(rotor.mesh, name: "rotor \(j) \(n)", shaded: true)]) else { continue }
+                    guard let resource = made["rotor \(j) \(n)"] else { continue }
                     let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
                     entity.position = rotor.pivot
                     sceneryRoot.addChild(entity)
@@ -5204,18 +5232,18 @@ final class PlaygroundScene {
             detailRotors[j] = spinning
             if !climbs.isEmpty { detailClimbs[j] = climbs }
             if !lights.isEmpty { addLights(lights, j) }
-            if let lettering { addLettering(lettering, j) }
-            if !lampLight.isEmpty, let lampMaterial, let resource = try? MeshResource.generate(from: [descriptor(lampLight, name: "lamp light \(j)")]) {
+            if let signs, let mesh = made["signs \(j)"] { addLettering(signs, mesh, j) }
+            if let lampMaterial, let resource = made["lamp light \(j)"] {
                 let entity = ModelEntity(mesh: resource, materials: [lampMaterial])
                 sceneryRoot.addChild(entity)
                 detailLamps[j] = entity
-                if !veil.isEmpty, let ball = try? MeshResource.generate(from: [descriptor(veil, name: "fog light \(j)")]) {
+                if let ball = made["fog light \(j)"] {
                     let glow = ModelEntity(mesh: ball, materials: veilMaterial.map { [$0] } ?? [])
                     glow.name = "veil"
                     glow.isEnabled = veilMaterial != nil          // (without a material it would be drawn in stripes)
                     entity.addChild(glow)
                 }
-                if !moths.isEmpty, let swarm = try? MeshResource.generate(from: [descriptor(moths, name: "moths \(j)")]) {
+                if let swarm = made["moths \(j)"] {
                     let around = ModelEntity(mesh: swarm, materials: floaterGraphs[.moths].map { [$0] } ?? [])
                     around.name = "moths"
                     around.isEnabled = floaterGraphs[.moths] != nil
@@ -5226,11 +5254,11 @@ final class PlaygroundScene {
             }
             addBeacons(beacons, j)
             for (kind, mesh) in extras.moving {
-                guard let entity = addMoving(kind, mesh, j) else { continue }
+                guard let entity = addMoving(kind, made["\(kind.rawValue) \(j)"]) else { continue }
                 detailMoving[j, default: []].append((kind, entity))
                 triangles += mesh.triangleCount
             }
-            if !smoke.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(smoke, name: "smoke \(j)")]) {
+            if let resource = made["smoke \(j)"] {
                 let entity = ModelEntity(mesh: resource, materials: [])
                 entity.model?.boundsMargin = ChimneySmoke.margin
                 entity.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -5248,8 +5276,8 @@ final class PlaygroundScene {
     }
 
     /// Water of fountains and sprinklers, laundry. It stays hidden until its material is loaded.
-    private func addMoving(_ kind: MovingKind, _ mesh: MeshData, _ j: Int) -> ModelEntity? {
-        guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: "\(kind.rawValue) \(j)")]) else { return nil }
+    private func addMoving(_ kind: MovingKind, _ resource: MeshResource?) -> ModelEntity? {
+        guard let resource else { return nil }
         let entity = ModelEntity(mesh: resource, materials: [])
         entity.model?.boundsMargin = kind.margin
         entity.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -5297,19 +5325,21 @@ final class PlaygroundScene {
                                              heightAt: { east, north in sampler.nearHeight(east: east, north: north).map { $0 - way.trench(route: route, east: east, north: north) } })
                 return YardLife.piece(route: route, from: Double(j) * OSMDetails.length, to: Double(j + 1) * OSMDetails.length, season: season, seed: 7, wishes: wishes, homes: data.buildings.filter(\.isHome).map(\.ring), on: ground)
             }.value
+            let made = started == generation ? await shaper.make([.init(mesh: piece.mesh, name: "yards", shaded: true, receives: true),
+                                                                  .init(mesh: piece.water, name: MovingKind.sprinkler.rawValue), .init(mesh: piece.laundry, name: MovingKind.laundry.rawValue)]) : [:]
             yardBuilding = false
             guard started == generation, serial == courseSerial else { return }
             let clear = yards[j]?.clear ?? 0          // (one that is made again does not fade in again)
             removeYard(j)
             var yard = Yard(sprinklers: piece.sprinklers, lines: piece.lines, scarecrows: piece.scarecrows, tiles: tiles, isOpen: piece.isOpen, clear: clear)
-            if !piece.mesh.isEmpty, let objectMaterial, let resource = try? MeshResource.generate(from: [descriptor(piece.mesh, name: "yards \(j)", shaded: true, receives: true)]) {
+            if let objectMaterial, let resource = made["yards"] {
                 let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
                 sceneryRoot.addChild(entity)
                 registerHaze(entity, kind: .palette)
                 castSoftly(entity, piece.mesh)
                 yard.stands = entity
             }
-            for (kind, mesh) in [(MovingKind.sprinkler, piece.water), (.laundry, piece.laundry)] { if let entity = addMoving(kind, mesh, j) { yard.moving.append((kind, entity)) } }
+            for kind in [MovingKind.sprinkler, .laundry] { if let entity = addMoving(kind, made[kind.rawValue]) { yard.moving.append((kind, entity)) } }
             for entity in [yard.stands].compactMap({ $0 }) + yard.moving.map(\.entity) { setClear(entity, clear) }
             yards[j] = yard
         }
@@ -5370,10 +5400,7 @@ final class PlaygroundScene {
         }
     }
 
-    private func addLettering(_ lettering: SignPainter.Lettering, _ j: Int) {
-        let options = TextureResource.CreateOptions(semantic: .color, mipmapsMode: .allocateAndGenerateAll)
-        guard let texture = try? TextureResource(image: lettering.image, withName: nil, options: options),
-              let mesh = try? MeshResource.generate(from: [descriptor(lettering.mesh, name: "signs \(j)")]) else { return }
+    private func addLettering(_ texture: TextureResource, _ mesh: MeshResource, _ j: Int) {
         var material = UnlitMaterial()
         material.color = .init(tint: .white, texture: .init(texture))
         let entity = ModelEntity(mesh: mesh, materials: [material])
@@ -5525,25 +5552,44 @@ final class PlaygroundScene {
         return MaterialParameters.Texture.Sampler(descriptor)
     }()
 
-    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], _ mask: [UInt8]?, size: Int, _ started: Int) {
+    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], _ mask: [UInt8]?, size: Int, _ started: Int) async {
+        // What takes long is made on other threads; the new tile then takes the place of the old one in one frame, together with its neighbours.
+        var ready: (cover: CoarseTerrain.Cover?, triangles: Int, mesh: MeshResource?, ground: TextureResource, mask: TextureResource?)?
+        if started == generation, wantedMeshed.contains(id) {
+            do {
+                let cover: CoarseTerrain.Cover?, mesh: MeshData
+                switch built {
+                case .fine(let fine): (cover, mesh) = (nil, fine)
+                case .coarse(let coarse):
+                    let now = CoarseTerrain.Cover(of: id) { terrainEntities[$0] != nil }, snapshot = sampler
+                    (cover, mesh) = (now, await Task.detached(priority: .utility) { coarse.cut(cover: now) { snapshot?.pixelHeight(zoom: id.zoom + 2, gx: $0, gy: $1) } }.value)
+                }
+                let hasMask = id.zoom == 14 && model.settings.groundDetail, alpha = softShadows
+                let resource = await shaper.make([.init(mesh: mesh, name: "terrain", facesSun: id.zoom == 14)])["terrain"]
+                let ground = try await loadTexture(rgba: pixels, width: size, height: size, mipmaps: true)
+                var maskTexture: TextureResource?
+                if hasMask, let mask { maskTexture = try await loadTexture(rgba: mask, width: size, height: size, mipmaps: true, alpha: alpha, isData: true) }
+                ready = (cover, mesh.triangleCount, resource, ground, maskTexture)
+            } catch { model.errorText = "Terrain tile \(id.path): \(error.localizedDescription)" }
+        }
         enqueue("terrain \(id.path)") { [self] in
             meshing.remove(id)
-            guard started == generation, wantedMeshed.contains(id) else { return }
+            guard started == generation, wantedMeshed.contains(id), var ready else { return }
             do {
-                let mesh: MeshData
-                switch built {
-                case .fine(let fine):
-                    mesh = fine
-                case .coarse(let coarse):
+                if case .coarse(let coarse) = built {
                     let cover = CoarseTerrain.Cover(of: id) { terrainEntities[$0] != nil }
-                    mesh = cut(coarse, id, cover)
+                    if cover != ready.cover {          // (a finer tile came or went meanwhile)
+                        let mesh = cut(coarse, id, cover)
+                        ready.triangles = mesh.triangleCount
+                        ready.mesh = mesh.isEmpty ? nil : try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)")])
+                    }
                     coarseTiles[id] = (coarse, cover)
                 }
-                let texture = try makeTexture(rgba: pixels, width: size, height: size, mipmaps: true)
+                let texture = ready.ground
                 let surface = MaterialParameters.Texture(texture, sampler: Self.edgeSampler)
                 let material: any Material
                 if id.zoom == 14 {
-                    if let mask, model.settings.groundDetail { groundTextures[id] = (texture, try makeTexture(rgba: mask, width: size, height: size, mipmaps: true, alpha: softShadows, isData: true)) }
+                    if let mask = ready.mask { groundTextures[id] = (texture, mask) }
                     material = detailedGround(id) ?? groundMaterial(tint: 1, texture: surface)
                 } else {
                     var coarse = UnlitMaterial()
@@ -5552,15 +5598,12 @@ final class PlaygroundScene {
                     material = coarseGround(id) ?? coarse
                 }
                 let entity = ModelEntity()
-                if !mesh.isEmpty {
-                    let resource = try MeshResource.generate(from: [descriptor(mesh, name: "terrain \(id.path)", facesSun: id.zoom == 14)])
-                    entity.model = ModelComponent(mesh: resource, materials: [material])
-                }
+                if let mesh = ready.mesh { entity.model = ModelComponent(mesh: mesh, materials: [material]) }
                 if id.zoom == 14 { receiveShadows(entity) }
                 terrainEntities[id]?.removeFromParent()                 // the tile with the old land cover
                 terrainRoot.addChild(entity)
                 terrainEntities[id] = entity
-                terrainTriangles[id] = mesh.triangleCount
+                terrainTriangles[id] = ready.triangles
                 if id.zoom == 14 {
                     groundPictures[id] = GroundPicture(size: size, pixels: pixels)
                     groundSerial += 1
@@ -5957,7 +6000,7 @@ final class PlaygroundScene {
     }
 
     private func finishGrass(_ k: Int, _ built: GrassMesh.Piece?, _ state: GrassPiece, _ j: Int, _ obstacles: GrassMesh.Obstacles, _ way: RouteSurfaces,
-                             _ ground: Int, _ seconds: Double, _ started: Int, _ serial: Int) {
+                             _ ground: Int, _ seconds: Double, _ started: Int, _ serial: Int) async {
         guard started == generation, serial == courseSerial else { return }          // (`rebuildAll` has cleared `grassBuilding`)
         grassMilliseconds = max(grassMilliseconds, seconds * 1000)
         if way == surfaces { grassObstacles = grassObstacles.filter { abs($0.key - j) <= 1 }; grassObstacles[j] = (state.hasDetails, state.hasLand, obstacles) }
@@ -5966,15 +6009,16 @@ final class PlaygroundScene {
             grassRetryAfter[k] = Date().addingTimeInterval(1.5)          // the ground there is not drawn yet
             return
         }
+        let made = await shaper.make([.init(mesh: built.mesh, name: "grass", facesSun: true)])
         enqueue("grass \(k)") { [self] in
+            guard started == generation else { return }          // (the next one may be in work already)
             grassBuilding = false
-            guard started == generation else { return }
             var state = state
             state.isStale = way != surfaces || ground != groundSerial
             grassRetryAfter[k] = nil
             grassPieces[k]?.entity?.removeFromParent()
             if !built.mesh.isEmpty, let texture = try? makeTexture(rgba: built.pixels, width: GrassMesh.textureWidth, height: GrassMesh.textureHeight, mipmaps: false),
-               let mesh = try? MeshResource.generate(from: [descriptor(built.mesh, name: "grass \(k)", facesSun: true)]) {
+               let mesh = made["grass"] {
                 let entity = ModelEntity(mesh: mesh, materials: [grassMaterial(texture)])
                 receiveShadows(entity)
                 sceneryRoot.addChild(entity)
@@ -6006,6 +6050,9 @@ final class PlaygroundScene {
             let took = (CACurrentMediaTime() - jobStart) * 1000
             jobsRun += 1
             if took > slowestJobMs { slowestJobMs = took; slowestJobLabel = label }
+            let kind = String(label.prefix { !$0.isNumber }).trimmingCharacters(in: .whitespaces), old = jobTimes[kind] ?? (0, 0, 0)
+            jobTimes[kind] = (old.count + 1, old.sum + took, max(old.longest, took))
+            workDone.append((kind, took))
             if CACurrentMediaTime() - started > 0.004 { break }
         }
     }
@@ -6061,33 +6108,44 @@ final class PlaygroundScene {
         }
     }
 
-    private func finishChunk(_ k: Int, _ data: SceneryChunkData?, _ way: RouteSurfaces, _ started: Int) {
+    private func finishChunk(_ k: Int, _ data: SceneryChunkData?, _ way: RouteSurfaces, _ started: Int) async {
         guard let data else {
             chunkBuilding.remove(k)
             chunkFailures += 1
             if started == generation { chunkRetryAfter[k] = Date().addingTimeInterval(1.5) }      // terrain under the road is not in yet
             return
         }
+        var orders: [MeshShaper.Order] = []
+        let detailed = started == generation && plantMaterial(band: -1) != nil
+        if started == generation {
+            orders = data.roads.enumerated().map { .init(mesh: $1.mesh, name: "road \($0)", facesSun: true) }
+            orders += [.init(mesh: data.rails, name: "rails", shaded: true, receives: true), .init(mesh: data.puddles, name: "puddles", shaded: true, receives: true),
+                       .init(mesh: data.objects, name: "near plants", shaded: true, receives: true, trees: detailed ? data.trees : nil),
+                       .init(mesh: data.distant, name: "distant plants", shaded: true, receives: true, trees: detailed ? data.distantTrees : nil)]
+        }
+        // (The road first: the ride may wait for it.)
+        let made = await shaper.make(orders, priority: .userInitiated)
         enqueue("road chunk \(k)") { [self] in
             chunkBuilding.remove(k)
             guard started == generation else { return }
             // Built with a way that is out of date: it is built again.
             let start = Double(k) * Self.chunkLength
             guard !surfaces.differs(from: way, from: start, to: start + Self.chunkLength) else { return }
-            applyChunk(k, data)
+            // (The leaves came or went meanwhile: the coordinates of these plants belong to the other material.)
+            guard detailed == (plantMaterial(band: -1) != nil) else { return }
+            applyChunk(k, data, made)
         }
     }
 
-    private func applyChunk(_ k: Int, _ data: SceneryChunkData) {
+    private func applyChunk(_ k: Int, _ data: SceneryChunkData, _ made: [String: MeshResource]) {
         var entities: [ModelEntity] = []
-        func add(_ mesh: MeshData, _ material: any Material, _ name: String, haze: HazeKind) {
+        func add(_ name: String, _ material: any Material, haze: HazeKind) {
             var isPalette = false
             switch haze {
             case .palette, .water: isPalette = true
             case .road, .wall, .stream, .plants: break
             }
-            guard !mesh.isEmpty, let resource = try? MeshResource.generate(from: [descriptor(mesh, name: name, shaded: isPalette, facesSun: !isPalette, receives: isPalette)])
-            else { return }
+            guard let resource = made[name] else { return }
             let entity = ModelEntity(mesh: resource, materials: [material])
             if !isPalette { receiveShadows(entity) }
             sceneryRoot.addChild(entity)
@@ -6096,12 +6154,12 @@ final class PlaygroundScene {
         }
         for (n, piece) in data.roads.enumerated() {
             let look = RoadLook(surface: piece.surface, snowy: piece.snowy)
-            if let material = roadMaterial(look, band: 0) { add(piece.mesh, material, "road \(k) \(n)", haze: .road(look)) }
+            if let material = roadMaterial(look, band: 0) { add("road \(n)", material, haze: .road(look)) }
         }
         if let objectMaterial {
-            add(data.rails, objectMaterial, "rails \(k)", haze: .palette)
+            add("rails", objectMaterial, haze: .palette)
         }
-        if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add(data.puddles, material, "puddles \(k)", haze: .water) }
+        if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add("puddles", material, haze: .water) }
         chunks[k] = entities
         puddlePlaces[k] = model.settings.render.contains(.particles) && !data.puddles.isEmpty ? PuddleMesh.places(data.puddles) : nil
         leafTrees[k] = data.leafTrees.isEmpty ? nil : data.leafTrees
@@ -6111,7 +6169,7 @@ final class PlaygroundScene {
         herdCheck = 0
         var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
                                  distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)
-        if plants.showsNear { plants.near = addPlants(data.objects, data.trees, k) } else { plants.distant = addPlants(data.distant, data.distantTrees, k, isDistant: true, moving: data.movingIndices) }
+        if plants.showsNear { plants.near = addPlants(made["near plants"], data.objects, k) } else { plants.distant = addPlants(made["distant plants"], data.distant, k, isDistant: true, moving: data.movingIndices) }
         chunkPlants[k] = plants
         countTriangles(k)
         // The other mesh is a job of its own, so that one frame does not have to upload both. (A chunk that is built again comes later in
@@ -6119,18 +6177,15 @@ final class PlaygroundScene {
         let started = generation
         enqueue("plants \(k)") { [self] in
             guard started == generation, chunks[k] != nil, var plants = chunkPlants[k] else { return }
-            if plants.showsNear { plants.distant = addPlants(data.distant, data.distantTrees, k, isDistant: true, moving: data.movingIndices) } else { plants.near = addPlants(data.objects, data.trees, k) }
+            if plants.showsNear { plants.distant = addPlants(made["distant plants"], data.distant, k, isDistant: true, moving: data.movingIndices) } else { plants.near = addPlants(made["near plants"], data.objects, k) }
             (plants.showsNear ? plants.distant : plants.near)?.isEnabled = false
             chunkPlants[k] = plants
         }
     }
 
-    private func addPlants(_ mesh: MeshData, _ trees: [PlantDetail.Tree], _ k: Int, isDistant: Bool = false, moving: [Range<Int>] = []) -> ModelEntity? {
-        guard let objectMaterial, !mesh.isEmpty else { return nil }
-        var shape = descriptor(mesh, name: "plants \(k)", shaded: true, receives: true)
+    private func addPlants(_ resource: MeshResource?, _ mesh: MeshData, _ k: Int, isDistant: Bool = false, moving: [Range<Int>] = []) -> ModelEntity? {
+        guard let objectMaterial, let resource else { return nil }
         let detailed = plantMaterial(band: -1)
-        if detailed != nil { shape.textureCoordinates = MeshBuffers.TextureCoordinates(PlantDetail.coordinates(mesh, trees: trees)) }
-        guard let resource = try? MeshResource.generate(from: [shape]) else { return nil }
         let entity = ModelEntity(mesh: resource, materials: [detailed ?? objectMaterial])
         sceneryRoot.addChild(entity)
         chunks[k]?.append(entity)
@@ -6175,66 +6230,30 @@ final class PlaygroundScene {
 
     // MARK: Helpers
 
-    /// `shaded`: a mesh of the plant colour table, whose texture coordinates pick the row (the brightness) by the direction of the face.
-    /// The texture coordinate of a place in a colour table, counted from its first row: RealityKit counts from the bottom of the image, like on
-    /// the ground (`flipV`). Until 28 Dec 2026 this was missing, so everything had the colours of the last, darkest row.
-    private func tableRow(_ v: Float) -> Float { model.settings.flipV ? 1 - v : v }
+    /// Makes meshes for the light of now (see there; also on other threads).
+    private var shaper: MeshShaper { MeshShaper(shadowShare: shadowShare, surfacesLit: surfacesLit, sun: environment?.sunDirection, flipV: model.settings.flipV) }
 
-    /// `receives`: a mesh of scenery that the sun lights by the direction of its faces and that shows shadows (`SunLight.facing`).
-    /// `facesSun`: ground whose normals point at the sun while shadows are on (`groundMaterial`).
     private func descriptor(_ data: MeshData, name: String, shaded: Bool = false, facesSun: Bool = false, receives: Bool = false) -> MeshDescriptor {
-        var d = MeshDescriptor(name: name)
-        d.positions = MeshBuffers.Positions(data.positions)
-        if facesSun, shadowShare > 0, let environment {
-            d.normals = MeshBuffers.Normals([SIMD3<Float>](repeating: environment.sunDirection, count: data.positions.count))
-        } else if receives, !shaded, shadowShare > 0, !surfacesLit, let environment {
-            d.normals = MeshBuffers.Normals(data.normals.map { SunLight.facing(normal: $0, sun: environment.sunDirection) })
-        } else if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
-        if shaded, shadowShare > 0, let environment, data.normals.count == data.uvs.count {
-            var uvs = data.uvs, normals = data.normals
-            for index in uvs.indices {
-                uvs[index].y = tableRow(receives ? 0.75 : 0.25)
-                if receives, !surfacesLit { normals[index] = SunLight.facing(normal: normals[index], sun: environment.sunDirection) }
-            }
-            d.normals = MeshBuffers.Normals(normals)
-            d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-        } else if shaded, data.normals.count == data.uvs.count {
-            // Row 0 is the full colour: every face of a plant, rock or house uses it (no shading).
-            let rows = Float(ObjectPalette.shadeRows)
-            var uvs = data.uvs
-            for index in uvs.indices { uvs[index].y = tableRow(0.5 / rows) }
-            d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-        } else {
-            d.textureCoordinates = MeshBuffers.TextureCoordinates(data.uvs)
-        }
-        d.primitives = .triangles(data.indices)
-        return d
+        shaper.descriptor(data, name: name, shaded: shaded, facesSun: facesSun, receives: receives)
     }
 
-    /// The cyclist, the runner and their parts: smooth surfaces whose texture coordinate (v) runs continuously with the direction of the face, so
-    /// that the table of figure colours (one row per brightness) shades them softly. 
-    private func figureDescriptor(_ data: MeshData, name: String) -> MeshDescriptor {
-        var d = MeshDescriptor(name: name)
-        d.positions = MeshBuffers.Positions(data.positions)
-        if !data.normals.isEmpty { d.normals = MeshBuffers.Normals(data.normals) }
-        var uvs = data.uvs
-        if data.normals.count == uvs.count {
-            for index in uvs.indices { uvs[index].y = tableRow(ObjectPalette.shadeCoordinate(normal: data.normals[index])) }
-        }
-        d.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-        d.primitives = .triangles(data.indices)
-        return d
-    }
+    private func figureDescriptor(_ data: MeshData, name: String) -> MeshDescriptor { shaper.figure(data, name: name) }
 
     private struct TextureFailure: LocalizedError { var errorDescription: String? { "Could not create a texture." } }
 
+    /// Like `makeTexture`, without holding up the main thread.
+    private func loadTexture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool, alpha: Bool = false, isData: Bool = false) async throws -> TextureResource {
+        let image = try await Task.detached(priority: .utility) { try Self.makeImage(rgba: rgba, width: width, height: height, alpha: alpha) }.value
+        return try await TextureResource(image: image, withName: nil, options: .init(semantic: isData ? .raw : .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none))
+    }
+
     private func makeTexture(rgba: [UInt8], width: Int, height: Int, mipmaps: Bool, alpha: Bool = false, isData: Bool = false) throws -> TextureResource {
-        let image = try makeImage(rgba: rgba, width: width, height: height, alpha: alpha)
+        let image = try Self.makeImage(rgba: rgba, width: width, height: height, alpha: alpha)
         let options = TextureResource.CreateOptions(semantic: isData ? .raw : .color, mipmapsMode: mipmaps ? .allocateAndGenerateAll : .none)
         return try TextureResource(image: image, withName: nil, options: options)
     }
 
-    private func makeImage(rgba: [UInt8], width: Int, height: Int, alpha: Bool) throws -> CGImage {
+    nonisolated private static func makeImage(rgba: [UInt8], width: Int, height: Int, alpha: Bool) throws -> CGImage {
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
@@ -6329,6 +6348,8 @@ final class PlaygroundScene {
         let settings = model.settings
         let env = environment
         let tilesText = ringsBuilt.sorted { $0.key > $1.key }.map { entry in "z\(entry.key): \(entry.value)" }.joined(separator: ", ")
+        let lateCauses = recorder.causes.sorted { $0.value.count > $1.value.count }.map { "; after \($0.key) \($0.value.count), longest \(f($0.value.longest, 0))" }.joined()
+        let jobText = jobTimes.sorted { $0.value.longest > $1.value.longest }.map { "\($0.key) \($0.value.count), \(f($0.value.sum / Double($0.value.count))), \(f($0.value.longest))" }.joined(separator: "; ")
         let worstSecond = recorder.worstWindowFPS.isFinite ? f(recorder.worstWindowFPS) : "-"
         let seasonText = env?.season.title ?? "-"
         let sunText = f(env?.sunElevation ?? 0, 0)
@@ -6371,6 +6392,8 @@ final class PlaygroundScene {
         Processor for the scene: \(stepText)
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)
+        Late frames: \(recorder.late.short) over 25 ms, \(recorder.late.long) over 50 ms, longest \(f(recorder.late.longest, 0)) ms\(lateCauses)
+        Jobs on the main thread (number, mean, longest ms): \(jobText)
         Memory: now \(f(model.memoryMB, 0)) MB, peak \(f(peakMemory, 0)) MB
         Thermal: now \(model.thermal), worst \(model.worstThermal)
         Triangles: \(model.triangles) (\(trianglesText)), terrain tiles built \(tilesText)

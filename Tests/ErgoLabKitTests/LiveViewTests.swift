@@ -1282,7 +1282,7 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         data.polygons = [OSMPolygon(landClass: .water, ring: [SIMD2(0, 0), SIMD2(1500, 0), SIMD2(1500, 40), SIMD2(0, 40), SIMD2(0, 0)])]
         let result = WaterMesh.build(data) { east, _ in 1000 - east * 0.2 }
         #expect(result.skipped == 0)
-        #expect(result.mesh.triangleCount > 100)
+        #expect(result.mesh.triangleCount == 2)          // (one plane)
         for position in result.mesh.positions {
             let ground = 1000 - Double(position.x) * 0.2
             #expect(abs(Double(position.y) - (ground + 0.35)) < 0.01)
@@ -1315,10 +1315,42 @@ private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         var data = OSMData()
         data.polygons = [OSMPolygon(landClass: .water, ring: [SIMD2(0, 0), SIMD2(1000, 0), SIMD2(1000, 600), SIMD2(0, 600), SIMD2(0, 0)])]
         let result = WaterMesh.build(data) { east, north in 600 + east * 0.1 + north * 0.05 }
-        #expect(result.mesh.triangleCount > 20)
+        // (All of it in one plane: no more triangles than the outline needs.)
+        #expect(result.mesh.triangleCount == 2)
+        #expect(result.mesh.positions.allSatisfy { abs(Double($0.y) - (600.35 + Double($0.x) * 0.1 - Double($0.z) * 0.05)) < 0.001 })
         #expect(WaterMesh.interiorLevel([SIMD2(0, 0), SIMD2(1000, 0), SIMD2(1000, 600), SIMD2(0, 600)]) { e, n in 600 + e * 0.1 + n * 0.05 } == nil)
         #expect(WaterMesh.interiorLevel([SIMD2(0, 0), SIMD2(1000, 0), SIMD2(1000, 600), SIMD2(0, 600)]) { _, _ in 640 } == 640)
         #expect(WaterMesh.interiorLevel([SIMD2(0, 0), SIMD2(1000, 0), SIMD2(1000, 600), SIMD2(0, 600)]) { _, _ in nil } == nil)
+    }
+
+    @Test func aSheetOfWaterHasFewTrianglesWhereItIsLevelAndLiesOnTheGroundEverywhere() {
+        // A river that falls slowly, with a step in the middle and a bump: small triangles there, large ones elsewhere.
+        func ground(_ e: Double, _ n: Double) -> Double { 500 - e * 0.004 - 3 / (1 + exp(-(e - 1000) / 40)) + 0.8 * exp(-((e - 300) * (e - 300) + (n - 50) * (n - 50)) / 1500) }
+        var data = OSMData()
+        data.polygons = [OSMPolygon(landClass: .water, ring: [SIMD2(0, 0), SIMD2(2000, 0), SIMD2(2000, 100), SIMD2(0, 100), SIMD2(0, 0)])]
+        let mesh = WaterMesh.build(data, heightAt: ground).mesh
+        // (Rough ground everywhere: nothing can be put together, all the small triangles are there.)
+        let all = WaterMesh.build(data) { e, n in ground(e, n) + 0.5 * sin(e * 1.7 + n * 2.3) }.mesh.triangleCount
+        #expect(all > 1000 && mesh.triangleCount < all / 2, "\(mesh.triangleCount) of \(all)")
+        var area: Float = 0, worst = 0.0
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let (a, b, c) = (mesh.positions[Int(mesh.indices[t])], mesh.positions[Int(mesh.indices[t + 1])], mesh.positions[Int(mesh.indices[t + 2])])
+            area += abs((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) / 2
+            for i in 0...6 { for j in 0...(6 - i) {
+                let p = a + (b - a) * (Float(i) / 6) + (c - a) * (Float(j) / 6)
+                // (3 cm of its own, and what the smallest triangles of 25 m cannot follow.)
+                worst = max(worst, abs(Double(p.y) - 0.35 - ground(Double(p.x), Double(-p.z))))
+            } }
+        }
+        #expect(worst < 0.03 + 0.12)
+        #expect(abs(area - 200_000) < 200)          // (no holes and nothing twice)
+        // No joint between a large triangle and small ones: no corner lies in the middle of an edge.
+        let corners = Set(mesh.positions.map { SIMD2($0.x, $0.z) })
+        let open = mesh.indices.indices.filter { n in
+            let a = mesh.positions[Int(mesh.indices[n])], b = mesh.positions[Int(mesh.indices[n % 3 == 2 ? n - 2 : n + 1])]
+            return corners.contains(SIMD2(a.x + b.x, a.z + b.z) / 2)
+        }
+        #expect(open.isEmpty)
     }
 
     @Test func waterDoesNotLieOnAHillside() {

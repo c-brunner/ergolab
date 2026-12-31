@@ -86,7 +86,14 @@ import Metal
     }
 
     #if canImport(Metal)
-    /// The last pass on a picture like the one of the app: 8 bits, sRGB.
+    /// The colours alone (in the app they belong to the pass before).
+    static let alone = """
+    fragment float4 alone(Corner in [[stage_in]], constant Params &p [[buffer(0)]], texture2d<float> picture [[texture(0)]]) {
+        return float4(graded(picture.read(uint2(in.position.xy)).rgb, in, p), 1);
+    }
+    """
+
+    /// The colours on a picture like the one of the app: 8 bits, sRGB.
     private static func graded(_ look: GradingLook, strength: Float = 1, width: Int, height: Int, _ pixels: [SIMD4<UInt8>]) throws -> [SIMD4<UInt8>]? {
         guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory, let queue = device.makeCommandQueue() else { return nil }
         let form = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: width, height: height, mipmapped: false)
@@ -95,10 +102,10 @@ import Metal
         let picture = try #require(device.makeTexture(descriptor: form)), target = try #require(device.makeTexture(descriptor: form))
         let area = MTLRegionMake2D(0, 0, width, height)
         pixels.withUnsafeBytes { picture.replace(region: area, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: width * 4) }
-        let library = try device.makeLibrary(source: PictureShader.source(of: .grade), options: nil)
+        let library = try device.makeLibrary(source: PictureShader.common + ColourGrading.source + Self.alone, options: nil)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
-        descriptor.fragmentFunction = library.makeFunction(name: PictureShader.Pass.grade.rawValue)
+        descriptor.fragmentFunction = library.makeFunction(name: "alone")
         descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target

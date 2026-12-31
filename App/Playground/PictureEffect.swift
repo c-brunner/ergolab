@@ -43,10 +43,10 @@ final class PictureState: Sendable {
     }
 }
 
-/// Runs the passes of `PictureShader` on the finished picture: contact shadows (half size), sun rays (quarter size), both put on the picture, then the blur and the
-/// colours. The passes are compiled on another thread, each by itself: until they are there, and where one cannot be made, the picture goes on without them.
+/// Runs the passes of `PictureShader` on the finished picture: contact shadows (half size), sun rays (quarter size), both put on the picture, then the blur. The last
+/// of them grades the colours too. The passes are compiled on another thread, each by itself: until they are there, and where one cannot be made, the picture goes on without them.
 struct PictureEffect: PostProcessEffect {
-    private struct Targets: @unchecked Sendable { let contact, rays, raysSoft: any MTLTexture, whole: [any MTLTexture] }
+    private struct Targets: @unchecked Sendable { let contact, rays, raysSoft: any MTLTexture, whole: any MTLTexture }
 
     let state: PictureState
     private let kitchen = Kitchen()
@@ -58,8 +58,10 @@ struct PictureEffect: PostProcessEffect {
         let source = context.sourceColorTexture, target = context.targetColorTexture, depth = context.sourceDepthTexture
         kitchen.start(device: context.device, format: target.pixelFormat, state: state)
         let pipelines = kitchen.pipelines, features = state.features
+        let grades = features.contains(.grading), isBlurred = features.contains(.blur) && MotionBlur.isBuilt && state.params.blur.x > 0
+        // (A pass that is not there yet does without the colours.)
         guard let finish = pipelines[.finish] else { return Self.copy(source, to: target, context.commandBuffer) }
-        if targets?.whole.first?.width != target.width || targets?.whole.first?.height != target.height {
+        if targets?.whole.width != target.width || targets?.whole.height != target.height {
             targets = Self.targets(device: context.device, width: target.width, height: target.height, format: target.pixelFormat)
         }
         guard let targets else { return Self.copy(source, to: target, context.commandBuffer) }
@@ -85,16 +87,10 @@ struct PictureEffect: PostProcessEffect {
             pass(soft, into: targets.raysSoft, [targets.rays])
         } else { params.rays.x = 0 }
         // The last pass of all draws into the picture itself.
-        var after: [(any MTLRenderPipelineState, needsDepth: Bool)] = []
-        if features.contains(.blur), MotionBlur.isBuilt, params.blur.x > 0, let blur = pipelines[.blur] { after.append((blur, true)) }
-        if features.contains(.grading), let grade = pipelines[.grade] { after.append((grade, false)) }
-        var picture = after.isEmpty ? target : targets.whole[0]
-        pass(finish, into: picture, [depth, source, targets.contact, targets.raysSoft])
-        for (n, one) in after.enumerated() {
-            let next = n == after.count - 1 ? target : targets.whole[(n + 1) % 2]
-            pass(one.0, into: next, one.needsDepth ? [depth, picture] : [picture])
-            picture = next
-        }
+        let blur = isBlurred ? (grades ? pipelines[.blurGraded] : nil) ?? pipelines[.blur] : nil
+        let first = blur == nil && grades ? pipelines[.finishGraded] ?? finish : finish
+        pass(first, into: blur == nil ? target : targets.whole, [depth, source, targets.contact, targets.raysSoft])
+        if let blur { pass(blur, into: target, [depth, targets.whole]) }
     }
 
     private static func copy(_ source: any MTLTexture, to target: any MTLTexture, _ buffer: any MTLCommandBuffer) {
@@ -135,7 +131,7 @@ struct PictureEffect: PostProcessEffect {
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let contact = texture(2, .rgba8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let first = texture(1, format), let second = texture(1, format) else { return nil }
-        return Targets(contact: contact, rays: rays, raysSoft: raysSoft, whole: [first, second])
+        guard let contact = texture(2, .rgba8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let whole = texture(1, format) else { return nil }
+        return Targets(contact: contact, rays: rays, raysSoft: raysSoft, whole: whole)
     }
 }

@@ -46,6 +46,8 @@ final class MirrorRender {
     private var next = 0, isDrawing = false, wait = 0.0, search = 0.0, looksWithout = 0, lake: LakeBoats.Lake?, shown: Shown?, serial = 0
     private var lastCamera = matrix_identity_float4x4
     private(set) var problem: String?
+    /// Is told how long the main thread has worked on a picture (ms).
+    var onWork: ((Double) -> Void)?
     private var time = (sum: 0.0, longest: 0.0, frames: 0, pictures: 0), drawTime = (sum: 0.0, longest: 0.0), renderTime = 0.0, timeText = ""
 
     /// (Not inside the update of a frame: RealityKit refuses that.)
@@ -133,6 +135,7 @@ final class MirrorRender {
             draw(view, stage)
             let ms = (CACurrentMediaTime() - began) * 1000
             drawTime = (drawTime.sum + ms, max(drawTime.longest, ms))
+            onWork?(ms)
         }
     }
 
