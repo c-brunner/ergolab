@@ -837,7 +837,8 @@ final class PlaygroundScene {
                                           latitude: frame.origin.latitude, weather: settings.weather)
         self.environment = environment
         shadowShare = settings.hasShadows ? SunLight.shadowShare(environment: environment) : 0
-        let wanted = SurfaceFinish(settings.render)
+        var wanted = SurfaceFinish(settings.render)
+        if !SnowGlow.shows(environment) { wanted.remove(.snowGlow) }
         let wet = settings.render.contains(.mirror) && settings.weather.precipitation == .rain
         if wanted != finish || wet != roadMirrors {
             // (The parts of the finish are in the shader graphs themselves.)
@@ -1289,7 +1290,7 @@ final class PlaygroundScene {
         if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
         let ragged = look.surface.isNatural
         guard let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true, alpha: ragged) else { return nil }
-        if let detailed = detailedRoad(look.surface, texture, band: key.band) {
+        if let detailed = detailedRoad(look.surface, texture, band: key.band, snowy: look.snowy) {
             roadMaterials[key] = detailed
             return detailed
         }
@@ -1894,6 +1895,12 @@ final class PlaygroundScene {
         try set(.finishWet, .float(model.settings.weather.precipitation == .rain ? 1 : 0))
         try set(.finishSnow, .float(environment.season == .winter ? 1 : 0))
         try set(.finishKind, .float(kind))
+        if finish.contains(.snowGlow) {
+            let snow = SnowGlow.levels(environment)
+            try set(.finishSnowShade, .simd3Float(snow.shade))
+            try set(.finishSnowSun, .simd3Float(snow.sun))
+            try set(.finishSnowFrom, .float(SnowGlow.lowest(environment)))
+        }
     }
 
     private func setCloudShade(on material: inout ShaderGraphMaterial) throws {
@@ -5461,11 +5468,11 @@ final class PlaygroundScene {
     }
 
     /// The material of a road with chippings, cracks and rings of the rain over its picture; `nil` when it is switched off, not there yet or does not suit.
-    private func detailedRoad(_ surface: RoadSurface, _ texture: TextureResource, band: Int) -> (any Material)? {
+    private func detailedRoad(_ surface: RoadSurface, _ texture: TextureResource, band: Int, snowy: Bool) -> (any Material)? {
         guard model.settings.roadDetail, let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
-        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds.)
+        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds and the light in trodden snow.)
         let suits = RoadDetail.suits(surface)
-        guard suits || (cloudShadeAmount > 0 && shadowShare == 0) else { return nil }
+        guard suits || ((cloudShadeAmount > 0 || (snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
         guard var material = !suits ? raggedRoad : shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit else { return nil }
         let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface) * clear : .zero
         func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }

@@ -24,7 +24,10 @@ public struct SurfaceFinish: OptionSet, Sendable, Hashable {
 
     /// The values that the app sets on every material with a finish: the direction to the sun, the colour of its light (linear, black = no sun), how wet it is, how much
     /// snow there is (winter), both 0 ... 1, and what kind of surface it is (`RoadSurface.finishCode`; ground: 0).
-    public enum Input: String, CaseIterable, Sendable { case finishSun, finishLight, finishWet, finishSnow, finishKind }
+    public enum Input: String, CaseIterable, Sendable { case finishSun, finishLight, finishWet, finishSnow, finishKind
+        /// For `SnowGlow`: the colours of snow in shade and what the sun adds (sRGB numbers), and the height from which there can be snow (m).
+        case finishSnowShade, finishSnowSun, finishSnowFrom
+    }
 
     static func declarations(_ finish: SurfaceFinish) -> String {
         finish.isEmpty ? "" : """
@@ -33,6 +36,9 @@ public struct SurfaceFinish: OptionSet, Sendable, Hashable {
                 float inputs:finishWet = 0
                 float inputs:finishSnow = 0
                 float inputs:finishKind = 0
+                float3 inputs:finishSnowShade = (1, 1, 1)
+                float3 inputs:finishSnowSun = (0, 0, 0)
+                float inputs:finishSnowFrom = \(SnowGlow.never)
 
         """
     }

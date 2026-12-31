@@ -186,9 +186,13 @@ public enum GroundGraph {
         let factor = b.times(b.clamp(b.plus(b.times(sum, strength), 1), 0.15, 2), light)
         var clear = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> " + texture(.base, at: place, wraps: false, anisotropy: 8)]),
                                                        "float in2 -> \(factor)"])
+        var split: (sun: String, glow: String)?
         if !finish.isEmpty {
             let grass = b.clamp(kind, 0, 1), loose = b.clamp(b.times(kind, -1), 0, 1)
-            clear = finish.apply(&b, colour: clear, at: .init(kind: .ground, world: position, eye: eye, away: away, grass: grass, loose: loose, rockEast: mask.g, rockNorth: mask.b, root: materialPath))
+            let place = SurfaceFinish.Place(kind: .ground, world: position, eye: eye, away: away, grass: grass, loose: loose, rockEast: mask.g, rockNorth: mask.b, root: materialPath), before = clear
+            clear = finish.apply(&b, colour: clear, at: place)
+            // (There is no fog and no fresh snow in the lit form, so nothing comes after this.)
+            if lit, finish.contains(.snowGlow) { split = SnowGlow.split(&b, clear, before: before, glow: path(.glow), at: place) }
         }
         // Fog like on the things that stand on the ground (`SkyConditions.objectHaze`), mixed as sRGB numbers like there. A part of it is in the picture.
         let closed = b.number("ND_exp_float", ["float in -> " + b.times(b.number("ND_divide_float", ["float in1 -> \(away)", "float in2 -> \(path(.fogLength))"]), -1)])
@@ -212,7 +216,7 @@ public enum GroundGraph {
         let surface: String
         if lit {
             let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(colour)", "float in2 -> \(path(.glow))"])
-            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(colour)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
+            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(split?.sun ?? colour)", "color3f emissiveColor -> \(split?.glow ?? glow)", "float roughness = 1",
                                                                                 "float metallic = 0", "float specular = 0"]) + "out"
         } else {
             surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(colour)", "bool applyPostProcessToneMap = 1"]) + "out"

@@ -96,7 +96,8 @@ public enum RoadGraph {
         let factor = b.times(b.times(b.clamp(b.plus(sum, 1), 0.2, 2), path(.light)), b.cloudShade(x: place.x, z: place.z, clouds: path(.clouds), shade: path(.shade)))
         var colour = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(picture)"]), "float in2 -> \(factor)"])
 
-        colour = finish.apply(&b, colour: colour, at: .init(kind: .road, world: place, eye: eye, away: away, root: materialPath))
+        let before = colour, spot = SurfaceFinish.Place(kind: .road, world: place, eye: eye, away: away, root: materialPath)
+        colour = finish.apply(&b, colour: colour, at: spot)
 
         if mirrors { colour = ReflectionGraph.wetRoad(&b, over: colour, place: place) }
 
@@ -128,7 +129,8 @@ public enum RoadGraph {
         let surface: String
         if lit {
             let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(wet)", "float in2 -> \(path(.glow))"])
-            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(wet)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
+            let split = finish.contains(.snowGlow) ? SnowGlow.split(&b, wet, before: before, glow: path(.glow), at: spot) : (sun: wet, glow: glow)
+            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(split.sun)", "color3f emissiveColor -> \(split.glow)", "float roughness = 1",
                                                                                 "float metallic = 0", "float specular = 0"]) + "out"
         } else {
             surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(wet)", "bool applyPostProcessToneMap = 1"] + cut) + "out"
