@@ -489,6 +489,11 @@ final class PlaygroundScene {
     private var mirrorProblem: String?
     private var mirrorSky: (sky: TextureResource, clouds: TextureResource?)?
     private var waterMaterials: [Int: any Material] = [:]
+    /// The land in the mirror of the lakes (render feature `mirror`; the old test switch shows the sky only).
+    private var landMirror: MirrorRender?, landMirrorMaking = false
+    /// The sky in the wet road is a part of its shader graph.
+    private var roadMirrors = false
+    private var hasMirror: Bool { model.settings.reflections || model.settings.render.contains(.mirror) }
     /// The full colours of the table alone (one row): the meshes point at other rows when shadows are on.
     private var mirrorColours: TextureResource?
     /// Whether the view has them switched on (set only on a change: a new effect compiles its shader again).
@@ -833,8 +838,10 @@ final class PlaygroundScene {
         self.environment = environment
         shadowShare = settings.hasShadows ? SunLight.shadowShare(environment: environment) : 0
         let wanted = SurfaceFinish(settings.render)
-        if wanted != finish {
+        let wet = settings.render.contains(.mirror) && settings.weather.precipitation == .rain
+        if wanted != finish || wet != roadMirrors {
             // (The parts of the finish are in the shader graphs themselves.)
+            roadMirrors = wet
             finish = wanted
             (groundMaterials, roadGraphs, raggedRoad, groundProblem, roadProblem) = (nil, nil, nil, nil, nil)
         }
@@ -842,6 +849,7 @@ final class PlaygroundScene {
         for entity in terrainEntities.values { entity.removeFromParent() }
         for entity in waterEntities.values { entity.removeFromParent() }
         waterEntities = [:]
+        landMirror?.clear()
         for entity in streamEntities.values { entity.removeFromParent() }
         streamEntities = [:]
         for piece in grassPieces.values { piece.entity?.removeFromParent() }
@@ -985,7 +993,7 @@ final class PlaygroundScene {
         mirrorSky = nil
         waterMaterials = [:]
         streamMaterials = [:]
-        if settings.reflections { loadMirror() }
+        if hasMirror { loadMirror() }
         if let texture = try? makeTexture(rgba: skyPixels, width: 1024, height: 384, mipmaps: false) {
             mirrorSky = (texture, nil)
             var material = UnlitMaterial()
@@ -1034,7 +1042,7 @@ final class PlaygroundScene {
         // see `descriptor(_:name:shaded:)`), the time of day from the same factor as the ground and the road.
         if let texture = try? makeTexture(rgba: colourTable(environment),
                                           width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
-            mirrorColours = settings.reflections ? try? makeTexture(rgba: Array(colourTable(environment).prefix(ObjectPalette.count * 4)),
+            mirrorColours = hasMirror ? try? makeTexture(rgba: Array(colourTable(environment).prefix(ObjectPalette.count * 4)),
                                                                        width: ObjectPalette.count, height: 1, mipmaps: false) : nil
             objectMaterial = objectTableMaterial(environment) ?? objectSurface(texture: texture)
             if let figureTexture = try? makeTexture(rgba: ObjectPalette.figureShadedRGBA(season: environment.season, factor: 1 - 0.45 * NightSky.stars(sunElevation: environment.sunElevation)), width: ObjectPalette.count, height: ObjectPalette.shadeRows, mipmaps: false) {
@@ -1152,14 +1160,18 @@ final class PlaygroundScene {
                 mirrorProblem = String(describing: error)
             }
             mirrorLoading = false
-            if mirror != nil, model.settings.reflections { rebuildAll() }
+            if mirror != nil, hasMirror { rebuildAll() }
         }
     }
 
     /// The mirror material over a texture for a fog band; `nil` when it is switched off or cannot be used.
     private func mirrorMaterial(_ look: ReflectionGraph.Look, base: TextureResource, light: Float, band: Int) -> (any Material)? {
-        guard model.settings.reflections, var material = mirror, let mirrorSky else { return nil }
-        let fogged = environment?.sky.hasObjectHaze == true && band < hazeAmounts.count
+        guard hasMirror, var material = mirror, let mirrorSky, let environment else { return nil }
+        let isFeature = model.settings.render.contains(.mirror), isWater = look == .water
+        // (Ice does not mirror like water.)
+        if isFeature, isWater, !WaterMirror.isOpen(season: environment.season) { return nil }
+        let ripple = isFeature && isWater ? WaterMirror.ripple(cloudCover: environment.sky.cloudCover, precipitation: model.settings.weather.precipitation, isStorm: model.settings.weather.hasLightning) : look.ripple
+        let fogged = environment.sky.hasObjectHaze && band < hazeAmounts.count
         func set(_ input: ReflectionGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
         do {
             try set(.base, .textureResource(base))
@@ -1169,7 +1181,8 @@ final class PlaygroundScene {
             try set(.cloudTurn, .float(Float(cloudAngle / (2 * .pi))))
             try set(.tint, .float(look.tint * light))
             try set(.strength, .float(look.strength))
-            try set(.ripple, .float(look.ripple))
+            try set(.ripple, .float(ripple))
+            try set(.land, .textureResource(mirrorSky.sky))          // (until there is one)
             try set(.rippleScale, .float(look.rippleScale))
             try set(.puddles, .float(look.puddles))
             try set(.haze, .float(fogged ? hazeAmounts[band] : 0))
@@ -1181,9 +1194,35 @@ final class PlaygroundScene {
         return material
     }
 
+    /// The land on its head in the nearest lake. Not on ice, and not in thick fog, where there is no land to be seen.
+    private func updateMirror(dt: Double) {
+        guard model.settings.render.contains(.mirror), mirror != nil, mirrorProblem == nil, isShown, let environment, let skyNormalMaterial,
+              WaterMirror.isOpen(season: environment.season), environment.sky.fog < 0.6 else {
+            landMirror = nil
+            return
+        }
+        if landMirror == nil, !landMirrorMaking {
+            landMirrorMaking = true
+            Task {
+                do { landMirror = try MirrorRender() } catch { mirrorProblem = String(describing: error) }
+                landMirrorMaking = false
+            }
+        }
+        let clouds = cloudSky.isEnabled ? cloudNormalMaterial : nil
+        landMirror?.step(.init(camera: camera, fieldOfView: camera.camera.fieldOfViewInDegrees, lakes: { [self] in ringLakes.keys.sorted().flatMap { ringLakes[$0] ?? [] } },
+                               ground: terrainRoot, scenery: sceneryRoot,
+                               left: { [self] in Set((Array(waterEntities.values) + Array(streamEntities.values)).map { ObjectIdentifier($0) } + grassPieces.values.compactMap(\.entity).map { ObjectIdentifier($0) }) },
+                               skies: [(sky, skyNormalMaterial)] + (clouds.map { [(cloudSky, $0)] } ?? []), sun: shadowShare > 0 ? sun : nil, skyLight: surfacesLit ? skyLight : nil, water: Array(waterEntities.values)), dt: dt)
+    }
+
     /// Water for a fog band: with the sky in it, or the plain colour of the table.
     private func waterMaterial(band: Int) -> (any Material)? {
-        if let cached = waterMaterials[band] { return cached }
+        if let cached = waterMaterials[band] {
+            // (The newest picture of the land: a lake that changes its band would show none for a moment.)
+            guard let landMirror, var material = cached as? ShaderGraphMaterial else { return cached }
+            landMirror.put(on: &material)
+            return material
+        }
         let plain = environment?.sky.hasObjectHaze == true && band < hazeObjectMaterials.count ? hazeObjectMaterials[band] : objectMaterial
         let material = mirrorColours.flatMap { mirrorMaterial(.water, base: $0, light: 1, band: band) } ?? plain
         waterMaterials[band] = material
@@ -1200,7 +1239,7 @@ final class PlaygroundScene {
             try? makeTexture(rgba: pixels, width: StreamTexture.width, height: StreamTexture.height, mipmaps: true)
         }
         var material: (any Material)?
-        if model.settings.reflections, let plain = texture(pixels) { material = mirrorMaterial(.water, base: plain, light: SunLight.linear(light), band: key) }
+        if hasMirror, let plain = texture(pixels) { material = mirrorMaterial(.water, base: plain, light: SunLight.linear(light), band: key) }
         if material == nil, let texture = texture(isFogged ? HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) : pixels) {
             material = groundMaterial(tint: light, texture: .init(texture))
         }
@@ -1241,7 +1280,7 @@ final class PlaygroundScene {
             : RoadTextureBaker.bake(surface: look.surface, width: width, height: height, snowy: look.snowy, season: environment.season,
                                      wet: model.settings.weather.precipitation == .rain)
         pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
-        if model.settings.weather.precipitation == .rain, !look.surface.isNatural,
+        if model.settings.weather.precipitation == .rain, !look.surface.isNatural, !(roadMirrors && model.settings.roadDetail),
            let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true),
            let material = mirrorMaterial(.wetRoad, base: texture, light: SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)), band: key.band) {
             roadMaterials[key] = material
@@ -3891,6 +3930,7 @@ final class PlaygroundScene {
         updateConfetti(from: distanceBefore, dt: dt)
         updateFinishCrowd(dt: dt)
         for group in groups { group.step(dt) }
+        updateMirror(dt: dt)
 
         metricsClock += dt
         if metricsClock >= 0.5 {
@@ -5402,15 +5442,15 @@ final class PlaygroundScene {
     private func loadRoadMaterials() {
         guard roadGraphs == nil, roadLoadingSince == nil, roadProblem == nil else { return }
         roadLoadingSince = Date()
-        let finish = finish
+        let finish = finish, mirrors = roadMirrors
         Task {
             do {
                 let pixels = await Task.detached { RoadDetail.pattern() }.value
-                let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(finish: finish).utf8))
-                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true, finish: finish).utf8))
+                let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(finish: finish, mirrors: mirrors).utf8))
+                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true, finish: finish, mirrors: mirrors).utf8))
                 let ragged = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(ragged: true, finish: finish).utf8))
                 // (Another finish was chosen meanwhile.)
-                guard finish == self.finish else { roadLoadingSince = nil; return loadRoadMaterials() }
+                guard finish == self.finish, mirrors == roadMirrors else { roadLoadingSince = nil; return loadRoadMaterials() }
                 raggedRoad = ragged
                 roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
                 roadGraphs = (unlit, lit)
@@ -5440,11 +5480,22 @@ final class PlaygroundScene {
             if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
             try setFinish(on: &material, kind: surface.finishCode)
             try setCloudShade(on: &material)
+            if roadMirrors, suits { try setWetSky(on: &material) }
             return material
         } catch {
             roadProblem = String(describing: error)
             return nil
         }
+    }
+
+    /// The pictures of the sky for a wet road with its details.
+    private func setWetSky(on material: inout ShaderGraphMaterial) throws {
+        guard let mirrorSky else { return }
+        func set(_ input: ReflectionGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: ReflectionGraph.wetRoadPrefix + input.rawValue, value: value) }
+        try set(.sky, .textureResource(mirrorSky.sky))
+        try set(.clouds, .textureResource(mirrorSky.clouds ?? mirrorSky.sky))
+        try set(.cloudShare, .float(mirrorSky.clouds == nil ? 0 : 1))
+        try set(.cloudTurn, .float(Float(cloudAngle / (2 * .pi))))
     }
 
     // MARK: The ground from close by
@@ -6037,7 +6088,7 @@ final class PlaygroundScene {
         Season: \(seasonText) (setting \(settings.season.title)), sun \(sunText) deg, time \(settings.time.title), weather \(settings.weather.title)
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
-        Sky in water: \(settings.reflections ? (mirrorProblem ?? (mirror == nil ? "loading" : "on")) : "off")
+        Sky in water: \(hasMirror ? (mirrorProblem ?? (mirror == nil ? "loading" : landMirror?.report ?? "on")) : "off")
         Ground detail: \(settings.groundDetail ? (groundProblem ?? (groundMaterials == nil ? "loading" : "on")) : "off")
         Road: \(settings.roadDetail ? (roadProblem ?? (roadGraphs == nil ? "loading" : "chippings and cracks")) : "plain")
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")

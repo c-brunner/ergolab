@@ -66,8 +66,8 @@ public enum RoadGraph {
     /// Metres between two drops of a layer, and how many rings a place has in a second.
     static let drops: [(cell: Float, rate: Float, shift: Float)] = [(0.42, 1.7, 0), (0.31, 2.1, 17.3), (0.55, 1.4, 41.9)]
 
-    /// `ragged`: for natural paths, whose edges are cut out by the alpha of the picture.
-    public static func usda(lit: Bool = false, ragged: Bool = false, finish: SurfaceFinish = []) -> String {
+    /// `ragged`: for natural paths, whose edges are cut out by the alpha of the picture. `mirrors`: a wet road with the sky in it (`ReflectionGraph.wetRoad`)
+    public static func usda(lit: Bool = false, ragged: Bool = false, finish: SurfaceFinish = [], mirrors: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         func path(_ i: Input) -> String { "\(materialPath).inputs:\(i.rawValue)" }
         func pair(_ x: String, _ y: String) -> String { b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(x)", "float in2 -> \(y)"]) + "out" }
@@ -97,6 +97,8 @@ public enum RoadGraph {
         var colour = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(picture)"]), "float in2 -> \(factor)"])
 
         colour = finish.apply(&b, colour: colour, at: .init(kind: .road, world: place, eye: eye, away: away, root: materialPath))
+
+        if mirrors { colour = ReflectionGraph.wetRoad(&b, over: colour, place: place) }
 
         // Rings of the rain: in every cell of a grid one drop falls again and again, each time at another place, and its ring widens and fades.
         let time = b.number("ND_time_float", [])
@@ -153,7 +155,7 @@ public enum RoadGraph {
                 float inputs:glow = 1
                 asset inputs:clouds
                 float inputs:shade = 0
-        \(SurfaceFinish.declarations(finish))        token outputs:mtlx:surface.connect = <\(surface)>
+        \(SurfaceFinish.declarations(finish))\(mirrors ? ReflectionGraph.wetRoadDeclarations : "")        token outputs:mtlx:surface.connect = <\(surface)>
 
         \(b.nodes.joined(separator: "\n\n"))
             }

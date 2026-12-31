@@ -8,7 +8,7 @@ import Foundation
 /// and the clouds (the textures of the two domes, `SkyDomeMesh`) have there, and mixes it with the colour of the surface: little when looking
 /// down, nearly everything along the surface.
 ///
-/// Mountains, trees and houses are not in the mirror: only the sky is.
+/// Mountains, trees and houses come from a second picture (`WaterMirror`, only on the lake whose level is `landLevel`); everywhere else only the sky is in the mirror.
 public enum ReflectionGraph {
     public static let materialPath = "/Root/Mirror"
 
@@ -24,11 +24,15 @@ public enum ReflectionGraph {
         case cloudTurn, cloudShare
         /// Fog of the distance band.
         case haze, hazeColour
+        /// The land above the lake (`WaterMirror.View`): its picture (with the sky behind it), whether there is one, the level of the lake, the mirrored eye, and the
+        /// rows that turn a direction from there into a place of the picture.
+        case land, landShare, landLevel, landEye, landX, landY, landW
 
         var type: String {
             switch self {
-            case .base, .sky, .clouds: return "asset"
+            case .base, .sky, .clouds, .land: return "asset"
             case .hazeColour: return "color3f"
+            case .landEye, .landX, .landY, .landW: return "float3"
             default: return "float"
             }
         }
@@ -53,6 +57,8 @@ public enum ReflectionGraph {
         /// The path of the material.
         var root = ReflectionGraph.materialPath
         var nodes: [String] = []
+        /// Before the names of the inputs of the mirror, in a material that has others of these names.
+        var prefix = ""
 
         init(root: String = ReflectionGraph.materialPath) { self.root = root }
 
@@ -91,7 +97,7 @@ public enum ReflectionGraph {
             return (node + "outx", node + "outy", node + "outz")
         }
         mutating func texture(_ input: Input, at coordinate: String?, wraps: Bool, mipmaps: Bool) -> String {
-            var inputs = ["asset file -> \(ReflectionGraph.path(input))", "string u_wrap_mode = \"\(wraps ? "repeat" : "clamp_to_edge")\"",
+            var inputs = ["asset file -> \(root).inputs:\(prefix)\(input.rawValue)", "string u_wrap_mode = \"\(wraps ? "repeat" : "clamp_to_edge")\"",
                           "string v_wrap_mode = \"\(input == .base ? "repeat" : "clamp_to_edge")\"", "string mip_filter = \"\(mipmaps ? "linear" : "none")\""]
             if input == .base { inputs.append("int max_anisotropy = 8") }
             if let coordinate { inputs.append("float2 texcoord -> \(coordinate)") }
@@ -101,10 +107,41 @@ public enum ReflectionGraph {
 
     private static func path(_ input: Input) -> String { "\(materialPath).inputs:\(input.rawValue)" }
 
-    /// The USD text (`.usda`) of the material at `materialPath`.
-    public static func usda() -> String {
-        var b = Builder()
-        func input(_ i: Input) -> String { path(i) }
+    /// The land with the sky behind it. The mirrored line of sight (with its ripples) is followed for a while and the place it reaches is looked up in the picture of the mirrored
+    /// camera: without ripples that is the same place of the picture however far it is followed, so the foot of a tree stays at the shore.
+    /// Far away the ripples are smaller than a pixel. There only their mean is left: the picture is drawn out upwards (one sees the sides of the waves that
+    /// face the eye), by four looks one above the other.
+    private static func land(_ b: inout Builder, over sky: String, place: (x: String, y: String, z: String), ray: (x: String, y: String, z: String)) -> String {
+        func vector(_ x: String, _ y: String, _ z: String) -> String { b.vector("ND_combine3_vector3", ["float in1 -> \(x)", "float in2 -> \(y)", "float in3 -> \(z)"]) }
+        func dot(_ p: String, _ row: Input) -> String { b.number("ND_dotproduct_vector3", ["float3 in1 -> \(p)", "float3 in2 -> \(path(row))"]) }
+        let eye = b.parts(path(.landEye))
+        let fromEye = vector(b.minus(place.x, eye.x), b.minus(place.y, eye.y), b.minus(place.z, eye.z))
+        let away = b.number("ND_magnitude_vector3", ["float3 in -> \(fromEye)"]), on = b.clamp(b.times(away, 0.5), 2, 200)
+        let reached = b.vector("ND_add_vector3", ["float3 in1 -> \(fromEye)", "float3 in2 -> " + vector(b.times(ray.x, on), b.times(ray.y, on), b.times(ray.z, on))])
+        // One look stands for this much of the ripples' slope; near the eye they are seen one by one.
+        let far = b.number("ND_smoothstep_float", ["float in -> \(away)", "float low = 15", "float high = 150"])
+        let rise = b.times(b.times(b.times(path(.ripple), far), 0.55), on)
+        var sum = ""
+        for (n, weight) in [Float(0.4), 0.3, 0.2, 0.1].enumerated() {
+            let q = n == 0 ? reached : b.vector("ND_add_vector3", ["float3 in1 -> \(reached)", "float3 in2 -> " + b.vector("ND_combine3_vector3", ["float in1 = 0", "float in2 -> " + b.times(rise, Float(n)), "float in3 = 0"])])
+            let w = b.number("ND_max_float", ["float in1 -> " + dot(q, .landW), "float in2 = 0.001"])
+            // (The nodes count the rows of a picture from the top, the projection from the bottom.)
+            func half(_ row: Input, _ sign: Float) -> String { b.plus(b.times(b.number("ND_divide_float", ["float in1 -> " + dot(q, row), "float in2 -> \(w)"]), sign / 2), 0.5) }
+            let at = b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> " + half(.landX, 1), "float in2 -> " + half(.landY, -1)]) + "out"
+            let look = b.add("ND_RealityKitTexture2D_color4", [("color4f", "out")], ["asset file -> \(path(.land))", "string mip_filter = \"none\"", "float2 texcoord -> \(at)"]) + "out"
+            let part = b.add("ND_multiply_color4FA", [("color4f", "out")], ["color4f in1 -> \(look)", "float in2 = \(weight)"]) + "out"
+            sum = n == 0 ? part : b.add("ND_add_color4", [("color4f", "out")], ["color4f in1 -> \(sum)", "color4f in2 -> \(part)"]) + "out"
+        }
+        // Only on the lake that the picture was made for.
+        let isLevel = b.number("ND_ifgreater_float", ["float value1 -> " + b.number("ND_absval_float", ["float in -> " + b.minus(place.y, path(.landLevel))]), "float value2 = 0.02",
+                                                      "float in1 = 0", "float in2 -> \(path(.landShare))"])
+        return b.colour("ND_mix_color3", ["color3f fg -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(sum)"]), "color3f bg -> \(sky)", "float mix -> \(isLevel)"])
+    }
+
+    /// The sky as a flat wet surface at `place` shows it, how much of it (0 ... 1), and the mirrored line of sight. The material of the builder has the inputs for it.
+    private static func mirroredSky(_ b: inout Builder, place: (x: String, y: String, z: String)) -> (sky: String, share: String, ray: (x: String, y: String, z: String)) {
+        let root = "\(b.root).inputs:\(b.prefix)"
+        func input(_ i: Input) -> String { root + i.rawValue }
         // The line of sight, from the surface to the eye (turned that way round whatever the node gives: the surfaces are seen from above).
         let sight = b.parts(b.vector("ND_normalize_vector3", ["float3 in -> " + b.vector("ND_realitykit_viewdirection_vector3", ["string space = \"world\""])]))
         let up = b.number("ND_sign_float", ["float in -> \(sight.y)"])
@@ -112,7 +149,6 @@ public enum ReflectionGraph {
         let vy = b.number("ND_max_float", ["float in1 -> " + b.times(sight.y, up), "float in2 = 0.002"])
 
         // Ripples: a noise in the plane that changes with time. Far away, seen flat, they average out (and would flicker).
-        let place = b.parts(b.vector("ND_position_vector3", ["string space = \"object\""]))
         let time = b.times(b.number("ND_time_float", []), 0.8)
         let wave = b.parts(b.vector("ND_noise3d_vector3", ["float3 position -> " + b.vector("ND_combine3_vector3", [
             "float in1 -> " + b.times(place.x, input(.rippleScale)), "float in2 -> \(time)", "float in3 -> " + b.times(place.z, input(.rippleScale))])]))
@@ -146,10 +182,40 @@ public enum ReflectionGraph {
         let puddle = b.number("ND_smoothstep_float", ["float in -> \(spots)", "float low = -0.1", "float high = 0.25"])
         let dry = b.times(b.plus(b.times(puddle, -1), 1), input(.puddles))
         let share = b.times(mirrored, b.plus(b.times(dry, -1), 1))
+        return (above, share, (rx, ry, rz))
+    }
 
+    /// The sky on a wet road, over the colour that the road has (`RoadGraph`). `wetRoadDeclarations`: the values it needs; the app sets the pictures of the sky.
+    static func wetRoad(_ b: inout Builder, over colour: String, place: (x: String, y: String, z: String)) -> String {
+        b.prefix = wetRoadPrefix
+        defer { b.prefix = "" }
+        let mirror = mirroredSky(&b, place: place)
+        return b.colour("ND_mix_color3", ["color3f fg -> \(mirror.sky)", "color3f bg -> \(colour)", "float mix -> \(mirror.share)"])
+    }
+
+    public static let wetRoadPrefix = "wet_"
+    static let wetRoadDeclarations = """
+                asset inputs:\(wetRoadPrefix)sky
+                asset inputs:\(wetRoadPrefix)clouds
+                float inputs:\(wetRoadPrefix)cloudTurn = 0
+                float inputs:\(wetRoadPrefix)cloudShare = 0
+                float inputs:\(wetRoadPrefix)strength = \(Look.wetRoad.strength)
+                float inputs:\(wetRoadPrefix)ripple = \(Look.wetRoad.ripple)
+                float inputs:\(wetRoadPrefix)rippleScale = \(Look.wetRoad.rippleScale)
+                float inputs:\(wetRoadPrefix)puddles = \(Look.wetRoad.puddles)
+
+        """
+
+    /// The USD text (`.usda`) of the material at `materialPath`.
+    public static func usda() -> String {
+        var b = Builder()
+        func input(_ i: Input) -> String { path(i) }
+        let place = b.parts(b.vector("ND_position_vector3", ["string space = \"object\""]))
+        let seen = mirroredSky(&b, place: place)
+        let mirror = land(&b, over: seen.sky, place: place, ray: seen.ray)
         let base = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> " + b.texture(.base, at: nil, wraps: true, mipmaps: true)]),
                                                      "float in2 -> \(input(.tint))"])
-        let surface = b.colour("ND_mix_color3", ["color3f fg -> \(above)", "color3f bg -> \(base)", "float mix -> \(share)"])
+        let surface = b.colour("ND_mix_color3", ["color3f fg -> \(mirror)", "color3f bg -> \(base)", "float mix -> \(seen.share)"])
         let hazy = b.colour("ND_mix_color3", ["color3f fg -> \(input(.hazeColour))", "color3f bg -> \(surface)", "float mix -> \(input(.haze))"])
         let out = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(hazy)", "bool applyPostProcessToneMap = 1"]) + "out"
 
@@ -157,6 +223,7 @@ public enum ReflectionGraph {
             switch input.type {
             case "asset": return "        asset inputs:\(input.rawValue)"
             case "color3f": return "        color3f inputs:\(input.rawValue) = (0, 0, 0)"
+            case "float3": return "        float3 inputs:\(input.rawValue) = (0, 0, 1)"
             default: return "        float inputs:\(input.rawValue) = 0"
             }
         }
