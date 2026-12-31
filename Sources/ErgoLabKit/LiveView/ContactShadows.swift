@@ -13,18 +13,19 @@ public enum ContactShadows {
         return SunLight.shadowShare(environment: environment) * Float(1 - min(max(tunnelDark, 0), 1)) * open
     }
 
-    /// The distances of every second pixel, small and close together (`written` / `apart` pack them): the shadows look at 20 places around each of theirs, and
-    /// most of their time went by waiting for the memory of the whole depth. 16 bits, evenly spaced in the logarithm: 0.02 % of a distance everywhere, up to 1.6 km.
+    /// The distances of every second pixel, small and close together (`written` / `apart` pack them): the shadows and the rays of the sun look at 20 places
+    /// around each of theirs, and most of their time went by waiting for the memory of the whole depth. 16 bits, evenly spaced in the logarithm: 0.02 % of a distance up to
+    /// 800 m (with less, flat ground far away gets dark dots), 0.06 % from there to 13 km; what is further away counts as sky.
     static let distances = packing + """
     fragment float pictureDistances(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]]) {
         return written(p.projection.w / max(depth.read(uint2(in.position.xy) * 2) + p.projection.z, 1e-9));
     }
     """
 
-    private static let packing = """
-    static float written(float metres) { return log2(metres * 10) / 14; }
-    static float apart(float value) { return exp2(value * 14) * 0.1; }
-    static float4 apart(float4 values) { return exp2(values * 14) * 0.1; }
+    static let packing = """
+    static float written(float metres) { float l = log2(metres * 10); return (l - max(l - 13, 0.0) * 0.75) / 14; }
+    static float apart(float value) { float l = value * 14; return exp2(l + max(l - 13, 0.0) * 3) * 0.1; }
+    static float4 apart(float4 values) { float4 l = values * 14; return exp2(l + max(l - 13, 0.0) * 3) * 0.1; }
 
     """
 

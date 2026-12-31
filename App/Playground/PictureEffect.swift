@@ -82,12 +82,13 @@ struct PictureEffect: PostProcessEffect {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
         }
-        if features.contains(.contact), let distances = pipelines[.distances], let contact = pipelines[.contact] {
-            pass(distances, into: targets.distances, [depth])
+        let hasRays = features.contains(.rays) && params.sun.w > 0, distances = features.contains(.contact) || hasRays ? pipelines[.distances] : nil
+        if let distances { pass(distances, into: targets.distances, [depth]) }
+        if features.contains(.contact), distances != nil, let contact = pipelines[.contact] {
             pass(contact, into: targets.contact, [depth, targets.distances])
         } else { params.contact.x = 0 }
-        if features.contains(.rays), params.sun.w > 0, let rays = pipelines[.rays], let soft = pipelines[.raysSoft] {
-            pass(rays, into: targets.rays, [depth])
+        if hasRays, distances != nil, let rays = pipelines[.rays], let soft = pipelines[.raysSoft] {
+            pass(rays, into: targets.rays, [depth, targets.distances])
             pass(soft, into: targets.raysSoft, [targets.rays])
         } else { params.rays.x = 0 }
         // The last pass of all draws into the picture itself.

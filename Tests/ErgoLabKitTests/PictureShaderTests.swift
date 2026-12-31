@@ -114,17 +114,18 @@ import simd
         #expect(rays(10, 0.2, 1) == 0)
     }
 
-    /// Packed into 16 bits the distances stay exact to 0.02 %, from the rider's hands to the far shore; the sky is far away.
+    /// Packed into 16 bits the distances stay exact to 0.02 % up to 800 m and to 0.05 % up to 10 km; the sky is further away.
     @Test func smallDistancesAreExact() throws {
         guard let bench = try Bench() else { return }
-        let n = Self.size, away = { (y: Int) in Float(0.2 * pow(5000, Double(y) / Double(n - 1))) }          // 0.2 to 1,000 m
+        let n = Self.size, away = { (y: Int) in Float(0.2 * pow(50_000, Double(y) / Double(n - 1))) }          // 0.2 m to 10 km
         let (texture, _) = try bench.run("pictureDistances", plain, size: n / 2, [try bench.depth { x, y in x < n / 2 ? 0.3 / away(y) : 0 }], .r16Unorm)
         var packed = [UInt16](repeating: 0, count: n * n / 4)
         packed.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow: n, from: MTLRegionMake2D(0, 0, n / 2, n / 2), mipmapLevel: 0) }
-        func metres(_ value: UInt16) -> Float { exp2(Float(value) / 65535 * 14) * 0.1 }
+        func metres(_ value: UInt16) -> Float { let l = Float(value) / 65535 * 14; return exp2(l + max(l - 13, 0) * 3) * 0.1 }
         let worst = (0..<n / 2).map { abs(metres(packed[$0 * n / 2]) / away($0 * 2) - 1) }.max() ?? 1
-        #expect(worst < 0.0002)
-        #expect((0..<n / 2).allSatisfy { metres(packed[$0 * n / 2 + n / 2 - 1]) > 1500 })
+        #expect(worst < 0.0005)
+        #expect((0..<n / 2).allSatisfy { away($0 * 2) > 800 || abs(metres(packed[$0 * n / 2]) / away($0 * 2) - 1) < 0.0002 })
+        #expect((0..<n / 2).allSatisfy { metres(packed[$0 * n / 2 + n / 2 - 1]) > 13_000 })
     }
 
     @Test func contactShadowsLieInCornersOnly() throws {
@@ -167,14 +168,16 @@ import simd
         guard let bench = try Bench() else { return }
         var p = plain
         p.sun = SIMD4(0, 0, -1, 0.5)
-        let white = try bench.picture { _, _ in SIMD4(255, 255, 255, 255) }
-        let open = try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0 }, white]).1
-        let hidden = try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0.01 }, white]).1
+        func rays(_ value: Float) throws -> [SIMD4<UInt8>] {
+            let depth = try bench.depth { _, _ in value }
+            return try bench.run("pictureRays", p, size: 32, [depth, try bench.run("pictureDistances", p, size: 64, [depth], .r16Unorm).0]).1
+        }
+        let open = try rays(0), hidden = try rays(0.01)
         #expect(open[16 * 32 + 16].x > 60)
         #expect(open[16 * 32 + 16].x > open[0].x)
         #expect(hidden.allSatisfy { $0.x == 0 })
         p.sun = SIMD4(0, 0, 1, 0.5)
-        #expect(try bench.run("pictureRays", p, size: 32, [try bench.depth { _, _ in 0 }, white]).1.allSatisfy { $0.x == 0 })
+        #expect(try rays(0).allSatisfy { $0.x == 0 })
     }
 
     /// The colours in the pass before give what a pass of their own gave (to a step or two of the 8 bits that lay between).

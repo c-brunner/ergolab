@@ -104,7 +104,8 @@ public enum SunRays {
         }
     }
 
-    public static let source = """
+    /// `distances`: `ContactShadows.distances`; the way to the sun is looked at there, the place itself in the whole depth.
+    public static let source = ContactShadows.packing + """
     // Beams between clouds: a soft pattern square to the light that repeats after 1; clouds are wider than high.
     static float4 gaps(float4 a, float4 b) {
         const float turn = 6.2831853;
@@ -115,10 +116,10 @@ public enum SunRays {
 
     // Quarter size. x: light of the sun in the air between the eye and the thing in this pixel, y: how much is missing of it in the shade,
     // z: the logarithm of the distance (for the blur and the picture).
-    fragment float4 pictureRays(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]]) {
+    fragment float4 pictureRays(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]], texture2d<float> distances [[texture(1)]]) {
         const int taps = 20;
         const float reach = 8000;
-        int2 size = int2(depth.get_width(), depth.get_height());
+        int2 size = int2(distances.get_width(), distances.get_height());
         float3 here = place(depth, int2(in.position.xy) * 4 + 2, p);
         float3 ray = here / -here.z;                       // One metre of depth further.
         float lengthOf = length(ray), away = -here.z * lengthOf, record = log2(max(away, 0.1));
@@ -155,8 +156,8 @@ public enum SunRays {
             // (Close together at both ends: near the sun one step covers most of the line of sight.)
             float k = end * smoothstep(0.0, 1.0, (j + grain.x) / (taps - 1)), next = end * smoothstep(0.0, 1.0, (j + 1 + grain.x) / (taps - 1));
             float2 at = start + line * k;
-            float d = p.projection.w / max(depth.read(uint2(clamp(int2(float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * float2(size)), int2(0), size - 1))) + p.projection.z, 1e-9);
-            if (d > 90000) continue;
+            float d = apart(distances.read(uint2(clamp(int2(float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * float2(size)), int2(0), size - 1))).x);
+            if (d > 13000) continue;   // (sky, and mountains beyond the reach of the rays)
             float shrink = max(1 - k * forward, 0.0), after = clamp(1 - next * forward, 0.0, shrink), edge = max(abs(at.x), abs(at.y));
             // How thick a thing is cannot be seen: the more the further away (tree, house, hill), and the shade fades out behind it. A step reaches
             // to the next one, so no light comes through between two of them.

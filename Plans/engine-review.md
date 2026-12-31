@@ -6,7 +6,7 @@ Question: get the most out of RealityKit, review the whole code base with fresh 
 
 - **Stay on RealityKit.** The costs that were found lay in our own code (the shader of the contact shadows, meshes and textures made on the main thread at their first use). They would move along to any other engine. None of the tripwires of the study of 18 Dec (below) is known to be hit, but only a device can say so.
 - **A frame costs the graphics chip 0.6 to 0.9 ms less of about 4.7 ms** (13 to 19 %), with the same look. The gain comes from the contact shadows and the last picture pass.
-- **The longest job of ours on the main thread** in four rides fell from 25 to 30 ms to 2 to 4 ms.
+- **The longest queued job of ours on the main thread** fell from 21 to 31 ms to 3 to 5 ms (once 16 ms in 15 rides). The frame rate in the simulator did not change by it.
 
 ## A figure that proved nothing
 
@@ -60,16 +60,17 @@ In the app itself (loaded chip, old and new build at the same places, sun and se
 
 The gain in the app is smaller than in the shader bench, which runs the passes alone. The figures of the app are the ones that count.
 
+**Sun rays.** The way to the sun is now looked up in the same small distance picture. Shader bench, five frames, two of them with the sun in or near the picture: 0.42 to 0.64 ms before, 0.29 to 0.41 now; in the picture at most 2.5 steps of 8 bits different, in 0.1 % of the pixels at one place and nowhere more than one step at the others. The distances reach 13 km for it, with coarser steps from 800 m on; coarser steps everywhere put dark dots on flat ground (the test for the stripes of the iPhone found them). Not measured again in the app.
+
 **First use.** RealityKit makes a texture or mesh at once on the main thread when asked in the usual way. Pictures of roads, walls and streams, the meshes of animals, cars, birds, train, boats, wakes and lifts are now prepared off the main thread, before they are needed. Rides of 50 s, before and after:
 
-| Ride | FPS | 1 % low | Late frames | Longest job |
-| --- | --- | --- | --- | --- |
-| Lake, 35 km/h | 54.9, 58.2 | 20, 31.5 | 120, 31 | 25 to 30 ms before, 2 to 4 ms after (all rides) |
-| Lake, 140 km/h | 55.7, 55.5 | | 114, 122 | |
-| Wachau, 140 km/h | 56.4, 56.4 | | 88, 89 | |
-| Gerlos, 140 km/h | 59.0, 59.0 | 44.3, 54.7 | 13, 10 | |
+| Ride | FPS | Late frames (over 25 ms) | Longest queued job, ms |
+| --- | --- | --- | --- |
+| Wachau, 140 km/h, 7 rides each | 55.1 to 56.4, now 54.7 to 56.3 | 93 to 122, now 92 to 134 | 22 to 26, now 4 to 5 |
+| Lake, 35 km/h, 7 rides each | 57.3 to 58.4, now 57.2 to 58.7 | 18 to 50, now 14 to 74 | 21 to 28, now 3 to 5, once 16 |
+| Gerlos, 140 km/h, 1 ride each | 58.7, now 59.0 | 12, now 10 | 31, now 4 |
 
-Read the first three columns with care: the same build gave 31 and 75 late frames at the lake in two rides. Only the longest job is a clear gain. **The remaining late frames come from the land mirrored in the water** (Wachau 126 with it, 12 without). It is a second RealityKit renderer, and in the simulator it mostly waits for the graphics driver. What it costs on a device is not known.
+So the longest jobs are clearly shorter, but **frame rate and late frames in the simulator did not change** beyond the scatter. **The remaining late frames come from the land mirrored in the water** (Wachau 126 with it, 12 without). It is a second RealityKit renderer, and in the simulator it mostly waits for the graphics driver. What it costs on a device is not known.
 
 **Outside the live view.** Ride screen, archive, reports and file reading were read and are sound. Corrected: a forced iCloud sync asked for while another one ran was dropped; three unused properties of `RideRecord` that decoded the whole ride were removed.
 
@@ -102,7 +103,7 @@ Read the first three columns with care: the same build gave 31 and 75 late frame
 
 A change means writing the app's scene code again, about 10,600 lines in `App/Playground`; the mesh code in the Kit is largely free of RealityKit and would stay.
 
-**Tripwires** (from 18 Dec, unchanged; look again when one is hit on a device): below 30 FPS on average after the cheap fixes, thermal state "serious" within 30 minutes, memory above about 1.5 GB, or a look RealityKit cannot give. New: with what is known now, the first candidates would be Filament or a Metal renderer of our own, not Godot, because the weak point is the mirror and the depth with edge smoothing, not tools or licences.
+**Tripwires** (from 18 Dec, unchanged; look again when one is hit on a device): below 30 FPS on average after the cheap fixes, thermal state "serious" within 30 minutes, memory above about 1.5 GB, or a look RealityKit cannot give. New: with what is known now, the first candidate would be a Metal renderer of our own, not Godot, because the weak points are the mirror and the depth with edge smoothing, not tools or licences. Filament only if it is confirmed that it can draw a mirrored view.
 
 ## Next
 

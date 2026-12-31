@@ -19,11 +19,11 @@ import simd
         init?() throws {
             guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory, let queue = device.makeCommandQueue() else { return nil }
             (self.device, self.queue) = (device, queue)
-            pipelines = try Dictionary(uniqueKeysWithValues: [PictureShader.Pass.rays, .raysSoft, .finish].map { pass in
+            pipelines = try Dictionary(uniqueKeysWithValues: [PictureShader.Pass.distances, .rays, .raysSoft, .finish].map { pass in
                 let library = try device.makeLibrary(source: PictureShader.source(of: pass), options: nil), descriptor = MTLRenderPipelineDescriptor()
                 descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
                 descriptor.fragmentFunction = library.makeFunction(name: pass.rawValue)
-                descriptor.colorAttachments[0].pixelFormat = .rgba32Float
+                descriptor.colorAttachments[0].pixelFormat = pass == .distances ? .r16Unorm : .rgba32Float
                 return (pass, try device.makeRenderPipelineState(descriptor: descriptor))
             })
         }
@@ -41,8 +41,8 @@ import simd
             return texture
         }
 
-        func run(_ pass: PictureShader.Pass, _ params: Params, _ n: Int, _ textures: [any MTLTexture]) throws -> (texture: any MTLTexture, pixels: [SIMD4<Float>]) {
-            let target = try texture(.rgba32Float, n), descriptor = MTLRenderPassDescriptor()
+        func run(_ pass: PictureShader.Pass, _ params: Params, _ n: Int, _ textures: [any MTLTexture], _ format: MTLPixelFormat = .rgba32Float) throws -> (texture: any MTLTexture, pixels: [SIMD4<Float>]) {
+            let target = try texture(format, n), descriptor = MTLRenderPassDescriptor()
             descriptor.colorAttachments[0].texture = target
             descriptor.colorAttachments[0].loadAction = .clear
             descriptor.colorAttachments[0].storeAction = .store
@@ -57,14 +57,15 @@ import simd
             buffer.waitUntilCompleted()
             #expect(buffer.error == nil)
             var out = [SIMD4<Float>](repeating: .zero, count: n * n)
-            out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: n * 16, from: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0) }
+            if format == .rgba32Float { out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: n * 16, from: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0) } }
             return (target, out)
         }
 
         /// The light in the air (x) and what is missing of it (y) after the blur, `small` x `small`. `metres`: how far away what is seen there is.
         func air(_ params: Params, _ metres: (_ x: Int, _ y: Int) -> Float) throws -> (texture: any MTLTexture, pixels: [SIMD4<Float>]) {
             let n = SunRayTests.size, depth = try filled(.depth32Float, n, (0..<n * n).map { 0.3 / metres($0 % n, $0 / n) })
-            return try run(.raysSoft, params, SunRayTests.small, [try run(.rays, params, SunRayTests.small, [depth]).texture])
+            let distances = try run(.distances, params, n / 2, [depth], .r16Unorm).texture
+            return try run(.raysSoft, params, SunRayTests.small, [try run(.rays, params, SunRayTests.small, [depth, distances]).texture])
         }
     }
 
