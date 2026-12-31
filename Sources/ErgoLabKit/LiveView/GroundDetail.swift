@@ -76,7 +76,10 @@ public enum GroundDetail {
 
     /// `size` x `size` RGBA pixels that repeat without a seam. Red: grass, green: a rock face (rows are height), blue: loose stones. 128 changes nothing;
     /// every channel has that average. The numbers are plain factors, not colours.
-    public static func pattern() -> [UInt8] {
+    public static func pattern() -> [UInt8] { layers().pattern }
+
+    /// The pattern, and how high the same grass, rock and stones stand (m), for the relief (`SurfaceRelief`).
+    static func layers() -> (pattern: [UInt8], heights: [SIMD3<Float>]) {
         let blotch = Lattice(9, 9, seed: 1), clump = Lattice(34, 34, seed: 2), blade = Lattice(170, 110, seed: 3)
         let sway = Lattice(4, 3, seed: 4), sway2 = Lattice(13, 9, seed: 5), chip = Lattice(60, 90, seed: 6), grain = Lattice(230, 230, seed: 7), stain = Lattice(7, 3, seed: 8)
         let stones = Stones(38, seed: 9), boulders = Stones(11, seed: 10)
@@ -87,7 +90,7 @@ public enum GroundDetail {
         var begins: [Float] = [0]
         for t in thickness { begins.append(begins[begins.count - 1] + t / all) }
         let tones = thickness.map { _ in Float(random.unit()) }
-        var values = [SIMD3<Float>](repeating: .zero, count: size * size)
+        var values = [SIMD3<Float>](repeating: .zero, count: size * size), heights = values
         for row in 0..<size {
             let v = Float(row) / Float(size)
             for column in 0..<size {
@@ -109,9 +112,13 @@ public enum GroundDetail {
                 let stone = isBig ? (0.6 + 0.4 * (big.tone - 0.72) / 0.28) * (0.55 + 0.45 * smoothstep(0.1, 0.2, big.edge))
                     : (0.35 + 0.5 * small.tone) * (0.4 + 0.6 * smoothstep(0.02, 0.18, small.edge))
                 values[row * size + column] = SIMD3(grass, rock, stone + 0.15 * fine)
+                // (Every layer and every broken piece sticks out by its own length; the edges are rounded, cracks are deep.)
+                let ledges = 0.24 * tones[layer] * smoothstep(0, 0.012, rim) + 0.13 * face.tone * smoothstep(0, 0.2, face.edge) + 0.03 * splinter.tone * smoothstep(0, 0.2, splinter.edge)
+                heights[row * size + column] = SIMD3(0.011 * smoothstep(0.2, 0.75, tuft), ledges + 0.05 * chip(u, v) - 0.16 * max(crack, edge),
+                                                     isBig ? 0.02 + 0.075 * smoothstep(0.1, 0.5, big.edge) : (0.01 + 0.02 * small.tone) * smoothstep(0, 0.4, small.edge))
             }
         }
-        return neutral(values, contrast: 0.19)
+        return (neutral(values, contrast: 0.19), heights)
     }
 
     /// Numbers as pixels: 128 on average in every channel, `contrast` is how far they usually lie from it (1 = the whole range).

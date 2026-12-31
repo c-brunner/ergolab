@@ -362,6 +362,10 @@ final class PlaygroundScene {
     private var raggedRoad: ShaderGraphMaterial?
     private var roadGraphs: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
     private var roadPattern: TextureResource?
+    /// The pictures of the fine relief of the ground and the road (`SurfaceRelief`), and the relief of the walls (`WallRelief`); each is made once.
+    private struct ReliefTextures { var fine: TextureResource, wide: TextureResource }
+    private var groundRelief: ReliefTextures?, roadRelief: ReliefTextures?
+    private var wallRelief: WallRelief.Baked?, wallReliefMaps: [WallPattern: TextureResource] = [:], wallReliefLoading = false
     private var roadLoadingSince: Date?
     /// Pieces of road that were built before the graphs were there: they get theirs then.
     private var plainRoads: [(entity: ModelEntity, look: RoadLook)] = []
@@ -867,6 +871,7 @@ final class PlaygroundScene {
         if settings.treeDetail { loadPlantMaterials() }
         if settings.roadDetail { loadRoadMaterials() }
         if settings.groundDetail { loadGroundMaterials() }
+        if settings.render.contains(.normals) { loadWallRelief() }
         waterFords = [:]
         lakeBoats = [:]
         lakeBirds = [:]
@@ -1320,15 +1325,23 @@ final class PlaygroundScene {
         let band = fogged ? min(band, hazeAmounts.count - 1) : 0
         let key = band * 100 + index
         if let cached = wallMaterials[key] { return cached }
-        let size = WallTexture.size(palette: index)
+        var size = WallTexture.size(palette: index)
         // (Roofs have snow in winter, walls look the same all year.)
         let cacheKey = index + (environment.season == .winter ? 1000 : 0)
         var pixels = wallPixelCache[cacheKey] ?? WallTexture.bake(palette: index, size: size, season: environment.season)
         wallPixelCache[cacheKey] = pixels
+        // With a relief: its normals where the sun and the sky light the walls, else colours with the light from above in them. (Not under the snow of a roof.)
+        let pattern = WallPattern.pattern(forPalette: index), relief = model.settings.render.contains(.normals) && !(pattern.isRoof && environment.season == .winter) ? wallRelief : nil
+        if let coloured = (surfacesLit ? relief?.colours : relief?.shaded)?[index] { (pixels, size) = (coloured, WallRelief.colourSize) }
         pixels = HazeTint.apply(rgba: pixels, colour: SettlingSnow.colour(light: 1), amount: SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep))
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
         guard let texture = try? makeTexture(rgba: pixels, width: size, height: size, mipmaps: true) else { return nil }
         let material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
+        if surfacesLit, relief != nil, let map = wallReliefMaps[pattern], var lit = material as? PhysicallyBasedMaterial {
+            lit.normal = .init(texture: .init(map))
+            wallMaterials[key] = lit
+            return lit
+        }
         wallMaterials[key] = material
         return material
     }
@@ -1906,6 +1919,43 @@ final class PlaygroundScene {
             try set(.finishSnowShade, .simd3Float(snow.shade))
             try set(.finishSnowSun, .simd3Float(snow.sun))
             try set(.finishSnowFrom, .float(SnowGlow.lowest(environment)))
+        }
+        guard finish.contains(.relief), let relief = kind == 0 ? groundRelief : roadRelief else { return }
+        try material.setParameter(name: SurfaceRelief.Input.reliefFine.rawValue, value: .textureResource(relief.fine))
+        try material.setParameter(name: SurfaceRelief.Input.reliefWide.rawValue, value: .textureResource(relief.wide))
+        if let surface = RoadSurface.allCases.first(where: { $0.finishCode == kind }) {
+            try material.setParameter(name: SurfaceRelief.Input.reliefShares.rawValue, value: .simd3Float(SurfaceRelief.shares(surface)))
+        }
+    }
+
+    private func reliefTextures(_ maps: SurfaceRelief.Maps) async throws -> ReliefTextures {
+        ReliefTextures(fine: try await reliefTexture(maps.fine), wide: try await reliefTexture(maps.wide))
+    }
+
+    /// A normal map with the smaller levels that were baked with it. `tangent`: for the normals of a material without a graph.
+    private func reliefTexture(_ map: NormalMap, tangent: Bool = false) async throws -> TextureResource {
+        let levels = map.levels.enumerated().map { level, bytes in TextureResource.Contents.MipmapLevel.mip(data: Data(bytes), bytesPerRow: max(map.size >> level, 1) * map.channels) }
+        let pixel: MTLPixelFormat = map.channels == 4 ? .rgba8Unorm : .rg8Unorm
+        return try await TextureResource(dimensions: .dimensions(width: map.size, height: map.size), format: tangent ? .normal(.xy, pixelFormat: pixel) : .raw(pixelFormat: pixel),
+                                         contents: .init(mipmapLevels: levels))
+    }
+
+    /// Bakes the relief of the walls, once; walls that are there already get it then.
+    private func loadWallRelief() {
+        guard wallRelief == nil, !wallReliefLoading else { return }
+        wallReliefLoading = true
+        Task {
+            let baked = await Task.detached { WallRelief.bake() }.value
+            for (pattern, map) in baked.maps { wallReliefMaps[pattern] = try? await reliefTexture(map, tangent: true) }
+            wallRelief = baked
+            wallReliefLoading = false
+            guard model.settings.render.contains(.normals) else { return }
+            wallMaterials = [:]
+            for entity in detailWallEntities.values.joined() where entity.name.hasPrefix("wall ") {
+                guard let index = Int(entity.name.dropFirst(5)) else { continue }
+                let band = environment?.sky.hasObjectHaze == true ? SkyConditions.hazeBand(distance: distanceToRider(entity)) : 0
+                if let material = wallMaterial(index, band: band) { entity.model?.materials = [material] }
+            }
         }
     }
 
@@ -4966,9 +5016,14 @@ final class PlaygroundScene {
             // The walls: one entity per wall colour, with the tiled texture of that colour (brick, stone, boards, plaster ...).
             var wallEntities: [ModelEntity] = []
             for (index, wallMesh) in walls.sorted(by: { $0.key < $1.key }) where !wallMesh.isEmpty {
-                guard let material = wallMaterial(index, band: 0),
-                      let resource = try? MeshResource.generate(from: [descriptor(wallMesh, name: "walls \(j) \(index)", receives: true)]) else { continue }
+                var shape = descriptor(wallMesh, name: "walls \(j) \(index)", receives: true)
+                if surfacesLit, model.settings.render.contains(.normals) {
+                    let sides = WallRelief.tangents(wallMesh)
+                    (shape.tangents, shape.bitangents) = (MeshBuffers.Tangents(sides.along), MeshBuffers.Tangents(sides.up))
+                }
+                guard let material = wallMaterial(index, band: 0), let resource = try? MeshResource.generate(from: [shape]) else { continue }
                 let entity = ModelEntity(mesh: resource, materials: [material])
+                entity.name = "wall \(index)"
                 sceneryRoot.addChild(entity)
                 wallEntities.append(entity)
                 registerHaze(entity, kind: .wall(index))
@@ -5458,7 +5513,9 @@ final class PlaygroundScene {
         let finish = finish, mirrors = roadMirrors
         Task {
             do {
-                let pixels = await Task.detached { RoadDetail.pattern() }.value
+                let wantsRelief = finish.contains(.relief) && roadRelief == nil
+                let (pixels, relief) = await Task.detached { SurfaceRelief.road(relief: wantsRelief) }.value
+                if let relief { roadRelief = try await reliefTextures(relief) }
                 let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(finish: finish, mirrors: mirrors).utf8))
                 let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true, finish: finish, mirrors: mirrors).utf8))
                 let ragged = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(ragged: true, finish: finish).utf8))
@@ -5523,7 +5580,9 @@ final class PlaygroundScene {
         let finish = finish
         Task {
             do {
-                let pixels = await Task.detached { GroundDetail.pattern() }.value
+                let wantsRelief = finish.contains(.relief) && groundRelief == nil
+                let (pixels, relief) = await Task.detached { SurfaceRelief.ground(relief: wantsRelief) }.value
+                if let relief { groundRelief = try await reliefTextures(relief) }
                 let unlit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(finish: finish).utf8))
                 let lit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(lit: true, finish: finish).utf8))
                 guard finish == self.finish else { groundLoading = false; return loadGroundMaterials() }

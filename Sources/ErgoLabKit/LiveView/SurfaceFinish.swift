@@ -40,7 +40,7 @@ public struct SurfaceFinish: OptionSet, Sendable, Hashable {
                 float3 inputs:finishSnowSun = (0, 0, 0)
                 float inputs:finishSnowFrom = \(SnowGlow.never)
 
-        """
+        """ + (finish.contains(.relief) ? SurfaceRelief.declarations : "")
     }
 
     /// What the parts know about the place that is drawn: names of node outputs.
@@ -70,10 +70,10 @@ public struct SurfaceFinish: OptionSet, Sendable, Hashable {
 
 /// The light of the sun on a surface with a fine relief and a roughness of its own.
 enum SurfaceLight {
-    /// `normal`: of the fine relief, relative to the ground under it as if that were level (`nil`: smooth); `roughness`: 0 ... 1 (`nil`: no shine).
+    /// `normal`: of the fine relief, relative to the ground under it as if that were level (`nil`: smooth; its length is not 1, see `SurfaceRelief`); `roughness`: 0 ... 1 (`nil`: no shine).
     static func colour(_ b: inout ReflectionGraph.Builder, _ colour: String, normal: String?, roughness: String?, at place: SurfaceFinish.Place) -> String {
         let sunVector = place.input(.finishSun), sun = b.parts(sunVector)
-        let up = normal ?? b.vector("ND_constant_vector3", ["float3 value = (0, 1, 0)"])
+        let up = normal.map { b.vector("ND_normalize_vector3", ["float3 in -> \($0)"]) } ?? b.vector("ND_constant_vector3", ["float3 value = (0, 1, 0)"])
         func dot(_ p: String, _ q: String) -> String { b.number("ND_dotproduct_vector3", ["float3 in1 -> \(p)", "float3 in2 -> \(q)"]) }
         var lit = colour
         if let normal {

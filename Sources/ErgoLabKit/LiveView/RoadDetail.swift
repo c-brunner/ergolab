@@ -13,13 +13,16 @@ public enum RoadDetail {
 
     /// `size` x `size` RGBA pixels that repeat without a seam, neutral on average (`GroundDetail.neutral`). Red: chippings, green: cracks and patches,
     /// blue: loose stones.
-    public static func pattern() -> [UInt8] {
+    public static func pattern() -> [UInt8] { layers().pattern }
+
+    /// The pattern, and how high the same chippings, the plates between the cracks and the stones stand (m), for the relief (`SurfaceRelief`).
+    static func layers() -> (pattern: [UInt8], heights: [SIMD3<Float>]) {
         typealias Lattice = GroundDetail.Lattice
         let chips = GroundDetail.Stones(64, seed: 81), sand = Lattice(240, 240, seed: 82), blotch = Lattice(12, 12, seed: 83)
         let plates = GroundDetail.Stones(5, seed: 84), pieces = GroundDetail.Stones(17, seed: 85), bend = Lattice(23, 23, seed: 86), bend2 = Lattice(70, 70, seed: 87)
         let gap = Lattice(9, 9, seed: 88), crazed = Lattice(6, 6, seed: 89), mended = Lattice(4, 7, seed: 90), stones = GroundDetail.Stones(34, seed: 91), wear = Lattice(3, 3, seed: 92)
         func wrap(_ x: Float) -> Float { min(max(x - x.rounded(.down), 0), 0.99999) }
-        var values = [SIMD3<Float>](repeating: .zero, count: size * size)
+        var values = [SIMD3<Float>](repeating: .zero, count: size * size), heights = values
         for row in 0..<size {
             let v = Float(row) / Float(size)
             for column in 0..<size {
@@ -35,9 +38,11 @@ public enum RoadDetail {
                 let cracks = 0.8 - max(long, net) * 0.75 - patch + 0.3 * wear(u, v) + 0.04 * fine
                 let stone = stones(u, v), loose = (0.3 + 0.6 * stone.tone) * (0.4 + 0.6 * smoothstep(0.02, 0.2, stone.edge)) + 0.15 * fine
                 values[row * size + column] = SIMD3(grain, cracks, loose)
+                heights[row * size + column] = SIMD3((0.0015 + 0.0025 * chip.tone) * smoothstep(0, 0.35, chip.edge) + 0.0005 * fine, -0.015 * (patch + max(long, net)),
+                                                     (0.003 + 0.006 * stone.tone) * smoothstep(0, 0.45, stone.edge))
             }
         }
-        return GroundDetail.neutral(values, contrast: 0.19)
+        return (GroundDetail.neutral(values, contrast: 0.19), heights)
     }
 
     /// How strongly a surface shows the chippings, the cracks and the stones.

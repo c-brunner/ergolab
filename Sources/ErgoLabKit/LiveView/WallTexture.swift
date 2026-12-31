@@ -26,7 +26,7 @@ public enum WallPattern: Sendable, CaseIterable {
         }
     }
 
-    var isRoof: Bool { self == .tiles || self == .slate || self == .sheet }
+    public var isRoof: Bool { self == .tiles || self == .slate || self == .sheet }
 }
 
 /// Tileable textures for walls: roughcast plaster, brick courses, rubble stone, boards, concrete panels and curtain walls. The flat colour of
@@ -170,9 +170,7 @@ public enum WallTexture {
         let fy = fraction(rowPosition)
         // Every row starts at another place, so that no joint runs up the edge of the tile.
         let u = fraction(u + hash(row, 99, 17))
-        // The block edges of the row (the first one is the start of the shifted row).
-        var edges: [Double] = []
-        for k in 0..<blocks { edges.append(k == 0 ? 0 : (Double(k) + (hash(row, k, 7) - 0.5) * 0.55) / Double(blocks)) }
+        let edges = stoneEdges(row: row, blocks: blocks)
         var block = 0
         var start = 0.0
         for k in 0..<blocks where edges[k] <= u { block = k; start = edges[k] }
@@ -181,6 +179,11 @@ public enum WallTexture {
         var factor = tone * (0.93 + 0.12 * noise(u, v, cellsX: 40, cellsY: 40, seed: 8)) * (0.92 + 0.13 * fy)
         if joint { factor = 0.5 + 0.08 * noise(u, v, cellsX: 32, cellsY: 32, seed: 10) }
         return base * Float(factor)
+    }
+
+    /// The block edges of a row of rubble (the first one is the start of the shifted row).
+    static func stoneEdges(row: Int, blocks: Int = 5) -> [Double] {
+        (0..<blocks).map { k in k == 0 ? 0 : (Double(k) + (hash(row, k, 7) - 0.5) * 0.55) / Double(blocks) }
     }
 
     /// Boards (20 per tile) with gaps, a tone for every board and the grain along it.
