@@ -98,10 +98,11 @@ public enum RoadGraph {
         let wide = channels(texture(.pattern, at: pair(b.times(place.x, 1 / RoadDetail.crackLength), b.times(place.z, 1 / RoadDetail.crackLength)), across: "repeat"))
         func change(_ value: String, _ share: Input) -> String { b.times(b.times(b.plus(value, -128.0 / 255), 2), path(share)) }
         let sum = b.plus(b.times(b.plus(change(near.r, .chips), change(near.b, .stones)), fade(away, grainStart, grainEnd)), b.times(change(wide.g, .cracks), fade(away, crackStart, crackEnd)))
-        let factor = b.times(b.times(b.clamp(b.plus(sum, 1), 0.2, 2), path(.light)), b.cloudShade(x: place.x, z: place.z, clouds: path(.clouds), shade: path(.shade)))
+        let lightness = b.times(b.clamp(b.plus(sum, 1), 0.2, 2), path(.light)), open = b.cloudShade(x: place.x, z: place.z, clouds: path(.clouds), shade: path(.shade))
+        let factor = b.times(lightness, open)
         var colour = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> \(picture)"]), "float in2 -> \(factor)"])
 
-        let before = colour, spot = SurfaceFinish.Place(kind: .road, world: place, eye: eye, away: away, root: materialPath)
+        let before = colour, spot = SurfaceFinish.Place(kind: .road, world: place, eye: eye, away: away, open: open, grain: near.r, across: uv + "outx", root: materialPath)
         colour = finish.apply(&b, colour: colour, at: spot)
 
         if mirrors { colour = ReflectionGraph.wetRoad(&b, over: colour, place: place) }
@@ -133,9 +134,9 @@ public enum RoadGraph {
         }
         let surface: String
         if lit {
-            let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(wet)", "float in2 -> \(path(.glow))"])
-            let split = finish.contains(.snowGlow) ? SnowGlow.split(&b, wet, before: before, glow: path(.glow), at: spot) : (sun: wet, glow: glow)
-            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(split.sun)", "color3f emissiveColor -> \(split.glow)", "float roughness = 1",
+            let snow = { (b: inout ReflectionGraph.Builder, plain: String) in SnowGlow.split(&b, plain, before: before, glow: path(.glow), at: spot) }
+            let (base, glow) = SurfaceLight.split(&b, wet, glow: path(.glow), snow: finish.contains(.snowGlow) ? snow : nil)
+            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(base)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
                                                                                 "float metallic = 0", "float specular = 0"]) + "out"
         } else {
             surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(wet)", "bool applyPostProcessToneMap = 1"] + cut) + "out"

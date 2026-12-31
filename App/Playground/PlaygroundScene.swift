@@ -338,6 +338,8 @@ final class PlaygroundScene {
     private var skyLightMilliseconds = 0.0
     /// Noise, relief, roughness and snow on the ground and the road: what the loaded graphs have.
     private var finish: SurfaceFinish = []
+    /// One pixel for all materials that shine: whether the sun and the sky come to the rider (`SurfaceRoughness.openPixel`), and what it holds now.
+    private var openPicture: TextureResource?, openCheck = 0.0, openWanted: Float = 1, openSun: Float = 1, openSteps = SIMD2(-1, -1)
     private var objectMaterial: (any Material)?
     /// The cyclist and the runner: bright, saturated colours carried by a glow of their own (the sun light is dimmed so that the sum does not wash out), never fogged or toned by the season.
     /// Unlit: the colours of the figure are shown as they are (lit, they were washed out by sun and tone mapping).
@@ -1129,6 +1131,17 @@ final class PlaygroundScene {
         material.roughness = .init(floatLiteral: surfacesLit ? 0.8 : 1)
         material.metallic = .init(floatLiteral: 0)
         material.specular = .init(floatLiteral: surfacesLit ? 0.08 : 0)
+        if surfacesLit, finish.contains(.roughness) {
+            // (A value for each colour, like the colours themselves.)
+            func table(_ value: KeyPath<SurfaceMaterial, Float>) -> MaterialParameters.Texture? {
+                (try? makeTexture(rgba: MaterialTable.pixels(value, season: environment.season), width: ObjectPalette.count, height: 2, mipmaps: false, isData: true)).map { .init($0) }
+            }
+            if let rough = table(\.roughness), let metal = table(\.metalness), let specular = table(\.specular) {
+                material.roughness = .init(scale: 1, texture: rough)
+                material.metallic = .init(scale: 1, texture: metal)
+                material.specular = .init(scale: 1, texture: specular)
+            }
+        }
         return material
     }
 
@@ -1300,7 +1313,7 @@ final class PlaygroundScene {
         if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
         let ragged = look.surface.isNatural
         guard let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true, alpha: ragged) else { return nil }
-        if let detailed = detailedRoad(look.surface, texture, band: key.band, snowy: look.snowy) {
+        if let detailed = detailedRoad(look, texture, band: key.band) {
             roadMaterials[key] = detailed
             return detailed
         }
@@ -1336,11 +1349,16 @@ final class PlaygroundScene {
         pixels = HazeTint.apply(rgba: pixels, colour: SettlingSnow.colour(light: 1), amount: SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep))
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
         guard let texture = try? makeTexture(rgba: pixels, width: size, height: size, mipmaps: true) else { return nil }
-        let material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
-        if surfacesLit, relief != nil, let map = wallReliefMaps[pattern], var lit = material as? PhysicallyBasedMaterial {
-            lit.normal = .init(texture: .init(map))
-            wallMaterials[key] = lit
-            return lit
+        var material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
+        if surfacesLit, var lit = material as? PhysicallyBasedMaterial {
+            if finish.contains(.roughness) {
+                let values = MaterialTable.wall(pattern, snowy: environment.season == .winter)
+                lit.roughness = .init(floatLiteral: values.roughness)
+                lit.metallic = .init(floatLiteral: values.metalness)
+                lit.specular = .init(floatLiteral: values.specular)
+            }
+            if relief != nil, let map = wallReliefMaps[pattern] { lit.normal = .init(texture: .init(map)) }
+            material = lit
         }
         wallMaterials[key] = material
         return material
@@ -1957,6 +1975,40 @@ final class PlaygroundScene {
                 if let material = wallMaterial(index, band: band) { entity.model?.materials = [material] }
             }
         }
+    }
+
+    /// The roughness of a way (`nil`: the ground) and the sky that it shows when it is wet.
+    private func setRoughness(on material: inout ShaderGraphMaterial, look: RoadLook?, clear: Float = 1) throws {
+        guard finish.contains(.roughness), let environment else { return }
+        if openPicture == nil {
+            openPicture = try makeTexture(rgba: SurfaceRoughness.openPixel(sun: openSun, sky: Float(1 - tunnelDark)), width: 1, height: 1, mipmaps: false, isData: true)
+        }
+        func set(_ input: SurfaceRoughness.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        let isWet = model.settings.weather.precipitation == .rain, sky = environment.sky
+        func colour(_ c: SIMD3<Float>) -> MaterialParameters.Value { .color(CGColor(srgbRed: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)) }
+        try set(.finishShine, .float(SurfaceRoughness.sunShare(sky) * clear))
+        // (A wet road with the sky in it, `roadMirrors`, has it from there already.)
+        let hasSky = roadMirrors && look.map { RoadDetail.suits($0.surface) } == true
+        try set(.finishSky, colour(isWet && !hasSky ? SkyBaker.horizonColor(sunElevation: environment.sunElevation, sky: sky) : .zero))
+        if let look { try set(.finishRoad, .simd3Float(MaterialTable.road(look.surface, wet: isWet, snowy: look.snowy))) }
+        try set(.finishStreets, .float(look?.isStreets == true ? 1 : 0))
+        if let openPicture { try set(.finishOpen, .textureResource(openPicture)) }
+    }
+
+    /// No shine where a mountain hides the sun, nor in a tunnel. (Between trees there is always some sun.)
+    private func updateOpen(dt: Double) {
+        guard finish.contains(.roughness), let openPicture, let environment else { return }
+        openCheck -= dt
+        if openCheck <= 0, let sampler {
+            openCheck = 0.4
+            let eye = camera.position(relativeTo: root)
+            openWanted = SunGlare.open(eye: SIMD3<Double>(eye), direction: SIMD3<Double>(environment.sunDirection), heightAt: { sampler.height(east: $0, north: $1) }, isWood: { _, _ in false })
+        }
+        openSun += (openWanted - openSun) * Float(min(dt * 2, 1))
+        let sky = Float(1 - tunnelDark), steps = SIMD2(Int((openSun * sky * 32).rounded()), Int((sky * 32).rounded()))
+        guard steps != openSteps, let image = try? makeImage(rgba: SurfaceRoughness.openPixel(sun: Float(steps.x) / 32, sky: Float(steps.y) / 32), width: 1, height: 1, alpha: false) else { return }
+        openSteps = steps
+        do { try openPicture.replace(withImage: image, options: .init(semantic: .raw, mipmapsMode: .none)) } catch { roadProblem = String(describing: error) }
     }
 
     private func setCloudShade(on material: inout ShaderGraphMaterial) throws {
@@ -3973,6 +4025,7 @@ final class PlaygroundScene {
         updateRings()
         updateSeeds()
         updateGlints(dt: dt)
+        updateOpen(dt: dt)
         updateSnowSlides(dt: dt)
         updateYards(dt: dt)
         updateBats(dt: dt)
@@ -5535,11 +5588,12 @@ final class PlaygroundScene {
     }
 
     /// The material of a road with chippings, cracks and rings of the rain over its picture; `nil` when it is switched off, not there yet or does not suit.
-    private func detailedRoad(_ surface: RoadSurface, _ texture: TextureResource, band: Int, snowy: Bool) -> (any Material)? {
+    private func detailedRoad(_ look: RoadLook, _ texture: TextureResource, band: Int) -> (any Material)? {
+        let surface = look.surface
         guard model.settings.roadDetail, let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
-        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds, the light in trodden snow and the mud.)
+        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds, the light in trodden snow, the mud and the shine.)
         let suits = RoadDetail.suits(surface)
-        guard suits || ((cloudShadeAmount > 0 || finish.contains(.noise) || (snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
+        guard suits || ((cloudShadeAmount > 0 || finish.contains(.noise) || finish.contains(.roughness) || (look.snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
         guard var material = !suits ? raggedRoad : shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit else { return nil }
         let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface) * clear : .zero
         func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }
@@ -5553,6 +5607,7 @@ final class PlaygroundScene {
             try set(.rain, suits && model.settings.weather.precipitation == .rain ? 1 : 0)
             if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
             try setFinish(on: &material, kind: surface.finishCode)
+            try setRoughness(on: &material, look: look, clear: clear)
             try setCloudShade(on: &material)
             if roadMirrors, suits { try setWetSky(on: &material) }
             return material
@@ -5610,6 +5665,7 @@ final class PlaygroundScene {
             try set(.strength, .float(1))
             if shadowShare > 0 { try set(.glow, .float(1 - shadowShare)) }
             try setFinish(on: &material, kind: 0)
+            try setRoughness(on: &material, look: nil)
             if let sky = environment?.sky, let ring = Self.rings[id.zoom] {
                 try set(.fog, .float(sky.hasObjectHaze ? Float(sky.fog) : 0))
                 try set(.fogLength, .float(Float(sky.hazeLength)))

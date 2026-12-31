@@ -41,10 +41,10 @@ struct NodeCalculator {
         let result: V
         switch kind {
         case "ND_multiply_float", "ND_multiply_vector3", "ND_multiply_color3", "ND_multiply_vector3FA", "ND_multiply_color3FA": result = input("in1") * input("in2")
-        case "ND_add_float", "ND_add_vector3": result = input("in1") + input("in2")
-        case "ND_subtract_float": result = input("in1") - input("in2")
+        case "ND_add_float", "ND_add_vector3", "ND_add_color3": result = input("in1") + input("in2")
+        case "ND_subtract_float", "ND_subtract_color3": result = input("in1") - input("in2")
         case "ND_divide_float": result = input("in1") / input("in2")
-        case "ND_max_float": result = simd_max(input("in1"), input("in2"))
+        case "ND_max_float", "ND_max_color3FA": result = simd_max(input("in1"), input("in2"))
         case "ND_clamp_float": result = simd_min(simd_max(input("in"), input("low")), input("high"))
         case "ND_power_float", "ND_power_vector3FA": let v = input("in1"), e = input("in2").x; result = V(pow(v.x, e), pow(v.y, e), pow(v.z, e))
         case "ND_smoothstep_float": let low = input("low"), t = simd_min(simd_max((input("in") - low) / (input("high") - low), .zero), .one); result = t * t * (3 - 2 * t)
@@ -195,6 +195,26 @@ struct NodeCalculator {
             let sun = calculator.value(split.sun), glow = calculator.value(split.glow)
             #expect(simd_length(sun * 0.4 + glow - colour) < 1e-3)
             #expect(isSnow ? glow.z / glow.x > colour.z / colour.x * 1.15 : simd_length(glow - colour * 0.6) < 1e-3)
+        }
+    }
+
+    /// Snow and shine on one surface: together as bright as before in the sun, and nothing of the shine in a shadow, where only the glow is left.
+    @Test func withShadowsTheShineLiesInTheSunOnly() {
+        typealias B = ReflectionGraph.Builder
+        let e = Self.environment(12), white = Self.linear(Self.baked(Self.snow, e, sun: e.sunDirection.y)), shine = V(0.3, 0.25, 0.2)
+        let snowy = { (b: inout B, plain: String) in SnowGlow.split(&b, plain, before: "before", glow: "glow", at: Self.place(.ground)) }
+        for (colour, snow) in [(white, snowy), (Self.linear(rgb(70, 70, 74)), nil)] as [(V, ((inout B, String) -> (sun: String, glow: String))?)] {
+            func parts(_ shine: V?) -> (sun: V, glow: V) {
+                var b = B(root: Self.root), values = Self.values(e)
+                (values["colour"], values["before"], values["shine"]) = (colour + (shine ?? .zero), colour, shine)
+                if shine != nil { b.shine = "shine" }
+                let split = SurfaceLight.split(&b, "colour", glow: "glow", snow: snow)
+                var calculator = NodeCalculator(b, values: values)
+                return (calculator.value(split.base), calculator.value(split.glow))
+            }
+            let with = parts(shine), without = parts(nil)
+            #expect(simd_length(with.sun * 0.4 + with.glow - colour - shine) < 2e-3)
+            #expect(simd_length(with.glow - without.glow) < 1e-3)
         }
     }
 

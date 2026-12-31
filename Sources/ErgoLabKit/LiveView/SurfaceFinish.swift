@@ -40,7 +40,7 @@ public struct SurfaceFinish: OptionSet, Sendable, Hashable {
                 float3 inputs:finishSnowSun = (0, 0, 0)
                 float inputs:finishSnowFrom = \(SnowGlow.never)
 
-        """ + (finish.contains(.relief) ? SurfaceRelief.declarations : "")
+        """ + (finish.contains(.relief) ? SurfaceRelief.declarations : "") + (finish.contains(.roughness) ? SurfaceRoughness.declarations : "")
     }
 
     /// What the parts know about the place that is drawn: names of node outputs.
@@ -51,6 +51,8 @@ public struct SurfaceFinish: OptionSet, Sendable, Hashable {
         var world: (x: String, y: String, z: String), eye: (x: String, y: String, z: String), away: String
         /// Ground only, 0 ... 1: grass, loose stones, rock whose face looks east or west, rock that looks north or south.
         var grass = "", loose = "", rockEast = "", rockNorth = ""
+        /// What the shadows of clouds leave of the light (0 ... 1). Road only: the chippings (0 ... 1, 0.5 on average) and the place across its picture (0 ... 1).
+        var open = "", grain = "", across = ""
         /// The path of the material, for the inputs.
         var root: String
         func input(_ i: Input) -> String { "\(root).inputs:\(i.rawValue)" }
@@ -82,18 +84,67 @@ enum SurfaceLight {
             lit = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(colour)", "float in2 -> " + b.clamp(b.plus(change, 1), 0.35, 1.6)])
         }
         guard let roughness else { return lit }
-        // GGX with the usual short forms: spread D, shadowing of the fine bumps V (Kelemen), Fresnel share F (Schlick, 4 % straight on).
-        let view = b.vector("ND_normalize_vector3", ["float3 in -> " + b.vector("ND_combine3_vector3", [
-            "float in1 -> " + b.minus(place.eye.x, place.world.x), "float in2 -> " + b.minus(place.eye.y, place.world.y), "float in3 -> " + b.minus(place.eye.z, place.world.z)])])
+        // GGX: spread D, visibility V (Smith; dull surfaces hide their own bumps along the surface, or every road would be white under a low sun), Fresnel share F
+        // (Schlick, 4 % straight on). The same as `shine` below, in nodes.
+        // (The ground counts as level: a road that climbs in front of the eye is seen a little from above all the same.)
+        let sight = b.parts(b.vector("ND_normalize_vector3", ["float3 in -> " + b.vector("ND_combine3_vector3", [
+            "float in1 -> " + b.minus(place.eye.x, place.world.x), "float in2 -> " + b.minus(place.eye.y, place.world.y), "float in3 -> " + b.minus(place.eye.z, place.world.z)])]))
+        let view = b.vector("ND_normalize_vector3", ["float3 in -> " + b.vector("ND_combine3_vector3", ["float in1 -> \(sight.x)", "float in2 -> " + b.clamp(sight.y, lowestView, 1), "float in3 -> \(sight.z)"])])
         let half = b.vector("ND_normalize_vector3", ["float3 in -> " + b.vector("ND_add_vector3", ["float3 in1 -> \(view)", "float3 in2 -> \(sunVector)"])])
-        let nh = b.clamp(dot(up, half), 0, 1), lh = b.clamp(dot(sunVector, half), 0.1, 1), nl = b.clamp(dot(up, sunVector), 0, 1)
-        let r = b.clamp(roughness, 0.08, 1), a = b.times(r, r), aa = b.times(a, a)
-        let d = b.plus(b.times(b.times(nh, nh), b.plus(aa, -1)), 1)
+        let nh = b.clamp(dot(up, half), 0, 1), lh = b.clamp(dot(sunVector, half), 0, 1), nl = b.clamp(dot(up, sunVector), 0, 1), nv = b.clamp(dot(up, view), 0.01, 1)
+        let r = b.clamp(roughness, 0.08, 1), a = b.times(r, r), aa = b.times(a, a), rest = b.plus(b.times(aa, -1), 1)
+        func root(_ x: String) -> String { b.number("ND_sqrt_float", ["float in -> " + b.plus(b.times(b.times(x, x), rest), aa)]) }
+        let d = b.plus(b.times(b.times(nh, nh), b.times(rest, -1)), 1)
         let spread = b.number("ND_divide_float", ["float in1 -> \(aa)", "float in2 -> " + b.times(b.times(d, d), .pi)])
-        let shadowing = b.number("ND_divide_float", ["float in1 = 0.25", "float in2 -> " + b.times(lh, lh)])
-        let fresnel = b.plus(b.times(b.number("ND_power_float", ["float in1 -> " + b.plus(b.times(lh, -1), 1), "float in2 = 5"]), 0.96), 0.04)
-        let shine = b.clamp(b.times(b.times(b.times(spread, shadowing), fresnel), nl), 0, 4)
-        return b.colour("ND_add_color3", ["color3f in1 -> \(lit)", "color3f in2 -> " + b.colour("ND_multiply_color3FA", ["color3f in1 -> \(place.input(.finishLight))", "float in2 -> \(shine)"])])
+        let visible = b.number("ND_divide_float", ["float in1 = 0.5", "float in2 -> " + b.plus(b.times(nl, root(nv)), b.times(nv, root(nl)))])
+        func grazing(_ cosine: String) -> String { b.number("ND_power_float", ["float in1 -> " + b.plus(b.times(cosine, -1), 1), "float in2 = 5"]) }
+        let fresnel = b.plus(b.times(grazing(lh), 0.96), 0.04)
+        let isOpen = SurfaceRoughness.open(&b, at: place)
+        var strength = b.times(b.clamp(b.times(b.times(b.times(spread, visible), fresnel), nl), 0, brightest), b.times(isOpen.sun, SurfaceRoughness.path(.finishShine, place)))
+        if !place.open.isEmpty { strength = b.times(strength, place.open) }
+        // (Slopes seen from below or along are no level ground.)
+        var seen: String?
+        if place.kind == .ground { seen = b.number("ND_smoothstep_float", ["float in -> \(sight.y)", "float low = 0.01", "float high = 0.07"]) }
+        if let seen { strength = b.times(strength, seen) }
+        // What is wet and smooth shows the sky, the more the flatter it is seen (Schlick again, weaker on rough surfaces).
+        // (Less than that: a part of the sky stands behind trees and houses, and the road stays darker than the sky.)
+        let gloss = b.number("ND_smoothstep_float", ["float in -> " + b.plus(b.times(r, -1), 1), "float low = 0.25", "float high = 0.65"])
+        var share = b.times(b.times(b.plus(b.times(b.times(grazing(nv), b.plus(b.times(r, -1), 0.96)), 1), 0.04), b.times(gloss, skyShare)), isOpen.sky)
+        if let seen { share = b.times(share, seen) }
+        lit = b.colour("ND_mix_color3", ["color3f fg -> \(SurfaceRoughness.path(.finishSky, place))", "color3f bg -> \(lit)", "float mix -> " + b.clamp(share, 0, 1)])
+        let shine = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(place.input(.finishLight))", "float in2 -> \(strength)"])
+        b.shine = shine
+        return b.colour("ND_add_color3", ["color3f in1 -> \(lit)", "color3f in2 -> \(shine)"])
+    }
+
+    /// The flattest view that counts (the sine of its angle), and the most that the sun is thrown back.
+    static let lowestView: Float = 0.03, brightest: Float = 1.5
+    /// How much of the sky a wet surface shows of what a free one would.
+    static let skyShare: Float = 0.42
+
+    /// The share of the sun that a level surface throws into the eye. `sun`, `view`: towards the sun and the eye, unit vectors.
+    static func shine(sun: SIMD3<Float>, view sight: SIMD3<Float>, roughness: Float) -> Float {
+        let view = simd_normalize(SIMD3(sight.x, max(sight.y, lowestView), sight.z)), half = simd_normalize(view + sun)
+        let nh = max(half.y, 0), lh = max(simd_dot(sun, half), 0), nl = max(sun.y, 0), nv = max(view.y, 0.01), r = min(max(roughness, 0.08), 1), aa = r * r * r * r
+        let d = nh * nh * (aa - 1) + 1, spread = aa / (.pi * d * d)
+        let visible = 0.5 / (nl * (nv * nv * (1 - aa) + aa).squareRoot() + nv * (nl * nl * (1 - aa) + aa).squareRoot())
+        return min(spread * visible * (0.04 + 0.96 * pow(1 - lh, 5)) * nl, brightest)
+    }
+
+    /// The colours of a lit material: `base` for the sun and what glows by itself (`glow`: its share). A shadow takes only the sun away, so the shine belongs to that
+    /// part alone, or it would show in the shade. `snow`: how the rest is shared where there may be snow (`SnowGlow.split`; else evenly).
+    static func split(_ b: inout ReflectionGraph.Builder, _ colour: String, glow: String,
+                      snow: ((inout ReflectionGraph.Builder, String) -> (sun: String, glow: String))? = nil) -> (base: String, glow: String) {
+        func times(_ c: String, _ f: String) -> String { b.colour("ND_multiply_color3FA", ["color3f in1 -> \(c)", "float in2 -> \(f)"]) }
+        guard let shine = b.shine else {
+            if let snow { let parts = snow(&b, colour); return (parts.sun, parts.glow) }
+            return (colour, times(colour, glow))
+        }
+        let plain = b.colour("ND_max_color3FA", ["color3f in1 -> " + b.colour("ND_subtract_color3", ["color3f in1 -> \(colour)", "color3f in2 -> \(shine)"]), "float in2 = 0"])
+        // (The sun lights only a part of the brightness: the shine is made larger by as much.)
+        let more = b.clamp(b.number("ND_divide_float", ["float in1 = 1", "float in2 -> " + b.clamp(b.plus(b.times(glow, -1), 1), 0.05, 1)]), 1, 5), strong = times(shine, more)
+        let parts = snow?(&b, plain) ?? (sun: plain, glow: times(plain, glow))
+        return (b.colour("ND_add_color3", ["color3f in1 -> \(parts.sun)", "color3f in2 -> \(strong)"]), parts.glow)
     }
 }
 

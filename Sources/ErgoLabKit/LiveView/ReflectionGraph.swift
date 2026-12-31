@@ -59,6 +59,8 @@ public enum ReflectionGraph {
         var nodes: [String] = []
         /// Before the names of the inputs of the mirror, in a material that has others of these names.
         var prefix = ""
+        /// The light of the sun that `SurfaceLight` has added to the colour (`SurfaceLight.split`).
+        var shine: String?
 
         init(root: String = ReflectionGraph.materialPath) { self.root = root }
 
