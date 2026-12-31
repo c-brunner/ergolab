@@ -119,7 +119,7 @@ struct PictureEffect: PostProcessEffect {
                         let descriptor = MTLRenderPipelineDescriptor()
                         descriptor.vertexFunction = library.makeFunction(name: "pictureCorner")
                         descriptor.fragmentFunction = library.makeFunction(name: pass.rawValue)
-                        descriptor.colorAttachments[0].pixelFormat = pass == .contact ? .r8Unorm : pass == .rays || pass == .raysSoft ? .rgba16Float : format
+                        descriptor.colorAttachments[0].pixelFormat = pass == .contact ? .rgba8Unorm : pass == .rays || pass == .raysSoft ? .rgba16Float : format
                         let one = Made(pipelines: [pass: try await device.makeRenderPipelineState(descriptor: descriptor)])
                         made.withLock { $0.pipelines.merge(one.pipelines) { $1 } }
                     } catch { state.problem = "\(pass.rawValue): \(error.localizedDescription)" }
@@ -135,7 +135,7 @@ struct PictureEffect: PostProcessEffect {
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let contact = texture(2, .r8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let first = texture(1, format), let second = texture(1, format) else { return nil }
+        guard let contact = texture(2, .rgba8Unorm), let rays = texture(4, .rgba16Float), let raysSoft = texture(4, .rgba16Float), let first = texture(1, format), let second = texture(1, format) else { return nil }
         return Targets(contact: contact, rays: rays, raysSoft: raysSoft, whole: [first, second])
     }
 }

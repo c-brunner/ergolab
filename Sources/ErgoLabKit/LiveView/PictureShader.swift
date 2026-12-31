@@ -25,7 +25,8 @@ public enum PictureShader {
         /// Where the rider stands, in the space of the camera, and half the width (m) of the wheels or shoes on the ground; below 0: a ball of
         /// this radius (m), for the handlebar. The rider is not blurred.
         public var rider = SIMD4<Float>(0, 0, -3, 0)
-        /// Free values of each pass; `x` of `contact` and `rays`: how strong (0 = off). `blur`: the longest smear as a share of the
+        /// Free values of each pass; `x` of `contact` and `rays`: how strong (0 = off); `y` of `contact`: how much light
+        /// the short shadows of the sun take away (0 = none). `blur`: the longest smear as a share of the
         /// shorter side of the picture (0 = off), and the turn from the camera to the rider (imaginary part, the real one is not below 0). `grade` and `shade`: `setGrading`; `air`: `setAir`.
         public var contact = SIMD4<Float>(1, 0, 0, 0), rays = SIMD4<Float>(1, 0, 0, 0), blur = SIMD4<Float>.zero, grade = SIMD4<Float>.zero, shade = SIMD4<Float>.zero, air = SIMD4<Float>.zero
         public init() {}
@@ -61,7 +62,7 @@ public enum PictureShader {
         case .contact: common + ContactShadows.source
         case .rays: common + SunRays.source
         case .raysSoft: common + SunRays.soft
-        case .finish: common + SunRays.lay + finish
+        case .finish: common + ContactShadows.finish + SunRays.lay + finish
         case .blur: common + MotionBlur.source
         case .grade: common + ColourGrading.source
         }
@@ -143,21 +144,9 @@ public enum PictureShader {
 
     fragment float4 pictureFinish(Corner in [[stage_in]], constant Params &p [[buffer(0)]], depth2d<float> depth [[texture(0)]],
                                   texture2d<float> picture [[texture(1)]], texture2d<float> contact [[texture(2)]], texture2d<float> rays [[texture(3)]]) {
-        constexpr sampler near(filter::nearest, address::clamp_to_edge);
         float3 c = smoothed(picture, in.uv);
         float far = metres(depth, in.uv, p);
-        if (far < p.look.y) {
-            // Averages the pattern of the contact shadows, but not across the edge of a thing.
-            float2 texel = 1 / float2(contact.get_width(), contact.get_height());
-            float sum = 0, total = 0;
-            for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
-                float2 uv = in.uv + (float2(x, y) - 1.5) * texel;
-                float weight = 1 / (0.02 + abs(metres(depth, uv, p) - far) / far);
-                sum += contact.sample(near, uv).r * weight;
-                total += weight;
-            }
-            c *= mix(1.0, sum / total, p.look.x * p.contact.x);
-        }
+        if (far < p.look.y && p.contact.x > 0) c = grounded(c, in.uv, far, depth, contact, p);
         if (p.rays.x > 0) c = withRays(c, in.uv, in.position.xy, far, rays, p);
         return float4(saturate(c), 1);
     }

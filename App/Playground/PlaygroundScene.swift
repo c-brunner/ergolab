@@ -311,6 +311,8 @@ final class PlaygroundScene {
     private var roadMaterials: [RoadKey: any Material] = [:]
     /// The part of the brightness of sunny ground that comes from the sun (what a shadow takes away); 0 = shadows are off and nothing is lit.
     private var shadowShare: Float = 0
+    /// How free the sun is for the contact shadows: now, wanted, and the time to the next look.
+    private var contactSun: (open: Float, wanted: Float, check: Double) = (0, 0, 0)
     /// The light that shows an untextured white surface facing it just as an unlit material does (measured, see `Plans/live-view-architecture.md`).
     private static let shadowSunLux: Float = 3140
     private static let shadowReach: Float = 120
@@ -1511,7 +1513,17 @@ final class PlaygroundScene {
             air.clouds = SunRays.clouds(environment.sky)
             params.setAir(air)
         }
-        params.contact.x = model.picture.contains(.contact) ? 1 : 0
+        if model.picture.contains(.contact) {
+            // The short shadows need the sun: a mountain in front of it takes them away (looked up now and then, and never at once).
+            contactSun.check -= dt
+            if contactSun.check <= 0, let sampler {
+                contactSun.check = 0.4
+                contactSun.wanted = SunGlare.open(eye: SIMD3<Double>(camera.position(relativeTo: root)), direction: SIMD3<Double>(environment.sunDirection),
+                                                  heightAt: { sampler.height(east: $0, north: $1) }, isWood: { _, _ in false })
+            }
+            contactSun.open += (contactSun.wanted - contactSun.open) * Float(min(dt * 3, 1))
+            params.contact.y = ContactShadows.sun(environment: environment, hasShadowMaps: shadowShare > 0, tunnelDark: tunnelDark, open: contactSun.open)
+        } else { params.contact.x = 0 }
         params.rays.x = model.picture.contains(.rays) ? 1 : 0
         picture.features = model.picture
         // Fog covers the shadows of things further away.
