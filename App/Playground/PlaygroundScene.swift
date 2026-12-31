@@ -483,6 +483,9 @@ final class PlaygroundScene {
     private var mirrorColours: TextureResource?
     /// Whether the view has them switched on (set only on a change: a new effect compiles its shader again).
     var pictureEffectsShown = false
+    /// Pictures since the view was made; the effects wait for some of them.
+    var framesDrawn = 0
+    var isDrawing: Bool { framesDrawn >= 20 }
     private var farEntities: [Int: ModelEntity] = [:]
     private var farComplete: [Int: Bool] = [:]
     private var farBuilding: Set<Int> = []
@@ -496,6 +499,8 @@ final class PlaygroundScene {
     private var wheelAngle = 0.0
     private var smoothedPitch = 0.0
     private var smoothedLean = 0.0
+    /// How fast the camera goes and turns, for the motion blur.
+    private var cameraMovement = CameraMovement()
     private var lastHeading: Double?
     private static let crankFrames = 12
     private var lastGround: Double = 800
@@ -1503,6 +1508,14 @@ final class PlaygroundScene {
         let look = GradingLook.step(from: gradingLook, to: GradingLook(environment: environment, inTunnel: tunnelDark), dt: dt)
         gradingLook = look
         params.setGrading(look)
+        if model.picture.contains(.blur), !UIAccessibility.isReduceMotionEnabled {
+            params.before = cameraMovement.before
+            let view = camera.orientation(relativeTo: nil), turn = rider.orientation.inverse * view, q = turn.real < 0 ? -turn.imag : turn.imag
+            params.blur = SIMD4(cameraMovement.limit, q.x, q.y, q.z)
+            // (Without the figure it is the handlebar or the arms, close around the camera.)
+            params.rider = model.cameraMode.showsRider
+                ? SIMD4(view.inverse.act(rider.position - camera.position(relativeTo: nil)), model.sport == .running ? 0.2 : 0.05) : SIMD4(0, 0, 0, -1.15)
+        }
         picture.params = params
     }
 
@@ -3701,6 +3714,10 @@ final class PlaygroundScene {
     // MARK: Per frame
 
     func step(deltaTime dt: Double) {
+        if framesDrawn < 20 {
+            framesDrawn += 1
+            if isDrawing { model.viewsReady += 1 }
+        }
         guard let route, environment != nil else {
             return
         }
@@ -3719,6 +3736,7 @@ final class PlaygroundScene {
             model.scrubTo = nil
             smoothedTarget = nil
             lastHeading = nil
+            cameraMovement.reset()
             osmWaitStart = nil
             puffs.reset()
             breath.reset()
@@ -3756,6 +3774,8 @@ final class PlaygroundScene {
             updateHaze()
         }
         updateCamera(route: route, dt: dt)
+        cameraMovement.step(position: camera.position(relativeTo: nil), orientation: camera.orientation(relativeTo: nil), view: CameraMode.allCases.firstIndex(of: model.cameraMode) ?? 0,
+                            isMoving: distance != distanceBefore, dt: dt)
         updateGlare(dt: dt)
         updateGroundContact(from: distanceBefore, phase: phaseBefore, dt: dt)
         updatePrecipitation(dt: dt)

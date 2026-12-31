@@ -83,7 +83,7 @@ struct PictureEffect: PostProcessEffect {
         if features.contains(.rays), params.sun.w > 0, let rays = pipelines[.rays] { pass(rays, into: targets.rays, [depth, source]) } else { params.rays.x = 0 }
         // The last pass of all draws into the picture itself.
         var after: [(any MTLRenderPipelineState, needsDepth: Bool)] = []
-        if features.contains(.blur), MotionBlur.isBuilt, let blur = pipelines[.blur] { after.append((blur, true)) }
+        if features.contains(.blur), MotionBlur.isBuilt, params.blur.x > 0, let blur = pipelines[.blur] { after.append((blur, true)) }
         if features.contains(.grading), let grade = pipelines[.grade] { after.append((grade, false)) }
         var picture = after.isEmpty ? target : targets.whole[0]
         pass(finish, into: picture, [depth, source, targets.contact, targets.rays])

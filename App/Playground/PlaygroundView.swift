@@ -37,7 +37,8 @@ struct PlaygroundView: View {
 
     /// The effects read the depth of the picture, which RealityKit has only without its own edge smoothing; they smooth the edges themselves.
     private func applyEffects(_ content: inout RealityViewCameraContent) {
-        guard model.pictureEffects != scene.pictureEffectsShown else { return }
+        // (RealityKit stops the app when it gets an effect before the new view has drawn anything: `viewsReady` calls again when it has.)
+        guard model.viewsReady > 0, scene.isDrawing, model.pictureEffects != scene.pictureEffectsShown else { return }
         scene.pictureEffectsShown = model.pictureEffects
         content.renderingEffects.antialiasing = model.pictureEffects ? .none : .multisample4X
         content.renderingEffects.customPostProcessing = model.pictureEffects ? .effect(PictureEffect(state: scene.picture)) : .none
@@ -48,7 +49,7 @@ struct PlaygroundView: View {
             RealityView { content in
                 content.camera = .virtual
                 scene.pictureEffectsShown = false          // (a new view starts without them)
-                applyEffects(&content)
+                scene.framesDrawn = 0
                 scene.install()
                 content.add(scene.root)
                 scene.subscription = content.subscribe(to: SceneEvents.Update.self) { event in

@@ -117,6 +117,8 @@ final class PlaygroundModel {
     var rideSounds = true
     /// Test: contact shadows, sun rays and own edge smoothing on the finished picture (`PictureEffect`).
     var pictureEffects = false
+    /// Counts the views that have begun to draw (`PlaygroundView.applyEffects`).
+    var viewsReady = 0
     /// Which of the render features on the finished picture run (only with `pictureEffects`; nothing is built again when they change).
     var picture = RenderFeature.standard.filter(\.isPicture)
 
