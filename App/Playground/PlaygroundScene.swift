@@ -453,6 +453,8 @@ final class PlaygroundScene {
     private var grassProblem: String?
     private var grassMilliseconds = 0.0
     private var waterFords: [Int: [ClosedRange<Double>]] = [:]
+    /// For `ParticleGroup`: the puddles of each chunk, and what the wheels throw up now.
+    private var puddlePlaces: [Int: [PuddleMesh.Place]] = [:], thrownKind: GroundPuffKind?
     private var waterBuilding: Set<Int> = []
     private var waterTileCount: [Int: Int] = [:]
     private var waterPieceCount: [Int: Int] = [:]
@@ -882,6 +884,7 @@ final class PlaygroundScene {
         if settings.groundDetail { loadGroundMaterials() }
         if settings.render.contains(.normals) { loadWallRelief() }
         waterFords = [:]
+        puddlePlaces = [:]
         lakeBoats = [:]
         lakeBirds = [:]
         lakeHerons = [:]
@@ -4164,16 +4167,19 @@ final class PlaygroundScene {
         sound.ride(mix)
 
         let kind: GroundPuffKind? = isWading ? .spray : .on(surface, snowy: snowy, precipitation: precipitationKind, season: environment.season, inTunnel: inTunnel)
+        thrownKind = kind
+        // (`ParticleGroup` draws clods of mud instead.)
+        let puffKind = kind == .mud && model.settings.render.contains(.particles) ? nil : kind
         puffs.advance(dt)
         if moving {
             let forward = rider.orientation.act(SIMD3<Float>(0, 0, -1))
             if sport == .cycling {
                 let axle = RiderMesh.rearAxle
-                puffs.roll(kind, meters: rolled, speed: speed, at: rider.position + rider.orientation.act(SIMD3(0, 0, axle.z)), forward: forward)
+                puffs.roll(puffKind, meters: rolled, speed: speed, at: rider.position + rider.orientation.act(SIMD3(0, 0, axle.z)), forward: forward)
             } else if let landing = Footfall.landing(from: phaseBefore, to: crankPhase) {
                 if let mix { sound.step(landing.foot, count: landing.count, ground: ground, volume: mix.step) }
                 let shoe = SIMD3<Float>(landing.foot == .right ? 0.085 : -0.085, 0, -0.25)
-                puffs.step(kind, at: rider.position + rider.orientation.act(shoe), forward: forward)
+                puffs.step(puffKind, at: rider.position + rider.orientation.act(shoe), forward: forward)
             }
         }
         updateBreath(dt: dt, moving: moving, snowLine: environment.snowLine, season: environment.season)
@@ -6097,6 +6103,7 @@ final class PlaygroundScene {
         }
         if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add(data.puddles, material, "puddles \(k)", haze: .water) }
         chunks[k] = entities
+        puddlePlaces[k] = model.settings.render.contains(.particles) && !data.puddles.isEmpty ? PuddleMesh.places(data.puddles) : nil
         leafTrees[k] = data.leafTrees.isEmpty ? nil : data.leafTrees
         snowTrees[k] = data.snowTrees.isEmpty ? nil : data.snowTrees
         removeHerd(k)
@@ -6446,6 +6453,19 @@ extension PlaygroundScene {
         var hasBikeLight: Bool { scene.tailLight.isEnabled }
         /// Bridges and tunnels of the way near the rider.
         var roadLevels: RoadLevels { scene.roadLevels }
+
+        /// What the wheels or shoes throw up now (`GroundPuffKind.on`), the turns of the pedals or strides so far, and how far behind the rider the camera is (m; 0 = at the eyes).
+        var thrown: GroundPuffKind? { scene.thrownKind }
+        var phase: Double { scene.crankPhase }
+        var sport: LiveSport { scene.model.sport }
+        var cameraBehind: Double { scene.model.cameraMode.behindDistance(for: scene.model.sport) }
+        /// Whether there is open water at a place on the way: a ford at a distance along it, or a puddle.
+        func isWater(at place: SIMD3<Float>, along: Double) -> Bool {
+            guard environment?.season != .winter else { return false }
+            if scene.waterFords.values.contains(where: { $0.contains { $0.contains(along) } }) { return true }
+            let k = max(Int(along / PlaygroundScene.chunkLength), 0)
+            return (k - 1...k + 1).contains { scene.chunks[$0] != nil && scene.puddlePlaces[$0]?.contains { $0.contains(place) } == true }
+        }
 
         // MARK: Heights
 
