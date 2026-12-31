@@ -327,11 +327,17 @@ final class PlaygroundScene {
     }()
     /// The light of the sky for lit surfaces (`litSurfaces`), and whether they are lit at the moment.
     private let skyLight = Entity()
-    private var surfacesLit: Bool { (model.settings.litSurfaces || model.settings.render.contains(.skylight)) && shadowShare > 0 }
+    private var surfacesLit: Bool { (model.settings.litSurfaces || model.settings.render.contains(.skylight)) && shadowShare > 0 && skyLightProblem == nil }
+    /// The picture of the surroundings that is shown, the one that comes in its place (over some seconds, when the ground gets another colour), what they were made for,
+    /// and how long that took (ms; the main thread goes on meanwhile).
+    private var skyLightMap: EnvironmentResource?
+    private var skyLightNext: (map: EnvironmentResource, clock: Double)?
+    private var skyLightMade: (generation: Int, ground: SIMD3<Float>)?
+    private var skyLightBuilding = false
+    private var skyLightProblem: String?
+    private var skyLightMilliseconds = 0.0
     /// Noise, relief, roughness and snow on the ground and the road: what the loaded graphs have.
     private var finish: SurfaceFinish = []
-    /// Strength of the sky light (a power of two), so that the shade is as bright as without lit surfaces.
-    private static let skyLightExponent: Float = 0
     private var objectMaterial: (any Material)?
     /// The cyclist and the runner: bright, saturated colours carried by a glow of their own (the sun light is dimmed so that the sum does not wash out), never fogged or toned by the season.
     /// Unlit: the colours of the figure are shown as they are (lit, they were washed out by sun and tone mapping).
@@ -980,10 +986,6 @@ final class PlaygroundScene {
         waterMaterials = [:]
         streamMaterials = [:]
         if settings.reflections { loadMirror() }
-        if surfacesLit, let image = try? makeImage(rgba: SkyBaker.surroundings(sky: skyPixels, width: 1024, height: 384), width: 256, height: 128, alpha: false),
-           let resource = try? EnvironmentResource(equirectangular: image, options: .init()) {
-            skyLight.components.set(ImageBasedLightComponent(source: .single(resource), intensityExponent: Self.skyLightExponent))
-        }
         if let texture = try? makeTexture(rgba: skyPixels, width: 1024, height: 384, mipmaps: false) {
             mirrorSky = (texture, nil)
             var material = UnlitMaterial()
@@ -3734,6 +3736,58 @@ final class PlaygroundScene {
         sun.look(at: target, from: target + direction * 100, relativeTo: nil)
     }
 
+    /// Makes the picture of the surroundings (`SkyLightMap`) when the scene is new or the land around has another colour (snow above the snow line).
+    private func updateSkyLight(dt: Double) {
+        guard surfacesLit, let environment else { return }
+        if skyLightMade?.generation != generation { skyLightNext = nil }
+        if var next = skyLightNext {
+            next.clock += dt
+            if let skyLightMap, next.clock < 4 {
+                skyLight.components.set(ImageBasedLightComponent(source: .blend(skyLightMap, next.map, Float(next.clock / 4))))
+                skyLightNext = next
+            } else {
+                skyLight.components.set(ImageBasedLightComponent(source: .single(next.map)))
+                (skyLightMap, skyLightNext) = (next.map, nil)
+            }
+            return
+        }
+        guard !skyLightBuilding else { return }
+        let ground = SkyLightMap.ground(altitude: lastGround, environment: environment), isNew = skyLightMade?.generation != generation
+        if !isNew, let made = skyLightMade, simd_distance(made.ground, ground) < 0.12 { return }
+        skyLightBuilding = true
+        let started = generation, share = shadowShare
+        Task {
+            do {
+                let began = ContinuousClock.now
+                let image = try await Task.detached(priority: .userInitiated) { try Self.halfFloatImage(SkyLightMap(environment: environment, ground: ground, share: share)) }.value
+                // (Nothing shows this picture itself: no sky is kept of it.)
+                let map = try await EnvironmentResource(equirectangular: image, options: .init(skyboxMode: .discard))
+                skyLightMilliseconds = (ContinuousClock.now - began) / .milliseconds(1)
+                if started == generation {
+                    skyLightMade = (started, ground)
+                    if isNew || skyLightMap == nil {
+                        skyLight.components.set(ImageBasedLightComponent(source: .single(map)))
+                        skyLightMap = map
+                    } else { skyLightNext = (map, 0) }
+                }
+            } catch {
+                // (Without it all shade would be black: back to the surfaces with their own glow.)
+                skyLightProblem = String(describing: error)
+                rebuildAll()
+            }
+            skyLightBuilding = false
+        }
+    }
+
+    /// Linear light in half floats, as `EnvironmentResource` takes it.
+    nonisolated private static func halfFloatImage(_ map: SkyLightMap) throws -> CGImage {
+        let info = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+        guard let provider = CGDataProvider(data: map.pixels.withUnsafeBytes { Data($0) } as CFData), let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
+              let image = CGImage(width: map.width, height: map.height, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: map.width * 8, space: space,
+                                  bitmapInfo: CGBitmapInfo(rawValue: info), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { throw TextureFailure() }
+        return image
+    }
+
     // MARK: Per frame
 
     func step(deltaTime dt: Double) {
@@ -3822,6 +3876,7 @@ final class PlaygroundScene {
         updateBats(dt: dt)
         updateMist()
         updateSnow(dt: dt)
+        updateSkyLight(dt: dt)
         updateLights()
         updatePicture(dt: dt)
         updateLifts(dt: dt)
@@ -5310,7 +5365,7 @@ final class PlaygroundScene {
 
     /// The material of the plants for a fog band (-1: without fog); `nil` when it is switched off, not there yet or cannot be used.
     private func plantMaterial(band: Int) -> (any Material)? {
-        guard model.settings.treeDetail, let plantGraphs, let plantTextures, plantProblem == nil, !surfacesLit, let environment else { return nil }
+        guard model.settings.treeDetail, let plantGraphs, let plantTextures, plantProblem == nil, let environment else { return nil }
         let fogged = band >= 0 && band < hazeAmounts.count && environment.sky.hasObjectHaze, key = fogged ? band : -1
         if let cached = plantMaterials[key] { return cached }
         let isLit = shadowShare > 0 && !fogged
@@ -5323,7 +5378,7 @@ final class PlaygroundScene {
         do {
             if isLit {
                 // (The second row of both tables: things that the sun lights.)
-                let tables = ObjectPalette.shadowTable(table, share: shadowShare), second = ObjectPalette.count * 4
+                let tables = ObjectPalette.shadowTable(table, share: surfacesLit ? 1 : shadowShare), second = ObjectPalette.count * 4
                 try set(.colours, row(Array(tables.sunlit.dropFirst(second))))
                 try set(.glow, row(Array(tables.glow.dropFirst(second))))
             } else {
@@ -6009,7 +6064,7 @@ final class PlaygroundScene {
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         \(groups.map(\.report).joined(separator: "\n"))
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
-        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(surfacesLit ? "on" : "off")
+        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(skyLightProblem ?? (surfacesLit ? "on, light of the sky made in \(f(skyLightMilliseconds, 0)) ms" : "off"))
         Processor for the scene: \(stepText)
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)

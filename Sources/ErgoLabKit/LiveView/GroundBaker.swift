@@ -384,25 +384,6 @@ public enum SkyBaker {
         return result
     }
 
-    /// The surroundings as a full equirectangular picture (`outWidth` x `outWidth / 2`, zenith in the first row) for the light of the sky on lit
-    /// surfaces: `sky` is a picture of `bake` (90 degrees above to 10 below the horizon), below it lies a green-grey ground as bright as the horizon lets it be.
-    public static func surroundings(sky: [UInt8], width: Int, height: Int, outWidth: Int = 256) -> [UInt8] {
-        let rows = outWidth / 2
-        var pixels = [UInt8](repeating: 255, count: outWidth * rows * 4)
-        for y in 0..<rows {
-            let elevation = 90 - (Double(y) + 0.5) / Double(rows) * 180, below = elevation < 0
-            let row = min(max(Int((90 - max(elevation, 0)) / 100 * Double(height)), 0), height - 1)
-            for x in 0..<outWidth {
-                let from = (row * width + x * width / outWidth) * 4, to = (y * outWidth + x) * 4
-                let ground: [Float] = [0.42, 0.46, 0.34]
-                // (Half of its colour only: haze and light from all around take the blue out of real shade.)
-                let grey = (Float(sky[from]) + Float(sky[from + 1]) + Float(sky[from + 2])) / 3
-                for c in 0..<3 { pixels[to + c] = UInt8((Float(sky[from + c]) + grey) / 2 * (below ? ground[c] : 1)) }
-            }
-        }
-        return pixels
-    }
-
     /// The colour of the sky at the horizon (also the haze colour of far terrain).
     public static func horizonColor(sunElevation: Double, sky: SkyConditions = SkyConditions(cloudCover: 0, fog: 0)) -> SIMD3<Float> {
         colours(sunElevation: sunElevation, sky: sky).horizon

@@ -33,18 +33,3 @@ import simd
         }
     }
 }
-
-@Suite struct SurroundingsTests {
-    @Test func skyAboveAndDarkerGroundBelow() {
-        // A sky that is blue at the top and white at the horizon.
-        let width = 64, height = 50
-        var sky = [UInt8](repeating: 255, count: width * height * 4)
-        for y in 0..<height / 2 { for x in 0..<width { sky[(y * width + x) * 4] = 55 } }
-        let all = SkyBaker.surroundings(sky: sky, width: width, height: height, outWidth: 32)
-        #expect(all.count == 32 * 16 * 4)
-        func pixel(_ row: Int) -> [UInt8] { Array(all[(row * 32 + 5) * 4..<(row * 32 + 5) * 4 + 3]) }
-        #expect(pixel(0)[0] < pixel(0)[2] && pixel(0)[0] > 55)
-        #expect(pixel(7) == [255, 255, 255])
-        #expect(pixel(12)[1] > pixel(12)[2] && pixel(12)[1] < 130)
-    }
-}
