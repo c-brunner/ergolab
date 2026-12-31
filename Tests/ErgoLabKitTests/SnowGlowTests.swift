@@ -218,10 +218,33 @@ struct NodeCalculator {
         }
     }
 
+    /// Ground with soft shadows: what a mountain has taken of the sun cannot be taken again, and no snow turns blue twice.
+    @Test func softShadowsTakeOnlyTheSunThatIsThere() {
+        typealias B = ReflectionGraph.Builder
+        let e = Self.environment(12), colour = Self.linear(Self.baked(Self.snow, e, sun: e.sunDirection.y))
+        for snowy in [false, true] {
+            for sunny in [Float(0), 0.3, 1] {
+                var b = B(root: Self.root), values = Self.values(e)
+                (values["colour"], values["before"], values["sunny"], values["left"]) = (colour, colour, V(repeating: sunny), V(repeating: 1 - 0.4 * sunny))
+                let snow = { (b: inout B, plain: String) in SnowGlow.split(&b, plain, before: "before", glow: "left", sunny: "sunny", at: Self.place(.ground)) }
+                let split = SurfaceLight.split(&b, "colour", glow: "left", snow: snowy ? snow : nil)
+                var calculator = NodeCalculator(b, values: values)
+                let sun = calculator.value(split.base) * sunny, glow = calculator.value(split.glow)
+                // (0.4 of the light comes from the lamp, as `values` says.)
+                #expect(simd_length(sun * 0.4 + glow - colour) < 2e-3)
+                if sunny == 0 { #expect(simd_length(glow - colour) < 1e-3) } else { #expect(glow.x < colour.x) }
+            }
+        }
+    }
+
     @Test func theGraphsAreWhole() {
         for lit in [false, true] {
             #expect(GraphText(GroundGraph.usda(lit: lit, finish: .snowGlow), material: GroundGraph.materialPath).isWhole && GraphText(RoadGraph.usda(lit: lit, finish: .snowGlow), material: RoadGraph.materialPath).isWhole)
         }
+        let all: SurfaceFinish = [.noise, .relief, .roughness, .snowGlow]
+        #expect(GraphText(GroundGraph.usda(lit: true, finish: all, soft: true), material: GroundGraph.materialPath).isWhole)
+        #expect(GraphText(RoadGraph.usda(lit: true, finish: all, mirrors: true, soft: true), material: RoadGraph.materialPath).isWhole)
+        #expect(GraphText(RoadGraph.usda(lit: true, ragged: true, finish: all, soft: true), material: RoadGraph.materialPath).isWhole)
         #expect(!GroundGraph.usda(lit: true, finish: .noise).contains("finishSnowFrom>"))
     }
 }

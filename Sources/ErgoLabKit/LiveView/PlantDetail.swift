@@ -109,7 +109,7 @@ public enum PlantGraph {
     /// Metres from the eye at which the pattern begins to fade, and where it is gone.
     static let fadeStart: Float = 60, fadeEnd: Float = 330
 
-    public static func usda(lit: Bool = false) -> String {
+    public static func usda(lit: Bool = false, soft: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         func path(_ i: Input) -> String { "\(materialPath).inputs:\(i.rawValue)" }
         func texture(_ i: Input, at coordinate: String, wraps: Bool) -> String {
@@ -150,7 +150,9 @@ public enum PlantGraph {
         }
         let surface: String
         if lit {
-            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(look(.colours))", "color3f emissiveColor -> \(look(.glow))",
+            var sunny = look(.colours)
+            if soft { sunny = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(sunny)", "float in2 -> " + b.softShade(position, away: away, root: materialPath, on: .thing)]) }
+            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(sunny)", "color3f emissiveColor -> \(look(.glow))",
                                                                                 "float roughness = 1", "float metallic = 0", "float specular = 0"]) + "out"
         } else {
             surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(look(.colours))", "bool applyPostProcessToneMap = 1"]) + "out"
@@ -190,7 +192,7 @@ public enum PlantGraph {
                 float inputs:wind = 0
                 asset inputs:clouds
                 float inputs:shade = 0
-                token outputs:mtlx:surface.connect = <\(surface)>
+        \(ShadowRules.declarations(soft))        token outputs:mtlx:surface.connect = <\(surface)>
                 token outputs:realitykit:vertex.connect = <\(vertex)>
 
         \(b.nodes.joined(separator: "\n\n"))

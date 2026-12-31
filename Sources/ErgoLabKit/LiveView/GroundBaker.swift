@@ -337,6 +337,8 @@ public enum GroundBaker {
                 if mask != nil {
                     let detail = GroundDetail.maskPixel(ground.detail, normal: normal, clear: 1 - hazeAmount(i, j))
                     mask?[base] = detail.0; mask?[base + 1] = detail.1; mask?[base + 2] = detail.2
+                    // How much light of the sun there is, against level ground: what a shadow can take away (`ShadowRules`).
+                    mask?[base + 3] = UInt8(min(direct / max(sunDirection.z, 0.05), 1) * 255)
                 }
             }
         }

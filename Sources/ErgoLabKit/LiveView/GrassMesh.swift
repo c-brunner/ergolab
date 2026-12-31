@@ -243,7 +243,7 @@ public enum GrassGraph {
     /// The shadows of the clouds (`CloudShade`).
     public static let cloudsInput = "clouds", shadeInput = "shade"
 
-    public static func usda(lit: Bool = false) -> String {
+    public static func usda(lit: Bool = false, soft: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         let coordinate = b.add("ND_separate2_vector2", [("float", "outx"), ("float", "outy")],
                                ["float2 in -> " + b.add("ND_texcoord_vector2", [("float2", "out")], ["int index = 0"]) + "out"])
@@ -262,7 +262,14 @@ public enum GrassGraph {
         let surface: String
         if lit {
             let glow = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(colour)", "float in2 -> \(materialPath).inputs:\(glowInput)"])
-            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(colour)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
+            var sunny = colour
+            if soft {
+                let eye = b.parts(b.vector("ND_realitykit_cameraposition_vector3", []))
+                let away = b.number("ND_magnitude_vector3", ["float3 in -> " + b.vector("ND_combine3_vector3", [
+                    "float in1 -> " + b.minus(place.x, eye.x), "float in2 -> " + b.minus(place.y, eye.y), "float in3 -> " + b.minus(place.z, eye.z)])])
+                sunny = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(colour)", "float in2 -> " + b.softShade(place, away: away, root: materialPath, on: .grass)])
+            }
+            surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(sunny)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
                                                                                 "float metallic = 0", "float specular = 0"]) + "out"
         } else {
             surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(colour)", "bool applyPostProcessToneMap = 1"]) + "out"
@@ -297,7 +304,7 @@ public enum GrassGraph {
                 color3f inputs:\(snowColourInput) = (1, 1, 1)
                 asset inputs:\(cloudsInput)
                 float inputs:\(shadeInput) = 0
-                token outputs:mtlx:surface.connect = <\(surface)>
+        \(ShadowRules.declarations(soft))        token outputs:mtlx:surface.connect = <\(surface)>
                 token outputs:realitykit:vertex.connect = <\(vertex)>
 
         \(b.nodes.joined(separator: "\n\n"))

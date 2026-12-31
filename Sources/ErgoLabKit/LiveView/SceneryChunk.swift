@@ -111,6 +111,8 @@ public struct SceneryChunkData: Sendable {
     public var trees: [PlantDetail.Tree] = [], distantTrees: [PlantDetail.Tree] = []
     /// The animals that are in `distant` but not in `objects`, because they move (`HerdLife`).
     public var herds: [FieldLife.Animal] = []
+    /// Where they are in the indices of `distant`.
+    public var movingIndices: [Range<Int>] = []
     /// The feet of the broadleaf trees, for the leaves that fall in autumn (`FallingLeaves`).
     public var leafTrees: [FallingLeaves.Tree] = []
     /// The near conifers that carry snow (`SnowSlides`).
@@ -648,7 +650,9 @@ public enum SceneryChunk {
             }
             if params.movesHerds, !place.isLying {
                 data.herds.append(.init(isCow: isCow, foot: foot, turn: place.turn, pick: place.pick))
+                let from = data.distant.indices.count
                 add(&data.distant)
+                data.movingIndices.append(from..<data.distant.indices.count)
             } else { add(&data.objects) }
         }
         for piece in Int((start / FieldLife.spacing).rounded(.up))..<max(Int((end / FieldLife.spacing).rounded(.up)), Int((start / FieldLife.spacing).rounded(.up))) {

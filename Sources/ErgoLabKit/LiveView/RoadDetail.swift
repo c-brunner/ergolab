@@ -72,7 +72,7 @@ public enum RoadGraph {
     static let drops: [(cell: Float, rate: Float, shift: Float)] = [(0.42, 1.7, 0), (0.31, 2.1, 17.3), (0.55, 1.4, 41.9)]
 
     /// `ragged`: for natural paths, whose edges are cut out by the alpha of the picture. `mirrors`: a wet road with the sky in it (`ReflectionGraph.wetRoad`)
-    public static func usda(lit: Bool = false, ragged: Bool = false, finish: SurfaceFinish = [], mirrors: Bool = false) -> String {
+    public static func usda(lit: Bool = false, ragged: Bool = false, finish: SurfaceFinish = [], mirrors: Bool = false, soft: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         func path(_ i: Input) -> String { "\(materialPath).inputs:\(i.rawValue)" }
         func pair(_ x: String, _ y: String) -> String { b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(x)", "float in2 -> \(y)"]) + "out" }
@@ -135,9 +135,10 @@ public enum RoadGraph {
         let surface: String
         if lit {
             let snow = { (b: inout ReflectionGraph.Builder, plain: String) in SnowGlow.split(&b, plain, before: before, glow: path(.glow), at: spot) }
-            let (base, glow) = SurfaceLight.split(&b, wet, glow: path(.glow), snow: finish.contains(.snowGlow) ? snow : nil)
+            var (base, glow) = SurfaceLight.split(&b, wet, glow: path(.glow), snow: finish.contains(.snowGlow) ? snow : nil)
+            if soft { base = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(base)", "float in2 -> " + b.softShade(place, away: away, root: materialPath, on: .ground)]) }
             surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(base)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
-                                                                                "float metallic = 0", "float specular = 0"]) + "out"
+                                                                                "float metallic = 0", "float specular = 0"] + cut) + "out"
         } else {
             surface = b.add("ND_realitykit_unlit_surfaceshader", [("token", "out")], ["color3f color -> \(wet)", "bool applyPostProcessToneMap = 1"] + cut) + "out"
         }
@@ -163,7 +164,7 @@ public enum RoadGraph {
                 float inputs:glow = 1
                 asset inputs:clouds
                 float inputs:shade = 0
-        \(SurfaceFinish.declarations(finish))\(mirrors ? ReflectionGraph.wetRoadDeclarations : "")        token outputs:mtlx:surface.connect = <\(surface)>
+        \(SurfaceFinish.declarations(finish))\(mirrors ? ReflectionGraph.wetRoadDeclarations : "")\(ShadowRules.declarations(soft))        token outputs:mtlx:surface.connect = <\(surface)>
 
         \(b.nodes.joined(separator: "\n\n"))
             }

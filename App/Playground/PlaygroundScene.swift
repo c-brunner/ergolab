@@ -316,6 +316,10 @@ final class PlaygroundScene {
     /// The light that shows an untextured white surface facing it just as an unlit material does (measured, see `Plans/live-view-architecture.md`).
     private static let shadowSunLux: Float = 3140
     private static let shadowReach: Float = 120
+    /// Soft shadows of what stands still (`ShadowRules`, `.softshadows`); the shadow maps of RealityKit are then for the rider and small things only.
+    private var softMap: SoftShadowMap?
+    private var softShadows = false
+    private var sunlitGraph: ShaderGraphMaterial?, sunlitLoading = false, sunlitMissed = false, softProblem: String?
     private static let sunDiscBrightness: Float = 6
     /// The disc of the sun, brighter than the sky texture can be (white in a texture ends up light grey on the screen).
     private let sunDisc = ModelEntity()
@@ -846,11 +850,14 @@ final class PlaygroundScene {
         self.environment = environment
         shadowShare = settings.hasShadows ? SunLight.shadowShare(environment: environment) : 0
         var wanted = SurfaceFinish(settings.render)
+        let wasSoft = softShadows
+        prepareSoftShadows(environment)
+        if wasSoft != softShadows { (plantGraphs, grassMaterials) = (nil, nil) }          // (their lit forms are others)
         if !SnowGlow.shows(environment) { wanted.remove(.snowGlow) }
         // (Under the snow of winter there is no noise to see: it would only cost time.)
         if environment.season == .winter { wanted.remove(.noise) }
         let wet = settings.render.contains(.mirror) && settings.weather.precipitation == .rain
-        if wanted != finish || wet != roadMirrors {
+        if wanted != finish || wet != roadMirrors || wasSoft != softShadows {
             // (The parts of the finish are in the shader graphs themselves.)
             roadMirrors = wet
             finish = wanted
@@ -1117,6 +1124,13 @@ final class PlaygroundScene {
         return material
     }
 
+    private static func seenFromBothSides(_ material: any Material) -> any Material {
+        if var plain = material as? UnlitMaterial { plain.faceCulling = .none; return plain }
+        if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; return lit }
+        if var graph = material as? ShaderGraphMaterial { graph.faceCulling = .none; return graph }          // (with soft shadows)
+        return material
+    }
+
     /// With shadows on, the colour table has two rows: things as they are (the glow alone: turning blades), and things in the sun, which show
     /// shadows like the ground does (`descriptor(receives:)`).
     private func objectTableMaterial(_ environment: LiveEnvironment) -> (any Material)? {
@@ -1124,6 +1138,7 @@ final class PlaygroundScene {
         let table = ObjectPalette.shadowTable(colourTable(environment), share: surfacesLit ? 1 : shadowShare)
         guard let glow = try? makeTexture(rgba: table.glow, width: ObjectPalette.count, height: 2, mipmaps: false),
               let sunlit = try? makeTexture(rgba: table.sunlit, width: ObjectPalette.count, height: 2, mipmaps: false) else { return nil }
+        if let soft = sunlitMaterial(base: sunlit, light: 1, glow: glow, glowLight: 1) { return soft }
         var material = PhysicallyBasedMaterial()
         material.baseColor = .init(tint: .white, texture: .init(sunlit))
         material.emissiveColor = .init(color: .black, texture: .init(glow))
@@ -1143,6 +1158,73 @@ final class PlaygroundScene {
             }
         }
         return material
+    }
+
+    // MARK: Soft shadows
+
+    /// Whether the soft shadows are used, from the switch, the weather and the hour. Without the detail materials, which read them, the old shadow maps stay.
+    private func prepareSoftShadows(_ environment: LiveEnvironment) {
+        let settings = model.settings
+        softShadows = settings.render.contains(.softshadows) && shadowShare > 0 && settings.groundDetail && settings.roadDetail && settings.treeDetail
+        guard softShadows else { return softMap = nil }
+        if softMap == nil { softMap = SoftShadowMap() }
+        guard let softMap, softMap.problem == nil, softProblem == nil else { return softShadows = false }
+        softMap.reset(sun: environment.sunDirection)
+        if !hasSunlitGraph() { sunlitMissed = true }
+    }
+
+    /// The material of the houses with soft shadows is loaded once, before the scene is built for them.
+    private func hasSunlitGraph() -> Bool {
+        guard sunlitGraph == nil, softProblem == nil else { return true }
+        guard !sunlitLoading else { return false }
+        sunlitLoading = true
+        Task {
+            do { sunlitGraph = try await ShaderGraphMaterial(named: SunlitGraph.materialPath, from: Data(SunlitGraph.usda().utf8)) } catch { softProblem = String(describing: error) }
+            sunlitLoading = false
+            // (A scene that could not wait has houses without soft shadows.)
+            if sunlitMissed { rebuildAll() }
+            sunlitMissed = false
+        }
+        return false
+    }
+
+    /// Streets that are built before their material is there would keep a plain one, on which no soft shadow falls (not for long: it may never come).
+    private var waitsForRoads: Bool { softShadows && roadLoadingSince.map { Date().timeIntervalSince($0) < 4 } ?? false }
+
+    private func setSoftShadows(on material: inout ShaderGraphMaterial) throws {
+        guard softShadows, let softMap, let environment else { return }
+        let frame = ShadowRules.Frame(sun: environment.sunDirection)
+        func set(_ input: ShadowRules.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        try set(.softMap, .textureResource(softMap.texture))
+        try set(.softAcross, .simd3Float(frame.across))
+        try set(.softAlong, .simd3Float(frame.along))
+        try set(.softSun, .simd3Float(frame.sun))
+        try set(.softSpread, .float(ShadowRules.spread(sky: environment.sky)))
+        try set(.softWind, .float(model.settings.weather.grassSway))
+    }
+
+    /// A lit material with a glow of its own that shows the soft shadows; `nil` without them.
+    private func sunlitMaterial(base: TextureResource, light: Float, glow: TextureResource, glowLight: Float) -> (any Material)? {
+        guard softShadows, !surfacesLit, var material = sunlitGraph else { return nil }
+        func set(_ input: SunlitGraph.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
+        do {
+            try set(.base, .textureResource(base))
+            try set(.light, .float(light))
+            try set(.glow, .textureResource(glow))
+            try set(.glowLight, .float(glowLight))
+            try setSoftShadows(on: &material)
+            return material
+        } catch {
+            softProblem = String(describing: error)
+            return nil
+        }
+    }
+
+    /// Something that stands still throws a soft shadow and leaves the shadow maps of RealityKit.
+    private func castSoftly(_ entity: Entity, _ mesh: MeshData, isRigid: Bool = true) {
+        guard softShadows, let softMap else { return }
+        entity.components.set(DynamicLightShadowComponent(castsShadow: false))
+        softMap.add(mesh, owner: entity, isRigid: isRigid)
     }
 
     /// Prepares the entity of a ground surface for the sun with shadows: it takes light from the sun only and casts no shadow itself
@@ -1349,7 +1431,9 @@ final class PlaygroundScene {
         pixels = HazeTint.apply(rgba: pixels, colour: SettlingSnow.colour(light: 1), amount: SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep))
         if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
         guard let texture = try? makeTexture(rgba: pixels, width: size, height: size, mipmaps: true) else { return nil }
-        var material = groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
+        let light = SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))
+        var material = sunlitMaterial(base: texture, light: light, glow: texture, glowLight: light * (1 - shadowShare))
+            ?? groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
         if surfacesLit, var lit = material as? PhysicallyBasedMaterial {
             if finish.contains(.roughness) {
                 let values = MaterialTable.wall(pattern, snowy: environment.season == .winter)
@@ -3333,7 +3417,7 @@ final class PlaygroundScene {
             if !wanted.isEmpty, heronMeshes.isEmpty { buildAnimalMeshes("heron", into: \.heronMeshes) { [Herons.standing(), Herons.flying(), Herons.wing(side: 1), Herons.wing(side: -1)] } }
             // (Not a `vehicle`: the wings are seen from both sides.)
             guard heronMeshes.count == 4, var material: any Material = figureMaterial else { return }
-            if var plain = material as? UnlitMaterial { plain.faceCulling = .none; material = plain } else if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; material = lit }
+            material = Self.seenFromBothSides(material)
             for (cell, heron) in wanted where herons[cell] == nil {
                 let body = ModelEntity(mesh: heronMeshes[0], materials: [material])
                 body.isEnabled = false
@@ -3480,7 +3564,7 @@ final class PlaygroundScene {
                 }, heightAt: { sampler.nearHeight(east: $0, north: $1) }) else { continue }
                 // (Seen from below and with wings that go up and down: from both sides. Not a `vehicle`, whose material would be put back.)
                 guard var material: any Material = figureMaterial else { continue }
-                if var plain = material as? UnlitMaterial { plain.faceCulling = .none; material = plain } else if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; material = lit }
+                material = Self.seenFromBothSides(material)
                 bats[k] = made.map { bat in
                     let entity = ModelEntity(mesh: batMeshes[0], materials: [material])
                     entity.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -3713,7 +3797,7 @@ final class PlaygroundScene {
             for k in wanted where flights[k] == nil {
                 guard let birdMesh, let birds = BirdFlight.birds(piece: k, route: route, heightAt: { sampler.height(east: $0, north: $1) }) else { continue }
                 var material = objectMaterial
-                if var plain = material as? UnlitMaterial { plain.faceCulling = .none; material = plain } else if var lit = material as? PhysicallyBasedMaterial { lit.faceCulling = .none; material = lit }
+                material = Self.seenFromBothSides(material)
                 flights[k] = birds.map { bird in
                     let entity = ModelEntity(mesh: birdMesh, materials: [material])
                     entity.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -3877,6 +3961,10 @@ final class PlaygroundScene {
             // depth bias makes the shadow of the rider vanish, a smaller one leaves stripes on roofs under a low sun.
             var shadow = DirectionalLightComponent.Shadow(shadowProjection: .automatic(maximumDistance: Self.shadowReach), depthBias: 3)
             shadow.cascades = .fixed(4, bias: -0.5)
+            if softShadows {
+                shadow.shadowProjection = .automatic(maximumDistance: ShadowRules.nearReach)
+                shadow.cascades = .fixed(2, bias: -0.5)          // (with one, the wheels are gone from the shadow of the rider)
+            }
             sun.shadow = shadow
             sun.look(at: .zero, from: direction * 100, relativeTo: nil)
             return
@@ -3953,6 +4041,7 @@ final class PlaygroundScene {
             return
         }
         if model.settings != appliedSettings {
+            if model.settings.render.contains(.softshadows), !hasSunlitGraph() { return }          // (a moment, once)
             rebuildAll()
             return
         }
@@ -4007,6 +4096,7 @@ final class PlaygroundScene {
         updateCamera(route: route, dt: dt)
         cameraMovement.step(position: camera.position(relativeTo: nil), orientation: camera.orientation(relativeTo: nil), view: CameraMode.allCases.firstIndex(of: model.cameraMode) ?? 0,
                             isMoving: distance != distanceBefore, dt: dt)
+        if softShadows { softMap?.update(rider: rider.position(relativeTo: sceneryRoot), dt: dt) }
         updateGlare(dt: dt)
         updateGroundContact(from: distanceBefore, phase: phaseBefore, dt: dt)
         updatePrecipitation(dt: dt)
@@ -4878,7 +4968,7 @@ final class PlaygroundScene {
             farTileCount[k] = nil
             chunkTriangles[-20_000 - k] = nil
         }
-        guard farBuilding.isEmpty else { return }
+        guard farBuilding.isEmpty, !waitsForRoads else { return }
         for k in keep.sorted() {
             guard let streets = osmFarStreets[k], !streets.isEmpty else { continue }
             if farComplete[k] == true { continue }
@@ -4927,6 +5017,7 @@ final class PlaygroundScene {
     /// something had to be left out).
     private func updateDetailMeshes() {
         guard let route, let sampler else { return }
+        guard !waitsForRoads else { return }
         // Pieces the rider has left behind are taken down. Their map data stays, so they are built again when the rider comes back.
         let wanted = Set(OSMDetails.indices(route: route, from: distance - 600, to: distance + 2500))
         let here = route.point(at: distance)
@@ -5064,6 +5155,7 @@ final class PlaygroundScene {
                 sceneryRoot.addChild(entity)
                 detailEntities[j] = entity
                 registerHaze(entity, kind: .palette)
+                castSoftly(entity, mesh)
                 triangles += mesh.triangleCount
             }
             // The walls: one entity per wall colour, with the tiled texture of that colour (brick, stone, boards, plaster ...).
@@ -5080,6 +5172,7 @@ final class PlaygroundScene {
                 sceneryRoot.addChild(entity)
                 wallEntities.append(entity)
                 registerHaze(entity, kind: .wall(index))
+                castSoftly(entity, wallMesh)
                 triangles += wallMesh.triangleCount
             }
             // (Taken down together with the walls.)
@@ -5206,6 +5299,7 @@ final class PlaygroundScene {
                 let entity = ModelEntity(mesh: resource, materials: [objectMaterial])
                 sceneryRoot.addChild(entity)
                 registerHaze(entity, kind: .palette)
+                castSoftly(entity, piece.mesh)
                 yard.stands = entity
             }
             for (kind, mesh) in [(MovingKind.sprinkler, piece.water), (.laundry, piece.laundry)] { if let entity = addMoving(kind, mesh, j) { yard.moving.append((kind, entity)) } }
@@ -5442,7 +5536,7 @@ final class PlaygroundScene {
                 let surface = MaterialParameters.Texture(texture, sampler: Self.edgeSampler)
                 let material: any Material
                 if id.zoom == 14 {
-                    if let mask, model.settings.groundDetail { groundTextures[id] = (texture, try makeTexture(rgba: mask, width: size, height: size, mipmaps: true, isData: true)) }
+                    if let mask, model.settings.groundDetail { groundTextures[id] = (texture, try makeTexture(rgba: mask, width: size, height: size, mipmaps: true, alpha: softShadows, isData: true)) }
                     material = detailedGround(id) ?? groundMaterial(tint: 1, texture: surface)
                 } else {
                     var coarse = UnlitMaterial()
@@ -5511,13 +5605,15 @@ final class PlaygroundScene {
     private func loadPlantMaterials() {
         guard plantGraphs == nil, plantLoadingSince == nil, plantProblem == nil else { return }
         plantLoadingSince = Date()
+        let soft = softShadows
         Task {
             do {
                 let pixels = await Task.detached { PlantDetail.pattern() }.value
                 let unlit = try await ShaderGraphMaterial(named: PlantGraph.materialPath, from: Data(PlantGraph.usda().utf8))
-                let lit = try await ShaderGraphMaterial(named: PlantGraph.materialPath, from: Data(PlantGraph.usda(lit: true).utf8))
+                let lit = try await ShaderGraphMaterial(named: PlantGraph.materialPath, from: Data(PlantGraph.usda(lit: true, soft: soft).utf8))
                 plantTextures = (try makeTexture(rgba: PlantDetail.kinds(), width: ObjectPalette.count, height: 1, mipmaps: false, isData: true),
                                  try makeTexture(rgba: pixels, width: PlantDetail.size, height: PlantDetail.size, mipmaps: true, isData: true))
+                guard soft == softShadows else { plantLoadingSince = nil; return loadPlantMaterials() }
                 plantGraphs = (unlit, lit)
             } catch { plantProblem = String(describing: error) }
             plantLoadingSince = nil
@@ -5550,6 +5646,7 @@ final class PlaygroundScene {
             try set(.strength, .float(fogged ? 1 - hazeAmounts[band] : 1))
             try set(.wind, .float(model.settings.weather.grassSway))
             try setCloudShade(on: &material)
+            if isLit { try setSoftShadows(on: &material) }
         } catch {
             plantProblem = String(describing: error)
             return nil
@@ -5563,17 +5660,17 @@ final class PlaygroundScene {
     private func loadRoadMaterials() {
         guard roadGraphs == nil, roadLoadingSince == nil, roadProblem == nil else { return }
         roadLoadingSince = Date()
-        let finish = finish, mirrors = roadMirrors
+        let finish = finish, mirrors = roadMirrors, soft = softShadows
         Task {
             do {
                 let wantsRelief = finish.contains(.relief) && roadRelief == nil
                 let (pixels, relief) = await Task.detached { SurfaceRelief.road(relief: wantsRelief) }.value
                 if let relief { roadRelief = try await reliefTextures(relief) }
                 let unlit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(finish: finish, mirrors: mirrors).utf8))
-                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true, finish: finish, mirrors: mirrors).utf8))
-                let ragged = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(ragged: true, finish: finish).utf8))
+                let lit = try await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: true, finish: finish, mirrors: mirrors, soft: soft).utf8))
+                let ragged = try? await ShaderGraphMaterial(named: RoadGraph.materialPath, from: Data(RoadGraph.usda(lit: soft, ragged: true, finish: finish, soft: soft).utf8))
                 // (Another finish was chosen meanwhile.)
-                guard finish == self.finish, mirrors == roadMirrors else { roadLoadingSince = nil; return loadRoadMaterials() }
+                guard finish == self.finish, mirrors == roadMirrors, soft == softShadows else { roadLoadingSince = nil; return loadRoadMaterials() }
                 raggedRoad = ragged
                 roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
                 roadGraphs = (unlit, lit)
@@ -5593,7 +5690,7 @@ final class PlaygroundScene {
         guard model.settings.roadDetail, let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
         // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds, the light in trodden snow, the mud and the shine.)
         let suits = RoadDetail.suits(surface)
-        guard suits || ((cloudShadeAmount > 0 || finish.contains(.noise) || finish.contains(.roughness) || (look.snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
+        guard suits || softShadows || ((cloudShadeAmount > 0 || finish.contains(.noise) || finish.contains(.roughness) || (look.snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
         guard var material = !suits ? raggedRoad : shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit else { return nil }
         let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface) * clear : .zero
         func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }
@@ -5610,6 +5707,7 @@ final class PlaygroundScene {
             try setRoughness(on: &material, look: look, clear: clear)
             try setCloudShade(on: &material)
             if roadMirrors, suits { try setWetSky(on: &material) }
+            try setSoftShadows(on: &material)
             return material
         } catch {
             roadProblem = String(describing: error)
@@ -5632,15 +5730,15 @@ final class PlaygroundScene {
     private func loadGroundMaterials() {
         guard groundMaterials == nil, !groundLoading, groundProblem == nil else { return }
         groundLoading = true
-        let finish = finish
+        let finish = finish, soft = softShadows
         Task {
             do {
                 let wantsRelief = finish.contains(.relief) && groundRelief == nil
                 let (pixels, relief) = await Task.detached { SurfaceRelief.ground(relief: wantsRelief) }.value
                 if let relief { groundRelief = try await reliefTextures(relief) }
                 let unlit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(finish: finish).utf8))
-                let lit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(lit: true, finish: finish).utf8))
-                guard finish == self.finish else { groundLoading = false; return loadGroundMaterials() }
+                let lit = try await ShaderGraphMaterial(named: GroundGraph.materialPath, from: Data(GroundGraph.usda(lit: true, finish: finish, soft: soft).utf8))
+                guard finish == self.finish, soft == softShadows else { groundLoading = false; return loadGroundMaterials() }
                 groundPattern = try makeTexture(rgba: pixels, width: GroundDetail.size, height: GroundDetail.size, mipmaps: true, isData: true)
                 groundMaterials = (unlit, lit)
                 for (id, entity) in terrainEntities { if let material = detailedGround(id) { entity.model?.materials = [material] } }
@@ -5674,6 +5772,7 @@ final class PlaygroundScene {
             }
             try setSnow(on: &material)
             try setCloudShade(on: &material)
+            if shadowShare > 0 { try setSoftShadows(on: &material) }
             return material
         } catch {
             groundProblem = String(describing: error)
@@ -5770,12 +5869,14 @@ final class PlaygroundScene {
     private func loadGrassMaterials() {
         guard grassMaterials == nil, !grassLoading, grassProblem == nil else { return }
         grassLoading = true
+        let soft = softShadows
         Task {
             do {
                 var unlit = try await ShaderGraphMaterial(named: GrassGraph.materialPath, from: Data(GrassGraph.usda().utf8))
-                var lit = try await ShaderGraphMaterial(named: GrassGraph.materialPath, from: Data(GrassGraph.usda(lit: true).utf8))
+                var lit = try await ShaderGraphMaterial(named: GrassGraph.materialPath, from: Data(GrassGraph.usda(lit: true, soft: soft).utf8))
                 unlit.faceCulling = .none
                 lit.faceCulling = .none
+                guard soft == softShadows else { grassLoading = false; return loadGrassMaterials() }
                 grassMaterials = (unlit, lit)
             } catch { grassProblem = String(describing: error) }
             grassLoading = false
@@ -5791,6 +5892,7 @@ final class PlaygroundScene {
                 if shadowShare > 0 { try material.setParameter(name: GrassGraph.glowInput, value: .float(1 - shadowShare)) }
                 try setSnow(on: &material, linear: true)
                 try setCloudShade(on: &material)
+                if shadowShare > 0 { try setSoftShadows(on: &material) }
                 return material
             } catch { grassProblem = String(describing: error) }
         }
@@ -6001,7 +6103,7 @@ final class PlaygroundScene {
         herdCheck = 0
         var plants = ChunkPlants(showsNear: chunkIsNear(k, wasNear: false), nearTriangles: data.objects.triangleCount,
                                  distantTriangles: data.distant.triangleCount, otherTriangles: data.road.triangleCount + data.rails.triangleCount)
-        if plants.showsNear { plants.near = addPlants(data.objects, data.trees, k) } else { plants.distant = addPlants(data.distant, data.distantTrees, k) }
+        if plants.showsNear { plants.near = addPlants(data.objects, data.trees, k) } else { plants.distant = addPlants(data.distant, data.distantTrees, k, isDistant: true, moving: data.movingIndices) }
         chunkPlants[k] = plants
         countTriangles(k)
         // The other mesh is a job of its own, so that one frame does not have to upload both. (A chunk that is built again comes later in
@@ -6009,13 +6111,13 @@ final class PlaygroundScene {
         let started = generation
         enqueue("plants \(k)") { [self] in
             guard started == generation, chunks[k] != nil, var plants = chunkPlants[k] else { return }
-            if plants.showsNear { plants.distant = addPlants(data.distant, data.distantTrees, k) } else { plants.near = addPlants(data.objects, data.trees, k) }
+            if plants.showsNear { plants.distant = addPlants(data.distant, data.distantTrees, k, isDistant: true, moving: data.movingIndices) } else { plants.near = addPlants(data.objects, data.trees, k) }
             (plants.showsNear ? plants.distant : plants.near)?.isEnabled = false
             chunkPlants[k] = plants
         }
     }
 
-    private func addPlants(_ mesh: MeshData, _ trees: [PlantDetail.Tree], _ k: Int) -> ModelEntity? {
+    private func addPlants(_ mesh: MeshData, _ trees: [PlantDetail.Tree], _ k: Int, isDistant: Bool = false, moving: [Range<Int>] = []) -> ModelEntity? {
         guard let objectMaterial, !mesh.isEmpty else { return nil }
         var shape = descriptor(mesh, name: "plants \(k)", shaded: true, receives: true)
         let detailed = plantMaterial(band: -1)
@@ -6025,6 +6127,15 @@ final class PlaygroundScene {
         sceneryRoot.addChild(entity)
         chunks[k]?.append(entity)
         registerHaze(entity, kind: detailed == nil ? .palette : .plants)
+        if softShadows {
+            // (The simpler plants throw the shadows, also while the others are shown: so nothing changes in them when the rider comes near.)
+            if isDistant {
+                // (Without the animals that walk about in the other mesh.)
+                var still = mesh
+                for range in moving.reversed() { still.indices.removeSubrange(range) }
+                castSoftly(entity, still, isRigid: false)
+            } else { entity.components.set(DynamicLightShadowComponent(castsShadow: false)) }
+        }
         return entity
     }
 
@@ -6221,6 +6332,7 @@ final class PlaygroundScene {
         Surface here: \(surfaces.surface(at: distance).title), \(f(surfaces.width(at: distance), 1)) m (not mapped: \(settings.surface.title)), near grid step \(settings.nearStep), plants \(f(settings.plantDensity * 100, 0)) %, sun shadows \(shadowShare > 0 ? "on" : "off")
         Sound here: \(rideText)
         Sky in water: \(hasMirror ? (mirrorProblem ?? (mirror == nil ? "loading" : landMirror?.report ?? "on")) : "off")
+        Soft shadows: \(!softShadows ? softProblem ?? "off" : softMap?.problem ?? "drawn \(softMap?.draws ?? 0) times, \(f(softMap?.graphicsTime ?? 0, 2)) ms, \((softMap?.triangles ?? 0) / 1000)k triangles")
         Ground detail: \(settings.groundDetail ? (groundProblem ?? (groundMaterials == nil ? "loading" : "on")) : "off")
         Road: \(settings.roadDetail ? (roadProblem ?? (roadGraphs == nil ? "loading" : "chippings and cracks")) : "plain")
         Clouds: \(settings.cloudDetail ? (cloudProblem ?? (cloudGraph == nil ? "loading" : "drawn")) : "picture")
@@ -6369,6 +6481,7 @@ extension PlaygroundScene {
             let entity = ModelEntity(mesh: resource, materials: [material])
             scene.sceneryRoot.addChild(entity)
             scene.registerHaze(entity, kind: .palette)
+            scene.castSoftly(entity, mesh)
             return entity
         }
         /// A mesh as it is (its own `uv` and normals), for materials of your own.

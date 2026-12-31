@@ -149,7 +149,7 @@ public enum GroundGraph {
     /// Metres from the eye at which the detail begins to fade, and where it is gone.
     static let fadeStart: Float = 60, fadeEnd: Float = 650
 
-    public static func usda(lit: Bool = false, finish: SurfaceFinish = []) -> String {
+    public static func usda(lit: Bool = false, finish: SurfaceFinish = [], soft: Bool = false) -> String {
         var b = ReflectionGraph.Builder(root: materialPath)
         func path(_ i: Input) -> String { "\(materialPath).inputs:\(i.rawValue)" }
         func texture(_ i: Input, at coordinate: String?, wraps: Bool, anisotropy: Int) -> String {
@@ -159,8 +159,10 @@ public enum GroundGraph {
             if let coordinate { inputs.append("float2 texcoord -> \(coordinate)") }
             return b.add("ND_RealityKitTexture2D_color4", [("color4f", "out")], inputs) + "out"
         }
+        var alpha = ""
         func channels(_ colour: String) -> (r: String, g: String, b: String) {
             let node = b.add("ND_separate4_color4", [("float", "outr"), ("float", "outg"), ("float", "outb"), ("float", "outa")], ["color4f in -> \(colour)"])
+            alpha = node + "outa"
             return (node + "outr", node + "outg", node + "outb")
         }
         func pair(_ x: String, _ y: String) -> String { b.add("ND_combine2_vector2", [("float2", "out")], ["float in1 -> \(x)", "float in2 -> \(y)"]) + "out" }
@@ -177,7 +179,7 @@ public enum GroundGraph {
 
         // (The nodes count the rows of a picture from the other end than the materials without a graph.)
         let place = pair(u, b.plus(b.times(v, -1), 1))
-        let mask = channels(texture(.mask, at: place, wraps: false, anisotropy: 1))
+        let mask = channels(texture(.mask, at: place, wraps: false, anisotropy: 1)), sunny = alpha
         // On flat ground the pattern is seen from above, on rock from the side that its face looks at.
         let flat = channels(texture(.pattern, at: pair(b.times(u, path(.flatRepeats)), b.times(v, path(.flatRepeats))), wraps: true, anisotropy: 8))
         let east = channels(texture(.pattern, at: pair(b.times(v, path(.faceRepeats)), height), wraps: true, anisotropy: 4)).g
@@ -193,13 +195,15 @@ public enum GroundGraph {
         let factor = b.times(b.clamp(b.plus(b.times(sum, strength), 1), 0.15, 2), light)
         var clear = b.colour("ND_multiply_color3FA", ["color3f in1 -> " + b.colour("ND_convert_color4_color3", ["color4f in -> " + texture(.base, at: place, wraps: false, anisotropy: 8)]),
                                                        "float in2 -> \(factor)"])
+        // Ground in the baked shade of a mountain, or turned away from the sun, has little light of the sun that a soft shadow could take (`sunny`).
+        let left = lit && soft ? b.plus(b.times(b.times(b.plus(b.times(path(.glow), -1), 1), sunny), -1), 1) : path(.glow)
         var split: (base: String, glow: String)?
         if !finish.isEmpty {
             let grass = b.clamp(kind, 0, 1), loose = b.clamp(b.times(kind, -1), 0, 1)
             let place = SurfaceFinish.Place(kind: .ground, world: position, eye: eye, away: away, grass: grass, loose: loose, rockEast: mask.g, rockNorth: mask.b, open: light, root: materialPath), before = clear
             clear = finish.apply(&b, colour: clear, at: place)
             // (There is no fog and no fresh snow in the lit form, so nothing comes after this.)
-            if lit, finish.contains(.snowGlow) { split = SurfaceLight.split(&b, clear, glow: path(.glow)) { SnowGlow.split(&$0, $1, before: before, glow: path(.glow), at: place) } }
+            if lit, finish.contains(.snowGlow) { split = SurfaceLight.split(&b, clear, glow: left) { SnowGlow.split(&$0, $1, before: before, glow: left, sunny: soft ? sunny : nil, at: place) } }
         }
         // Fog like on the things that stand on the ground (`SkyConditions.objectHaze`), mixed as sRGB numbers like there. A part of it is in the picture.
         let closed = b.number("ND_exp_float", ["float in -> " + b.times(b.number("ND_divide_float", ["float in1 -> \(away)", "float in2 -> \(path(.fogLength))"]), -1)])
@@ -222,7 +226,9 @@ public enum GroundGraph {
         let colour = b.colour("ND_convert_vector3_color3", ["float3 in -> \(foggy)"])
         let surface: String
         if lit {
-            let (base, glow) = split ?? SurfaceLight.split(&b, colour, glow: path(.glow))
+            var (base, glow) = split ?? SurfaceLight.split(&b, colour, glow: left)
+            // (All that is not `left` is light of the sun: the lamp shines everywhere alike, so what the ground has of it is in the colour.)
+            if soft { base = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(base)", "float in2 -> " + b.times(sunny, b.softShade(position, away: away, root: materialPath, on: .ground))]) }
             surface = b.add("ND_realitykit_pbr_surfaceshader", [("token", "out")], ["color3f baseColor -> \(base)", "color3f emissiveColor -> \(glow)", "float roughness = 1",
                                                                                 "float metallic = 0", "float specular = 0"]) + "out"
         } else {
@@ -255,7 +261,7 @@ public enum GroundGraph {
                 float3 inputs:snowColour = (1, 1, 1)
                 asset inputs:clouds
                 float inputs:shade = 0
-        \(SurfaceFinish.declarations(finish))        token outputs:mtlx:surface.connect = <\(surface)>
+        \(SurfaceFinish.declarations(finish))\(ShadowRules.declarations(soft))        token outputs:mtlx:surface.connect = <\(surface)>
 
         \(b.nodes.joined(separator: "\n\n"))
             }

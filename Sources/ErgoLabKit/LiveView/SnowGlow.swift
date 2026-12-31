@@ -94,9 +94,11 @@ public enum SnowGlow {
     }
 
     /// With shadows of the sun: the colour that the sun lights and the one that glows by itself (by the share `glow`), so that both together are `colour` as before,
-    /// and what is left in a shadow is blue on snow. `before`: the colour before the finish, which says where the snow is.
-    static func split(_ b: inout ReflectionGraph.Builder, _ colour: String, before: String, glow: String, at place: SurfaceFinish.Place) -> (sun: String, glow: String) {
-        let share = b.times(amount(&b, before, at: place).amount, not(&b, step(&b, place.away, fade.0, fade.1)))
+    /// and what is left in a shadow is blue on snow. `before`: the colour before the finish, which says where the snow is. `sunny`: how much sun the place has at all
+    /// (ground with soft shadows): where a mountain has taken it already, nothing is left for a shadow to colour.
+    static func split(_ b: inout ReflectionGraph.Builder, _ colour: String, before: String, glow: String, sunny: String? = nil, at place: SurfaceFinish.Place) -> (sun: String, glow: String) {
+        var share = b.times(amount(&b, before, at: place).amount, not(&b, step(&b, place.away, fade.0, fade.1)))
+        if let sunny { share = b.times(share, sunny) }
         func tinted(_ factors: [String]) -> String {
             b.colour("ND_multiply_color3", ["color3f in1 -> \(colour)", "color3f in2 -> " + b.colour("ND_combine3_color3", zip(1..., factors).map { "float in\($0) -> \($1)" })])
         }
