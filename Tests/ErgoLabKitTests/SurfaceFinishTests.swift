@@ -10,9 +10,9 @@ import Testing
 
     @Test func withoutAFinishTheGraphsAreAsBefore() {
         for text in [GroundGraph.usda(), RoadGraph.usda(lit: true)] { #expect(!text.contains("finishSun")) }
-        #expect(SurfaceFinish(RenderFeature.standard) == Self.all && SurfaceFinish(Set(RenderFeature.allCases)) == Self.all && SurfaceFinish([]).isEmpty)
-        // The costly ones are not on from the start.
-        #expect(RenderFeature.standard.isDisjoint(with: [.skylight, .softshadows, .mirror, .blur]))
+        #expect(SurfaceFinish(RenderFeature.standard) == Self.all && SurfaceFinish([]).isEmpty)
+        // All twelve are on from the start (decision of the owner).
+        #expect(RenderFeature.standard == Set(RenderFeature.allCases) && RenderFeature.standard.count == 12)
     }
 
     @Test func theGraphsAreWhole() {

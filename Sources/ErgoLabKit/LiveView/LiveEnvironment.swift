@@ -183,11 +183,12 @@ public enum SunLight {
     public static func ambient(elevation: Double) -> Float { 0.22 + 0.26 * Float(min(max((elevation + 8) / 30, 0), 1)) }
 
     /// The part of the brightness of sunny, level ground that comes from the sun: what the shadow of an object takes away. 0 = no shadows
-    /// (night, a sun on the horizon, a closed cloud cover, fog). A low sun counts for more than its angle gives, or its long shadows would hardly show.
+    /// (night, a sun on the horizon, a closed cloud cover, fog). A low sun counts for a little more than its angle gives, or its long shadows would
+    /// hardly show; not for much more, because they cover whole streets, which are dark at that hour already.
     public static func shadowShare(environment: LiveEnvironment) -> Float {
         let elevation = environment.sunElevation, sky = environment.sky
         guard elevation > 2, sky.sunVisibility > 0.3, !sky.hasObjectHaze else { return 0 }
-        let direct = strength(elevation: elevation) * sky.sunVisibility * max(Float(sin(elevation * .pi / 180)), 0.35)
+        let direct = strength(elevation: elevation) * sky.sunVisibility * max(Float(sin(elevation * .pi / 180)), 0.2)
         return min(direct / (direct + ambient(elevation: elevation)), 0.6)
     }
 

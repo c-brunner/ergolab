@@ -26,7 +26,8 @@ public struct GradingLook: Sendable, Equatable {
 
     // The looks. Shadows a little cool and lights a little warm in low sun; a clear day has no tint at all.
     static let day = GradingLook(low: SIMD3(repeating: -0.28), high: SIMD3(repeating: 0.24), colour: 0.08, corners: 0.03)
-    static let lowSun = GradingLook(low: SIMD3(-0.30, -0.26, -0.18), high: SIMD3(0.30, 0.18, -0.06), colour: 0.10, corners: 0.05)
+    /// (Its dark tones are not pressed down: under a low sun whole streets lie in the shade.)
+    static let lowSun = GradingLook(low: SIMD3(-0.06, -0.02, 0.06), high: SIMD3(0.30, 0.18, -0.06), colour: 0.10, corners: 0.05)
     static let blueHour = GradingLook(low: SIMD3(-0.08, -0.02, 0.09), high: SIMD3(0.00, 0.05, 0.12), colour: 0.05, corners: 0.05)
     /// (The dark tones are lifted: the picture has to be read in a lit room.)
     static let night = GradingLook(low: SIMD3(0.28, 0.31, 0.36), high: SIMD3(0.10, 0.10, 0.12), colour: 0, corners: 0.02)

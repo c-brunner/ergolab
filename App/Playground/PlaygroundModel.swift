@@ -115,8 +115,8 @@ final class PlaygroundModel {
     var isPlaying = true
     /// Tyres, footsteps and wind (the workout sound switch in Me > Sounds turns them off too).
     var rideSounds = true
-    /// Test: contact shadows, sun rays and own edge smoothing on the finished picture (`PictureEffect`).
-    var pictureEffects = false
+    /// Contact shadows, sun rays, motion blur, grading and own edge smoothing on the finished picture (`PictureEffect`); on from the start like all render features.
+    var pictureEffects = true
     /// Counts the views that have begun to draw (`PlaygroundView.applyEffects`).
     var viewsReady = 0
     /// Which of the render features on the finished picture run (only with `pictureEffects`; nothing is built again when they change).
