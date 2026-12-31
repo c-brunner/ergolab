@@ -29,6 +29,7 @@ public enum RenderFeature: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// What is on when the app starts.
-    public static let standard: Set<RenderFeature> = [.contact, .rays, .grading]
+    /// What is on when the app starts: what costs about 1 ms of graphics time together (those of the picture only once the picture effects are on). The rest costs more:
+    /// soft shadows 2 to 3 ms, the light of the sky 1 to 2, the land in the water some milliseconds of the main thread, motion blur 1.
+    public static let standard: Set<RenderFeature> = [.noise, .normals, .roughness, .particles, .snowglow, .contact, .rays, .grading]
 }

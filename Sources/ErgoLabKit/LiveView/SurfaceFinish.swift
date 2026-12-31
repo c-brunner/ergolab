@@ -112,7 +112,10 @@ enum SurfaceLight {
         var share = b.times(b.times(b.plus(b.times(b.times(grazing(nv), b.plus(b.times(r, -1), 0.96)), 1), 0.04), b.times(gloss, skyShare)), isOpen.sky)
         if let seen { share = b.times(share, seen) }
         lit = b.colour("ND_mix_color3", ["color3f fg -> \(SurfaceRoughness.path(.finishSky, place))", "color3f bg -> \(lit)", "float mix -> " + b.clamp(share, 0, 1)])
-        let shine = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(place.input(.finishLight))", "float in2 -> \(strength)"])
+        // (Half of the colour of a low sun: with all of it dark asphalt looks like copper.)
+        let light = place.input(.finishLight), grey = b.parts(b.vector("ND_convert_color3_vector3", ["color3f in -> \(light)"])).y
+        let pale = b.colour("ND_mix_color3", ["color3f fg -> " + b.colour("ND_combine3_color3", ["float in1 -> \(grey)", "float in2 -> \(grey)", "float in3 -> \(grey)"]), "color3f bg -> \(light)", "float mix = 0.5"])
+        let shine = b.colour("ND_multiply_color3FA", ["color3f in1 -> \(pale)", "float in2 -> \(strength)"])
         b.shine = shine
         return b.colour("ND_add_color3", ["color3f in1 -> \(lit)", "color3f in2 -> \(shine)"])
     }
