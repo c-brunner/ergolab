@@ -363,6 +363,8 @@ final class PlaygroundScene {
     private var roadGraphs: (unlit: ShaderGraphMaterial, lit: ShaderGraphMaterial)?
     private var roadPattern: TextureResource?
     private var roadLoadingSince: Date?
+    /// Pieces of road that were built before the graphs were there: they get theirs then.
+    private var plainRoads: [(entity: ModelEntity, look: RoadLook)] = []
     private var roadProblem: String?
     private var plantMaterials: [Int: any Material] = [:]
     /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
@@ -839,6 +841,8 @@ final class PlaygroundScene {
         shadowShare = settings.hasShadows ? SunLight.shadowShare(environment: environment) : 0
         var wanted = SurfaceFinish(settings.render)
         if !SnowGlow.shows(environment) { wanted.remove(.snowGlow) }
+        // (Under the snow of winter there is no noise to see: it would only cost time.)
+        if environment.season == .winter { wanted.remove(.noise) }
         let wet = settings.render.contains(.mirror) && settings.weather.precipitation == .rain
         if wanted != finish || wet != roadMirrors {
             // (The parts of the finish are in the shader graphs themselves.)
@@ -916,6 +920,7 @@ final class PlaygroundScene {
         farTileCount = [:]
         for entities in chunks.values { for entity in entities { entity.removeFromParent() } }
         hazeTargets = [:]
+        plainRoads = []
         terrainEntities = [:]
         terrainTriangles = [:]
         coarseTiles = [:]
@@ -1329,6 +1334,7 @@ final class PlaygroundScene {
     }
 
     private func registerHaze(_ entity: ModelEntity, kind: HazeKind) {
+        if roadLoadingSince != nil, case .road(let look) = kind { plainRoads.append((entity, look)) }
         if shadowShare > 0 {
             var takesSky = surfacesLit
             if case .road = kind { takesSky = false }
@@ -5462,7 +5468,11 @@ final class PlaygroundScene {
                 roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
                 roadGraphs = (unlit, lit)
                 roadMaterials = [:]
+                for (entity, look) in plainRoads where entity.parent != nil {
+                    if let material = roadMaterial(look, band: max(hazeTargets[ObjectIdentifier(entity)]?.band ?? 0, 0)) { entity.model?.materials = [material] }
+                }
             } catch { roadProblem = String(describing: error) }
+            plainRoads = []
             roadLoadingSince = nil
         }
     }
@@ -5470,9 +5480,9 @@ final class PlaygroundScene {
     /// The material of a road with chippings, cracks and rings of the rain over its picture; `nil` when it is switched off, not there yet or does not suit.
     private func detailedRoad(_ surface: RoadSurface, _ texture: TextureResource, band: Int, snowy: Bool) -> (any Material)? {
         guard model.settings.roadDetail, let roadGraphs, let roadPattern, roadProblem == nil, let environment else { return nil }
-        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds and the light in trodden snow.)
+        // (Natural paths have no chippings and no cracks; they need the graph only for the shadows of clouds, the light in trodden snow and the mud.)
         let suits = RoadDetail.suits(surface)
-        guard suits || ((cloudShadeAmount > 0 || (snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
+        guard suits || ((cloudShadeAmount > 0 || finish.contains(.noise) || (snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
         guard var material = !suits ? raggedRoad : shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit else { return nil }
         let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface) * clear : .zero
         func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }
@@ -5483,7 +5493,7 @@ final class PlaygroundScene {
             try set(.chips, shares.x)
             try set(.cracks, shares.y)
             try set(.stones, shares.z)
-            try set(.rain, model.settings.weather.precipitation == .rain ? 1 : 0)
+            try set(.rain, suits && model.settings.weather.precipitation == .rain ? 1 : 0)
             if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
             try setFinish(on: &material, kind: surface.finishCode)
             try setCloudShade(on: &material)
