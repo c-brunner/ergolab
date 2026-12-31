@@ -49,6 +49,8 @@ final class CloudSync {
     @ObservationIgnored private var retries = 0
     @ObservationIgnored private var lastStart: Date = .distantPast
     @ObservationIgnored private var running = false
+    /// Something was saved or deleted while a sync was running: it is repeated right after.
+    @ObservationIgnored private var isStale = false
 
     init(container: ModelContainer) {
         self.container = container
@@ -65,7 +67,7 @@ final class CloudSync {
     /// Updates the local files and, when enabled, syncs with iCloud. Calls within 30 s of each other are
     /// merged unless `force` is set (button, saved ride, deletion).
     func requestSync(force: Bool = false) {
-        guard !running else { return }
+        guard !running else { isStale = isStale || force; return }
         if !force, Date().timeIntervalSince(lastStart) < 30 { return }
         lastStart = Date()
         running = true
@@ -85,7 +87,7 @@ final class CloudSync {
         Task {
             // The files are written (and long rides encoded) off the main thread; the sync follows in the same task.
             let storeKeys = await Task.detached(priority: .utility) { LocalFiles.write(snapshot) }.value
-            defer { running = false }
+            defer { finished() }
             guard isEnabled else { return }
             let outcome = await Task.detached(priority: .utility) {
                 Self.sync(storeKeys: storeKeys)
@@ -112,6 +114,13 @@ final class CloudSync {
                 if r.pending > 0 { status = .waiting; scheduleRetry() } else { retries = 0 }
             }
         }
+    }
+
+    private func finished() {
+        running = false
+        guard isStale else { return }
+        isStale = false
+        requestSync(force: true)
     }
 
     /// iCloud downloads files in its own time; try again soon (at most 10 times in a row).

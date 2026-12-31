@@ -61,15 +61,6 @@ final class RideRecord {
         SampleCodec.decode(samplesData)
     }
 
-    /// Metres climbed on a treadmill, calculated from speed and incline (the treadmill reports no elevation).
-    var ascentMeters: Double { sport == .running ? recording.elevation.ascent : 0 }
-
-    /// Metres descended on a treadmill (calculated like the ascent).
-    var descentMeters: Double { sport == .running ? recording.elevation.descent : 0 }
-
-    /// Average incline in percent over the run, `nil` for bikes and runs without incline.
-    var averageInclinePercent: Double? { sport == .running ? recording.inclineSummary?.average : nil }
-
     var recording: RideRecording {
         RideRecording(start: start, samples: samples, calories: calories, sport: sport)
     }
