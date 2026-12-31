@@ -119,6 +119,8 @@ final class PlaygroundScene {
     private let glare = ModelEntity()
     private var glareProgram: UnlitMaterial.Program?, glareTexture: TextureResource?, glareCheck = 0.0, glareWanted: Float = 0, glareOpen: Float = 0, glareStep = -1
     private var boats: [Int: [(entity: ModelEntity, oars: [ModelEntity], wake: ModelEntity?, boat: LakeBoats.Boat)]] = [:], wakeMaterial: UnlitMaterial?
+    /// The wakes of the boats of a window, by their places (`LakeBoats.Boat.cell`), made with its water.
+    private var wakeMeshes: [Int: [SIMD2<Int>: MeshResource]] = [:], boatMeshes: [String: MeshResource] = [:]
     /// Places for reeds by window, the reeds around the rider and where they were made.
     private var reedBanks: [Int: [ReedBelt.Bank]] = [:], reeds: ModelEntity?, reedPlace: SIMD2<Double>?, reedsBuilding = false, reedTriangles = 0
     private var lakeBoats: [Int: [LakeBoats.Boat]] = [:], boatCheck = 0.0
@@ -239,7 +241,8 @@ final class PlaygroundScene {
     /// The materials of the puffs from hardly visible to full, for each kind (`puffMaterial`).
     /// The breath of the rider in the cold (`ColdBreath`).
     private var breath = GroundPuffs(), breathPhase = 0.0, breathWait = 0.0
-    private var puffMaterials: [GroundPuffKind: [UnlitMaterial]] = [:]
+    /// Of each kind one for every step of the opacity, made when it is needed: all 16 at once took up to 9 ms.
+    private var puffMaterials: [GroundPuffKind: (base: UnlitMaterial, steps: [Int: UnlitMaterial])] = [:]
     private var puffTexture: TextureResource?
     private var rideText = "-"
     // The bolt in the sky while a strike flashes.
@@ -310,7 +313,7 @@ final class PlaygroundScene {
     }
     /// The materials of the ride's way for each fog band (0 = none), made when they are needed: the textures are baked on the CPU.
     private struct RoadKey: Hashable { var look: RoadLook; var band: Int }
-    private var roadMaterials: [RoadKey: any Material] = [:]
+    private var roadMaterials: [RoadKey: any Material] = [:] { didSet { if roadMaterials.isEmpty { lookSerial += 1 } } }
     /// The part of the brightness of sunny ground that comes from the sun (what a shadow takes away); 0 = shadows are off and nothing is lit.
     private var shadowShare: Float = 0
     /// How free the sun is for the contact shadows: now, wanted, and the time to the next look.
@@ -380,8 +383,9 @@ final class PlaygroundScene {
     private var roadProblem: String?
     private var plantMaterials: [Int: any Material] = [:]
     /// The textured wall materials of the houses: key band * 100 + wall colour of the palette (the texture is baked on the CPU, on demand).
-    private var wallMaterials: [Int: any Material] = [:]
-    private var wallPixelCache: [Int: [UInt8]] = [:]
+    private var wallMaterials: [Int: any Material] = [:] { didSet { if wallMaterials.isEmpty { lookSerial += 1 } } }
+    /// Counts how often the materials made on demand were thrown away: a texture that was prepared for the look before is of no use.
+    private var lookSerial = 0
     private var hazeAmounts: [Float] = []
     private var hazeColour = SIMD3<Float>(repeating: 1)
     private var hazeClock = 0.0
@@ -429,7 +433,7 @@ final class PlaygroundScene {
     /// Where the ride goes through open water, by window.
     /// Rivers and streams by window, their materials by fog band, and how long the water has been running.
     private var streamEntities: [Int: ModelEntity] = [:]
-    private var streamMaterials: [Int: any Material] = [:]
+    private var streamMaterials: [Int: any Material] = [:] { didSet { if streamMaterials.isEmpty { lookSerial += 1 } } }
     private var streamClock = 0.0
     // Dense grass beside the way, in pieces of `GrassMesh.length` near the rider
     private struct GrassPiece { var entity: ModelEntity?; var triangles = 0; var hasDetails = false; var hasLand = false; var isStale = false }
@@ -475,7 +479,7 @@ final class PlaygroundScene {
     /// The lifts of every detail piece; neighbouring pieces bring the same ones.
     private var detailLifts: [Int: [LiftLine]] = [:]
     /// The lifts in the picture, each once, with an entity for every cabin or chair.
-    private struct DrawnLift { let line: LiftLine; let carriers: [ModelEntity] }
+    private struct DrawnLift { let line: LiftLine; var carriers: [ModelEntity] }
     private var drawnLifts: [DrawnLift] = []
     private var liftMeshes: [LiftCarrier: MeshResource] = [:]
     private var liftClock = 0.0
@@ -1002,6 +1006,7 @@ final class PlaygroundScene {
         configureRings(environment)
         configureFloaters(environment)
         configureGlints(environment)
+        prepareThings()
         streamingClock = 10          // stream at once
     }
 
@@ -1345,21 +1350,73 @@ final class PlaygroundScene {
     }
 
     /// Running water for a fog band; with the reflections on, the sky in its streaks (they stand still then, the ripples of the mirror move).
-    private func streamMaterial(band: Int) -> (any Material)? {
+    private func streamMaterial(band: Int, prepared: TextureResource? = nil) -> (any Material)? {
         guard let environment else { return nil }
         let isFogged = environment.sky.hasObjectHaze && band < hazeAmounts.count, key = isFogged ? band : 0
         if let cached = streamMaterials[key] { return cached }
-        let light = SunLight.unlitFactor(elevation: environment.sunElevation), pixels = StreamTexture.bake(season: environment.season)
-        func texture(_ pixels: [UInt8]) -> TextureResource? {
-            try? makeTexture(rgba: pixels, width: StreamTexture.width, height: StreamTexture.height, mipmaps: true)
-        }
+        let light = SunLight.unlitFactor(elevation: environment.sunElevation)
         var material: (any Material)?
-        if hasMirror, let plain = texture(pixels) { material = mirrorMaterial(.water, base: plain, light: SunLight.linear(light), band: key) }
-        if material == nil, let texture = texture(isFogged ? HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) : pixels) {
+        if hasMirror, let plain = prepared ?? texture(streamPicture(band: band, isPlain: true)) { material = mirrorMaterial(.water, base: plain, light: SunLight.linear(light), band: key) }
+        if material == nil, let texture = (hasMirror ? nil : prepared) ?? texture(streamPicture(band: band, isPlain: false)) {
             material = groundMaterial(tint: light, texture: .init(texture))
         }
         streamMaterials[key] = material
         return material
+    }
+
+    /// `isPlain`: without the fog (the material that mirrors has its own).
+    private func streamPicture(band: Int, isPlain: Bool) -> Picture {
+        let season = environment?.season ?? .summer, colour = hazeColour
+        let amount = !isPlain && environment?.sky.hasObjectHaze == true && band < hazeAmounts.count ? hazeAmounts[band] : 0
+        return Picture(width: StreamTexture.width, height: StreamTexture.height) { HazeTint.apply(rgba: StreamTexture.bake(season: season), colour: colour, amount: amount) }
+    }
+
+    /// A picture that can be worked out on any thread.
+    private struct Picture: Sendable {
+        var width: Int, height: Int, alpha = false
+        var bake: @Sendable () -> [UInt8]
+    }
+
+    private func texture(_ picture: Picture) -> TextureResource? {
+        try? makeTexture(rgba: picture.bake(), width: picture.width, height: picture.height, mipmaps: true, alpha: picture.alpha)
+    }
+
+    /// Makes the materials of streets, walls and streams that a job is about to need, one after the other: their pictures on another thread. On the spot they
+    /// took up to 12 ms each. (What is still missing then is made there.)
+    private func prepare(roads: Set<RoadLook> = [], walls: [Int] = [], streams: Bool = false, priority: TaskPriority = .utility) async {
+        let isFogged = environment?.sky.hasObjectHaze == true && !hazeAmounts.isEmpty
+        func load(_ picture: Picture) async -> TextureResource? {
+            let serial = lookSerial, pixels = await Task.detached(priority: priority, operation: picture.bake).value
+            let made = try? await loadTexture(rgba: pixels, width: picture.width, height: picture.height, mipmaps: true, alpha: picture.alpha)
+            return serial == lookSerial ? made : nil
+        }
+        // (In fog each distance has its own.)
+        for band in isFogged ? Array(hazeAmounts.indices) : [0] {
+            for look in roads where roadMaterials[RoadKey(look: look, band: band)] == nil {
+                if let made = await load(roadPicture(look, band: band, isPlain: roadIsWetMirror(look))) { _ = roadMaterial(look, band: band, prepared: made) }
+            }
+            for index in walls where wallMaterials[band * 100 + index] == nil {
+                if let made = await load(wallPicture(index, band: band)) { _ = wallMaterial(index, band: band, prepared: made) }
+            }
+            if streams, streamMaterials[band] == nil, let made = await load(streamPicture(band: band, isPlain: hasMirror)) { _ = streamMaterial(band: band, prepared: made) }
+        }
+    }
+
+    /// The relief that a wall colour shows (not under the snow of a roof).
+    private func relief(ofWall index: Int) -> WallRelief.Baked? {
+        model.settings.render.contains(.normals) && !(WallPattern.pattern(forPalette: index).isRoof && environment?.season == .winter) ? wallRelief : nil
+    }
+
+    private func wallPicture(_ index: Int, band: Int) -> Picture {
+        // With a relief: its normals where the sun and the sky light the walls, else colours with the light from above in them.
+        let relief = relief(ofWall: index), coloured = (surfacesLit ? relief?.colours : relief?.shaded)?[index], season = environment?.season ?? .summer
+        let size = coloured == nil ? WallTexture.size(palette: index) : WallRelief.colourSize, snow = SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep)
+        let colour = hazeColour, amount = environment?.sky.hasObjectHaze == true && band < hazeAmounts.count ? hazeAmounts[band] : 0
+        // (Roofs have snow in winter, walls look the same all year.)
+        return Picture(width: size, height: size) {
+            let pixels = HazeTint.apply(rgba: coloured ?? WallTexture.bake(palette: index, size: size, season: season), colour: SettlingSnow.colour(light: 1), amount: snow)
+            return HazeTint.apply(rgba: pixels, colour: colour, amount: amount)
+        }
     }
 
     /// Lets the rivers and streams run (not in winter: they are frozen).
@@ -1381,29 +1438,19 @@ final class PlaygroundScene {
 
     /// The material of the ride's way for a fog band. Paths have ragged edges: the transparent part of the texture is cut out (no blending, so
     /// that nothing has to be sorted).
-    private func roadMaterial(_ look: RoadLook, band: Int) -> (any Material)? {
+    private func roadMaterial(_ look: RoadLook, band: Int, prepared: TextureResource? = nil) -> (any Material)? {
         guard let environment else { return nil }
         let fogged = environment.sky.hasObjectHaze && !hazeAmounts.isEmpty
         let key = RoadKey(look: look, band: fogged ? min(band, hazeAmounts.count - 1) : 0)
         if let cached = roadMaterials[key] { return cached }
-        // Wet in rain, whitened in snowfall.
-        var wet = model.settings.weather.precipitation.roadTint
-        if snowSettles { wet.amount = SettlingSnow.road(amount: SettlingSnow.amount(step: snowStep)) }
-        let isFine = look.surface == .asphalt && model.settings.roadDetail
-        let width = look.isStreets ? StreetTexture.width : (isFine ? 512 : 128), height = look.isStreets ? StreetTexture.height : (look.surface.isPath || isFine ? 512 : 256)
-        var pixels = look.isStreets ? StreetTexture.pixels
-            : RoadTextureBaker.bake(surface: look.surface, width: width, height: height, snowy: look.snowy, season: environment.season,
-                                     wet: model.settings.weather.precipitation == .rain)
-        pixels = HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount)
-        if model.settings.weather.precipitation == .rain, !look.surface.isNatural, !(roadMirrors && model.settings.roadDetail),
-           let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true),
+        let isMirror = roadIsWetMirror(look)
+        if isMirror, let texture = prepared ?? texture(roadPicture(look, band: key.band, isPlain: true)),
            let material = mirrorMaterial(.wetRoad, base: texture, light: SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation)), band: key.band) {
             roadMaterials[key] = material
             return material
         }
-        if fogged, hazeAmounts[key.band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[key.band]) }
         let ragged = look.surface.isNatural
-        guard let texture = try? makeTexture(rgba: pixels, width: width, height: height, mipmaps: true, alpha: ragged) else { return nil }
+        guard let texture = (isMirror ? nil : prepared) ?? texture(roadPicture(look, band: key.band, isPlain: false)) else { return nil }
         if let detailed = detailedRoad(look, texture, band: key.band) {
             roadMaterials[key] = detailed
             return detailed
@@ -1422,24 +1469,36 @@ final class PlaygroundScene {
         return material
     }
 
+    /// A wet road that mirrors the sky by a material of its own.
+    private func roadIsWetMirror(_ look: RoadLook) -> Bool {
+        model.settings.weather.precipitation == .rain && !look.surface.isNatural && !(roadMirrors && model.settings.roadDetail)
+    }
+
+    /// `isPlain`: without the fog (the material that mirrors has its own).
+    private func roadPicture(_ look: RoadLook, band: Int, isPlain: Bool) -> Picture {
+        // Wet in rain, whitened in snowfall.
+        let precipitation = model.settings.weather.precipitation, season = environment?.season ?? .summer, colour = hazeColour
+        var wet = precipitation.roadTint
+        if snowSettles { wet.amount = SettlingSnow.road(amount: SettlingSnow.amount(step: snowStep)) }
+        let amount = !isPlain && environment?.sky.hasObjectHaze == true && band < hazeAmounts.count ? hazeAmounts[band] : 0
+        let isFine = look.surface == .asphalt && model.settings.roadDetail
+        let width = look.isStreets ? StreetTexture.width : (isFine ? 512 : 128), height = look.isStreets ? StreetTexture.height : (look.surface.isPath || isFine ? 512 : 256)
+        return Picture(width: width, height: height, alpha: !isPlain && look.surface.isNatural) { [wet] in
+            let pixels = look.isStreets ? StreetTexture.pixels
+                : RoadTextureBaker.bake(surface: look.surface, width: width, height: height, snowy: look.snowy, season: season, wet: precipitation == .rain)
+            return HazeTint.apply(rgba: HazeTint.apply(rgba: pixels, colour: wet.colour, amount: wet.amount), colour: colour, amount: amount)
+        }
+    }
+
     /// The material of a textured wall colour for a fog band (made on demand: the texture is baked on the CPU, tinted by the fog like the road).
-    private func wallMaterial(_ index: Int, band: Int) -> (any Material)? {
+    private func wallMaterial(_ index: Int, band: Int, prepared: TextureResource? = nil) -> (any Material)? {
         guard let environment else { return nil }
         let fogged = environment.sky.hasObjectHaze && !hazeAmounts.isEmpty
         let band = fogged ? min(band, hazeAmounts.count - 1) : 0
         let key = band * 100 + index
         if let cached = wallMaterials[key] { return cached }
-        var size = WallTexture.size(palette: index)
-        // (Roofs have snow in winter, walls look the same all year.)
-        let cacheKey = index + (environment.season == .winter ? 1000 : 0)
-        var pixels = wallPixelCache[cacheKey] ?? WallTexture.bake(palette: index, size: size, season: environment.season)
-        wallPixelCache[cacheKey] = pixels
-        // With a relief: its normals where the sun and the sky light the walls, else colours with the light from above in them. (Not under the snow of a roof.)
-        let pattern = WallPattern.pattern(forPalette: index), relief = model.settings.render.contains(.normals) && !(pattern.isRoof && environment.season == .winter) ? wallRelief : nil
-        if let coloured = (surfacesLit ? relief?.colours : relief?.shaded)?[index] { (pixels, size) = (coloured, WallRelief.colourSize) }
-        pixels = HazeTint.apply(rgba: pixels, colour: SettlingSnow.colour(light: 1), amount: SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep))
-        if fogged, hazeAmounts[band] > 0 { pixels = HazeTint.apply(rgba: pixels, colour: hazeColour, amount: hazeAmounts[band]) }
-        guard let texture = try? makeTexture(rgba: pixels, width: size, height: size, mipmaps: true) else { return nil }
+        guard let texture = prepared ?? texture(wallPicture(index, band: band)) else { return nil }
+        let pattern = WallPattern.pattern(forPalette: index), hasRelief = relief(ofWall: index) != nil
         let light = SunLight.linear(SunLight.unlitFactor(elevation: environment.sunElevation))
         var material = sunlitMaterial(base: texture, light: light, glow: texture, glowLight: light * (1 - shadowShare))
             ?? groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
@@ -1450,7 +1509,7 @@ final class PlaygroundScene {
                 lit.metallic = .init(floatLiteral: values.metalness)
                 lit.specular = .init(floatLiteral: values.specular)
             }
-            if relief != nil, let map = wallReliefMaps[pattern] { lit.normal = .init(texture: .init(map)) }
+            if hasRelief, let map = wallReliefMaps[pattern] { lit.normal = .init(texture: .init(map)) }
             material = lit
         }
         wallMaterials[key] = material
@@ -1734,18 +1793,7 @@ final class PlaygroundScene {
                 kept.append(drawnLifts.remove(at: index))
                 continue
             }
-            guard let objectMaterial else { continue }
-            if liftMeshes[line.carrier] == nil {
-                liftMeshes[line.carrier] = try? MeshResource.generate(from: [descriptor(LiftLine.mesh(line.carrier), name: "lift carrier", shaded: true)])
-            }
-            guard let mesh = liftMeshes[line.carrier] else { continue }
-            let carriers = (0..<line.count).map { _ in
-                let entity = ModelEntity(mesh: mesh, materials: [objectMaterial])
-                sceneryRoot.addChild(entity)
-                registerHaze(entity, kind: .palette)
-                return entity
-            }
-            kept.append(DrawnLift(line: line, carriers: carriers))
+            kept.append(DrawnLift(line: line, carriers: []))
         }
         for lift in drawnLifts { for entity in lift.carriers { entity.removeFromParent() } }
         drawnLifts = kept
@@ -1753,10 +1801,27 @@ final class PlaygroundScene {
         updateLifts(dt: 0)
     }
 
+    /// Hangs up the cabins and chairs of new lifts, a few in each frame: all 60 of a long one at once took up to 10 ms.
+    private func hangCarriers() {
+        guard let objectMaterial, let n = drawnLifts.firstIndex(where: { $0.carriers.count < $0.line.count }) else { return }
+        let line = drawnLifts[n].line
+        if liftMeshes[line.carrier] == nil {
+            liftMeshes[line.carrier] = try? MeshResource.generate(from: [descriptor(LiftLine.mesh(line.carrier), name: "lift carrier", shaded: true)])
+        }
+        guard let mesh = liftMeshes[line.carrier] else { return }
+        for _ in 0..<min(6, line.count - drawnLifts[n].carriers.count) {
+            let entity = ModelEntity(mesh: mesh, materials: [objectMaterial])
+            sceneryRoot.addChild(entity)
+            registerHaze(entity, kind: .palette)
+            drawnLifts[n].carriers.append(entity)
+        }
+    }
+
     /// The cabins and chairs move along their cables (also while the ride is paused, like the blades of the turbines).
     private func updateLifts(dt: Double) {
         guard !drawnLifts.isEmpty else { return }
         liftClock += dt
+        hangCarriers()
         for lift in drawnLifts {
             for (index, entity) in lift.carriers.enumerated() {
                 let place = lift.line.place(index, at: liftClock)
@@ -2493,6 +2558,8 @@ final class PlaygroundScene {
         for list in boats.values { for one in list { one.entity.removeFromParent(); one.wake?.removeFromParent() } }
         boats = [:]
         wakeMaterial = nil
+        boatMeshes = [:]
+        wakeMeshes = [:]
         boatCheck = 0
     }
 
@@ -2507,13 +2574,14 @@ final class PlaygroundScene {
             for (k, list) in boats where list.map(\.boat) != wanted[k] { for one in list { one.entity.removeFromParent(); one.wake?.removeFromParent() }; boats[k] = nil }
             if isFair, model.settings.boatWakes, wakeMaterial == nil, let texture = try? makeTexture(rgba: BoatWake.pixels(light: SunLight.unlitFactor(elevation: environment.sunElevation)), width: BoatWake.columns, height: BoatWake.rows, mipmaps: true, alpha: true) { wakeMaterial = seeThrough(texture) }
             for (k, list) in wanted where boats[k] == nil && !list.isEmpty {
-                func part(_ mesh: MeshData, _ name: String) -> ModelEntity? {
-                    guard let resource = try? MeshResource.generate(from: [figureDescriptor(mesh, name: name)]) else { return nil }
+                func part(_ mesh: @autoclosure () -> MeshData, _ name: String) -> ModelEntity? {
+                    if boatMeshes[name] == nil { boatMeshes[name] = try? MeshResource.generate(from: [figureDescriptor(mesh(), name: name)]) }
+                    guard let resource = boatMeshes[name] else { return nil }
                     let entity = ModelEntity(mesh: resource, materials: [material])
                     entity.components.set(DynamicLightShadowComponent(castsShadow: false))
                     return entity
                 }
-                guard let sloop = part(LakeBoats.mesh(.sailing), "sloop"), let rower = part(LakeBoats.mesh(.rowing), "rowing boat"), let right = part(LakeBoats.oarMesh(side: 1), "oar"), let left = part(LakeBoats.oarMesh(side: -1), "oar") else { continue }
+                guard let sloop = part(LakeBoats.mesh(.sailing), "sloop"), let rower = part(LakeBoats.mesh(.rowing), "rowing boat"), let right = part(LakeBoats.oarMesh(side: 1), "oar 1"), let left = part(LakeBoats.oarMesh(side: -1), "oar -1") else { continue }
                 boats[k] = list.map { boat in
                     let entity = (boat.kind == .sailing ? sloop : rower).clone(recursive: false)
                     var oars: [ModelEntity] = []
@@ -2523,7 +2591,7 @@ final class PlaygroundScene {
                     }
                     sceneryRoot.addChild(entity)
                     var wake: ModelEntity?
-                    if let wakeMaterial, let mesh = try? MeshResource.generate(from: [descriptor(BoatWake.mesh(boat), name: "wake")]) {
+                    if let wakeMaterial, let mesh = wakeMeshes[k]?[boat.cell] ?? (try? MeshResource.generate(from: [descriptor(BoatWake.mesh(boat), name: "wake")])) {
                         let made = ModelEntity(mesh: mesh, materials: [wakeMaterial])
                         made.position = boat.centre + SIMD3(0, BoatWake.lift, 0)
                         made.components.set(DynamicLightShadowComponent(castsShadow: false))
@@ -3304,15 +3372,80 @@ final class PlaygroundScene {
     /// Made on another thread before the first of the animals comes; until then none is placed.
     private func buildAnimalMeshes(_ name: String, into meshes: ReferenceWritableKeyPath<PlaygroundScene, [MeshResource]>, make: @escaping @Sendable () -> [MeshData]) {
         guard animalMeshesBuilding.insert(name).inserted else { return }
-        let started = generation
+        let started = generation, shaper = shaper
         Task {
-            var made: [MeshResource] = []
-            for mesh in await Task.detached(priority: .utility, operation: make).value {
-                if let resource = try? await MeshResource(from: [figureDescriptor(mesh, name: name)]) { made.append(resource) }
-            }
+            let orders = await Task.detached(priority: .utility) { make().enumerated().map { MeshShaper.Order(mesh: $1, name: "\(name) \($0)", isFigure: true) } }.value
+            let shaped = await shaper.make(orders), made = orders.compactMap { shaped[$0.name] }
             animalMeshesBuilding.remove(name)
             if started == generation { self[keyPath: meshes] = made }
         }
+    }
+
+    // MARK: Things of the way, made ahead of time
+
+    /// Makes the small meshes and pictures of what comes along on the way: each used to hold up the ride for 2 to 10 ms when the first car, herd or boat came.
+    /// What is not there yet when it is needed is made on the spot.
+    private func prepareThings() {
+        guard let environment else { return }
+        let started = generation, shaper = shaper, settings = model.settings, light = SunLight.unlitFactor(elevation: environment.sunElevation)
+        Task {
+            let made = await shaper.make(await Task.detached(priority: .utility) { Self.things(settings) }.value)
+            guard started == generation else { return }
+            if herdMeshes.isEmpty {
+                let all = (0..<HerdLife.looks).compactMap { look in
+                    made["body \(look)"].flatMap { body in made["head \(look)"].flatMap { head in made["leg \(look)"].map { (body: body, head: head, leg: $0) } } }
+                }
+                if all.count == HerdLife.looks { herdMeshes = all }
+            }
+            for look in 0..<RoadTraffic.looks where carMeshes[look] == nil { carMeshes[look] = made["car \(look)"] }
+            for (n, wheel) in Self.wheels.enumerated() where vehicleWheelMeshes[wheel] == nil { vehicleWheelMeshes[wheel] = made["wheel \(n)"] }
+            carWheelMesh = carWheelMesh ?? made["car wheel"]
+            birdMesh = birdMesh ?? made["bird"]
+            if trainMeshes == nil, let first = made["cab car"], let other = made["carriage"] { trainMeshes = (first, other) }
+            if gliderMeshes.isEmpty {
+                let all = (0..<Paragliders.looks).compactMap { made["paraglider \($0)"] }
+                if all.count == Paragliders.looks { gliderMeshes = all }
+            }
+            for name in ["sloop", "rowing boat", "oar 1", "oar -1"] where boatMeshes[name] == nil { boatMeshes[name] = made[name] }
+            if puffTexture == nil {
+                let pixels = await Task.detached(priority: .utility) { GroundPuffs.texture() }.value, texture = try? await loadTexture(rgba: pixels, width: 64, height: 64, mipmaps: true, alpha: true)
+                puffTexture = puffTexture ?? texture
+            }
+            if settings.boats, settings.boatWakes {
+                let pixels = await Task.detached(priority: .utility) { BoatWake.pixels(light: light) }.value
+                let texture = try? await loadTexture(rgba: pixels, width: BoatWake.columns, height: BoatWake.rows, mipmaps: true, alpha: true)
+                if started == generation, wakeMaterial == nil, let texture { wakeMaterial = seeThrough(texture) }
+            }
+        }
+    }
+
+    /// The wheels of the big vehicles and the motorcycles, one of each form.
+    nonisolated private static let wheels = Array(Set((RoadVehicles.motorcycleWheels + (0..<RoadVehicles.looks).flatMap { RoadVehicles.tractorWheels(look: $0) } + RoadVehicles.trailerWheels
+        + [RoadTraffic.Kind.plough, .timber, .coach].flatMap { HeavyVehicles.wheels($0) } + HeavyVehicles.trailerWheels).map(\.form)))
+
+    nonisolated private static func things(_ settings: PlaygroundModel.Settings) -> [MeshShaper.Order] {
+        var orders: [MeshShaper.Order] = [.init(mesh: BirdFlight.mesh(), name: "bird")]
+        func add(_ name: String, _ mesh: MeshData) { orders.append(.init(mesh: mesh, name: name, isFigure: true)) }
+        for look in 0..<HerdLife.looks {
+            let parts = HerdLife.meshes(look: look)
+            for (name, mesh) in [("body", parts.body), ("head", parts.head), ("leg", parts.leg)] { orders.append(.init(mesh: mesh, name: "\(name) \(look)", shaded: true, receives: true)) }
+        }
+        if settings.cars {
+            for look in 0..<RoadTraffic.looks { add("car \(look)", RoadTraffic.mesh(look: look, wheels: !settings.turningWheels)) }
+            add("car wheel", RoadTraffic.wheel())
+        }
+        if settings.turningWheels { for (n, wheel) in wheels.enumerated() { add("wheel \(n)", RoadVehicles.mesh(of: wheel)) } }
+        if settings.trains {
+            add("cab car", RailTraffic.mesh(isFirst: true))
+            add("carriage", RailTraffic.mesh(isFirst: false))
+        }
+        if settings.paragliders { for look in 0..<Paragliders.looks { add("paraglider \(look)", Paragliders.mesh(look: look)) } }
+        if settings.boats {
+            add("sloop", LakeBoats.mesh(.sailing))
+            add("rowing boat", LakeBoats.mesh(.rowing))
+            for side in [1, -1] { add("oar \(side)", LakeBoats.oarMesh(side: Float(side))) }
+        }
+        return orders
     }
 
     // MARK: People and flags at the finish
@@ -4288,21 +4421,22 @@ final class PlaygroundScene {
 
     /// One of `puffSteps` materials of rising opacity, in the light of the time of day.
     private func puffMaterial(_ puff: GroundPuffs.Puff) -> UnlitMaterial? {
-        let steps = Self.puffSteps
+        let steps = Self.puffSteps, step = min(Int((puff.opacity / Self.puffStrongest * Float(steps)).rounded()), steps)
+        guard step > 0 else { return nil }
+        if let made = puffMaterials[puff.kind]?.steps[step] { return made }
         if puffMaterials[puff.kind] == nil {
             if puffTexture == nil { puffTexture = try? makeTexture(rgba: GroundPuffs.texture(), width: 64, height: 64, mipmaps: true, alpha: true) }
             guard let puffTexture, let environment else { return nil }
             let c = puff.kind.colour * SunLight.unlitFactor(elevation: environment.sunElevation)
-            puffMaterials[puff.kind] = (1...steps).map { step in
-                var material = UnlitMaterial()
-                material.color = .init(tint: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), texture: .init(puffTexture))
-                material.blending = .transparent(opacity: .init(floatLiteral: Float(step) / Float(steps) * Self.puffStrongest))
-                material.writesDepth = false          // (The picture effects would shade the whole square.)
-                return material
-            }
+            var base = UnlitMaterial()
+            base.color = .init(tint: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), texture: .init(puffTexture))
+            base.writesDepth = false          // (The picture effects would shade the whole square.)
+            puffMaterials[puff.kind] = (base, [:])
         }
-        let step = Int((puff.opacity / Self.puffStrongest * Float(steps)).rounded())
-        return step < 1 ? nil : puffMaterials[puff.kind]?[min(step, steps) - 1]
+        guard var material = puffMaterials[puff.kind]?.base else { return nil }
+        material.blending = .transparent(opacity: .init(floatLiteral: Float(step) / Float(steps) * Self.puffStrongest))
+        puffMaterials[puff.kind]?.steps[step] = material
+        return material
     }
     private static let puffSteps = 16
     private static let puffStrongest: Float = 0.7
@@ -4610,6 +4744,7 @@ final class PlaygroundScene {
             streamEntities[k] = nil
             waterFords[k] = nil
             lakeBoats[k] = nil
+            wakeMeshes[k] = nil
             lakeBirds[k] = nil
             lakeHerons[k] = nil
             windowLakes[k] = nil
@@ -4678,7 +4813,12 @@ final class PlaygroundScene {
                 orders += [.init(mesh: shines[0], name: "shine water"), .init(mesh: shines[1], name: "shine streams")]
             }
         }
+        if !orders.isEmpty {
+            if model.settings.boats, model.settings.boatWakes { orders += fleet.enumerated().map { .init(mesh: BoatWake.mesh($1), name: "wake \($0)") } }
+        }
+        async let pictures: Void = orders.isEmpty ? () : prepare(streams: !result.streams.isEmpty)
         let made = await shaper.make(orders)
+        await pictures
         enqueue("water \(k)") { [self] in
             waterBuilding.remove(k)
             guard started == generation, serial == courseSerial else { return }
@@ -4687,6 +4827,7 @@ final class PlaygroundScene {
             waterEntities[k] = nil
             waterFords[k] = result.fords
             lakeBoats[k] = fleet
+            wakeMeshes[k] = Dictionary(fleet.enumerated().compactMap { n, boat in made["wake \(n)"].map { (boat.cell, $0) } }, uniquingKeysWith: { a, _ in a })
             lakeBirds[k] = birds
             lakeHerons[k] = waders
             // (The first level that was measured on fine ground counts for all windows of the lake.)
@@ -5173,8 +5314,11 @@ final class PlaygroundScene {
             orders += walls.map { .init(mesh: $1, name: "walls \(j) \($0)", receives: true, hasTangents: hasRelief) }
             orders += rotors.enumerated().map { .init(mesh: $1.mesh, name: "rotor \(j) \($0)", shaded: true) }
             orders += extras.moving.map { .init(mesh: $0.1, name: "\($0.0.rawValue) \(j)") }
+            orders += Set(lifts.map(\.carrier)).filter { liftMeshes[$0] == nil }.map { .init(mesh: LiftLine.mesh($0), name: "lift \($0)", shaded: true) }
         }
+        async let pictures: Void = orders.isEmpty ? () : prepare(roads: streets.isEmpty ? [] : [.streets], walls: walls.filter { !$1.isEmpty }.keys.sorted())
         let made = await shaper.make(orders)
+        await pictures
         var signs: TextureResource?
         if !orders.isEmpty, let lettering { signs = try? await TextureResource(image: lettering.image, withName: nil, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)) }
         enqueue("details \(j)") { [self] in
@@ -5269,6 +5413,7 @@ final class PlaygroundScene {
             }
             if !lifts.isEmpty {
                 detailLifts[j] = lifts
+                for carrier in Set(lifts.map(\.carrier)) where liftMeshes[carrier] == nil { liftMeshes[carrier] = made["lift \(carrier)"] }
                 assembleLifts()
             }
             if triangles > 0 { chunkTriangles[-10_000 - j] = triangles } else { chunkTriangles[-10_000 - j] = nil }
@@ -5722,9 +5867,10 @@ final class PlaygroundScene {
                 // (Another finish was chosen meanwhile.)
                 guard finish == self.finish, mirrors == roadMirrors, soft == softShadows else { roadLoadingSince = nil; return loadRoadMaterials() }
                 raggedRoad = ragged
-                roadPattern = try makeTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
+                roadPattern = try await loadTexture(rgba: pixels, width: RoadDetail.size, height: RoadDetail.size, mipmaps: true, isData: true)
                 roadGraphs = (unlit, lit)
                 roadMaterials = [:]
+                await prepare(roads: Set(plainRoads.filter { $0.0.parent != nil }.map { $0.1 }))
                 for (entity, look) in plainRoads where entity.parent != nil {
                     if let material = roadMaterial(look, band: max(hazeTargets[ObjectIdentifier(entity)]?.band ?? 0, 0)) { entity.model?.materials = [material] }
                 }
@@ -6124,7 +6270,9 @@ final class PlaygroundScene {
                        .init(mesh: data.distant, name: "distant plants", shaded: true, receives: true, trees: detailed ? data.distantTrees : nil)]
         }
         // (The road first: the ride may wait for it.)
+        async let pictures: Void = orders.isEmpty ? () : prepare(roads: Set(data.roads.map { RoadLook(surface: $0.surface, snowy: $0.snowy) }), priority: .userInitiated)
         let made = await shaper.make(orders, priority: .userInitiated)
+        await pictures
         enqueue("road chunk \(k)") { [self] in
             chunkBuilding.remove(k)
             guard started == generation else { return }
@@ -6388,7 +6536,7 @@ final class PlaygroundScene {
         Night: \(settings.nightLights ? "\(stars.model == nil ? "no stars" : "stars"), \(moon.model == nil ? "no moon" : "moon"), lamps \(lampMaterial == nil ? "off" : "on in \(detailLamps.count) pieces"), bike light \(bikeBeam.isEnabled ? "on" : "off")" : "off")
         \(groups.map(\.report).joined(separator: "\n"))
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
-        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(skyLightProblem ?? (surfacesLit ? "on, light of the sky made in \(f(skyLightMilliseconds, 0)) ms" : "off"))
+        Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame (it slows down when there is little to do: no measure of the work)") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(skyLightProblem ?? (surfacesLit ? "on, light of the sky made in \(f(skyLightMilliseconds, 0)) ms" : "off"))
         Processor for the scene: \(stepText)
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)

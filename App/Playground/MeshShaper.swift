@@ -19,6 +19,8 @@ struct MeshShaper: Sendable {
         var trees: [PlantDetail.Tree]?
         /// Directions along the surface, for the relief of walls.
         var hasTangents = false
+        /// Vehicles, boats and the like: `figure` instead of `descriptor`.
+        var isFigure = false
     }
 
     /// The meshes by their names, made on another thread. (Those that are empty or cannot be made are missing.)
@@ -33,6 +35,7 @@ struct MeshShaper: Sendable {
     }
 
     func shape(_ order: Order) -> MeshDescriptor {
+        if order.isFigure { return figure(order.mesh, name: order.name) }
         var d = descriptor(order.mesh, name: order.name, shaded: order.shaded, facesSun: order.facesSun, receives: order.receives)
         if let trees = order.trees { d.textureCoordinates = MeshBuffers.TextureCoordinates(PlantDetail.coordinates(order.mesh, trees: trees)) }
         if order.hasTangents {
