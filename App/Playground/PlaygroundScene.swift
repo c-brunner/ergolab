@@ -1201,6 +1201,7 @@ final class PlaygroundScene {
         try set(.softSun, .simd3Float(frame.sun))
         try set(.softSpread, .float(ShadowRules.spread(sky: environment.sky)))
         try set(.softWind, .float(model.settings.weather.grassSway))
+        try set(.softDepth, .float(surfacesLit ? shadowShare : 1))
     }
 
     /// A lit material with a glow of its own that shows the soft shadows; `nil` without them.

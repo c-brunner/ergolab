@@ -140,8 +140,9 @@ public enum ShadowRules {
     }
     """
 
-    /// The values that the app sets on every material with soft shadows: the picture, the frame, the spread and the wind (`WeatherChoice.grassSway`).
-    public enum Input: String, CaseIterable, Sendable { case softMap, softAcross, softAlong, softSun, softSpread, softWind }
+    /// The values that the app sets on every material with soft shadows: the picture, the frame, the spread, the wind (`WeatherChoice.grassSway`), and how much of its light a
+    /// plant or house loses in a shadow: all that the lamp gives, or only the share of the sun where the sky lights it too (`skylight`), or it would be black.
+    public enum Input: String, CaseIterable, Sendable { case softMap, softAcross, softAlong, softSun, softSpread, softWind, softDepth }
 
     static func declarations(_ isOn: Bool) -> String {
         !isOn ? "" : """
@@ -151,6 +152,7 @@ public enum ShadowRules {
                 float3 inputs:softSun = (0, 1, 0)
                 float inputs:softSpread = 0
                 float inputs:softWind = 0
+                float inputs:softDepth = 1
 
         """
     }
@@ -191,7 +193,8 @@ extension ReflectionGraph.Builder {
         func light(_ b: inout Self, _ found: (x: String, y: String, is: String, rigid: String)) -> String {
             let gate = b.number("ND_smoothstep_float", ["float in -> " + metres(&b, found.x, found.y), "float low = \(taker.limits.low)", "float high = \(taker.limits.high)"])
             let fade = b.plus(b.times(b.number("ND_smoothstep_float", ["float in -> \(away)", "float low = \(ShadowRules.fadeStart)", "float high = \(ShadowRules.fadeEnd)"]), -1), 1)
-            return b.plus(b.times(b.times(b.times(found.is, gate), fade), -1), 1)
+            let dark = b.times(b.times(found.is, gate), fade)
+            return b.plus(b.times(taker == .thing ? b.times(dark, path(.softDepth)) : dark, -1), 1)
         }
         if let level = taker.level {
             let found = look(&self, u, v, level: " = \(level)")

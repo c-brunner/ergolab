@@ -94,6 +94,9 @@ import Metal
             }
         }
         #expect(RoadGraph.usda(lit: true, ragged: true, soft: true).contains("opacityThreshold"))
+        // Under the light of the sky a plant in a shadow keeps that light; ground and grass have it in their glow.
+        #expect(PlantGraph.usda(lit: true, soft: true).contains("inputs:softDepth>"))
+        #expect(!GrassGraph.usda(lit: true, soft: true).contains("inputs:softDepth>"))
     }
 
     @Test func groundInTheShadeOfAMountainIsMarked() {
