@@ -280,6 +280,8 @@ final class PlaygroundScene {
     var staleTerrain: Set<TileID> = []
     var chunks: [Int: [ModelEntity]] = [:]
     var chunkTriangles: [Int: Int] = [:]
+    /// The earliest chunk whose road a chunk uses where the course comes by a second time (`SceneryChunkData.usesRoadAt`).
+    var chunkUsesRoad: [Int: Int] = [:]
     /// The two plant meshes of a route chunk; one of them is shown (`SceneryDetail`). The second one is uploaded a moment after the first.
     struct ChunkPlants {
         var near: ModelEntity?

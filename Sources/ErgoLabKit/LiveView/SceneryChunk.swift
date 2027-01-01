@@ -100,6 +100,9 @@ public struct SceneryChunkData: Sendable {
         public var mesh: MeshData
     }
     public var roads: [RoadPiece] = []
+    /// Where the route comes by a second time the road of the first time is there already and is not drawn again: the lowest distance along the
+    /// route at which that road is needed (`nil`: none is). When it is taken down this chunk has to be built again.
+    public var usesRoadAt: Double?
     /// The whole way of the chunk as one mesh, and the surface at its start.
     public var road: MeshData { roads.reduce(into: MeshData()) { $0.append($1.mesh) } }
     public var surface: RoadSurface { roads.first?.surface ?? .asphalt }
@@ -129,8 +132,9 @@ public enum SceneryChunk {
 
     /// Builds the scenery for the route between two distances. Returns `nil` while terrain heights along the road are
     /// not loaded yet. No plant, rock or animal stands on the `obstacles` (the other streets, the railways, the houses).
+    /// `roadFrom`: from this distance along the route on the chunks are there (see `SceneryChunkData.usesRoadAt`).
     public static func build(route: LocalRoute, from start: Double, to end: Double, params: SceneryParams, flipV: Bool = true, landCover: LandCoverMap? = nil,
-                             obstacles: GrassMesh.Obstacles? = nil, heightAt: (_ east: Double, _ north: Double) -> Double?) -> SceneryChunkData? {
+                             obstacles: GrassMesh.Obstacles? = nil, roadFrom: Double = .infinity, heightAt: (_ east: Double, _ north: Double) -> Double?) -> SceneryChunkData? {
         guard !route.isEmpty, end > start else { return nil }
         let base = Float(params.baseHeight)
         let surfaces = params.surfaces
@@ -199,10 +203,21 @@ public enum SceneryChunk {
             return (surface, SceneryRules.isSnowy(surface, altitude: Double(stations[index].center.y) + params.baseHeight, snowLine: snowLine,
                                                   inTunnel: inTunnel[index]))
         }
+        // Pieces that lie on the road of an earlier pass.
+        var isThere = [Bool](repeating: false, count: stations.count)
+        for index in stations.indices where roadFrom < distance(index) {
+            guard let pass = route.earlierPass(at: distance(index)), pass >= roadFrom else { continue }
+            isThere[index] = true
+        }
+        func isDrawn(_ index: Int) -> Bool { !(isThere[index] && isThere[index + 1]) }
+        for index in 0..<(stations.count - 1) where !isDrawn(index) {
+            for place in [index, index + 1] { if let pass = route.earlierPass(at: distance(place)) { data.usesRoadAt = min(data.usesRoadAt ?? pass, pass) } }
+        }
         var pieceStart = 0
         for index in 0..<(stations.count - 1) {
+            guard isDrawn(index) else { pieceStart = index + 1; continue }
             let here = look(index)
-            if index + 2 < stations.count, look(index + 1) == here { continue }
+            if index + 2 < stations.count, isDrawn(index + 1), look(index + 1) == here { continue }
             let mesh = RoadMesh.build(stations: Array(stations[pieceStart...(index + 1)]), startDistance: Float(Double(first + pieceStart) * stationSpacing),
                                       spacing: Float(stationSpacing), textureLength: RoadSurface.textureLength,
                                       shoulder: here.surface.isNatural ? Float(RouteSurfaces.pathLift) + 0.04 : 0, flipV: flipV)
@@ -234,7 +249,7 @@ public enum SceneryChunk {
         }
 
         // Slab under the levelled road and piers where the ground is far below.
-        for index in 0..<(stations.count - 1) where onBridge[index] && onBridge[index + 1] {
+        for index in 0..<(stations.count - 1) where onBridge[index] && onBridge[index + 1] && isDrawn(index) {
             let a = stations[index], b = stations[index + 1]
             let mid = SIMD3<Float>(0, -0.05 - BridgeMesh.slab / 2, 0)
             if pathAt[index] {
@@ -248,6 +263,7 @@ public enum SceneryChunk {
         }
         // Pavements beside the road where the street it follows has them.
         for index in 0..<(stations.count - 1) {
+            guard isDrawn(index) else { continue }
             if walkLeft[index] && walkLeft[index + 1] {
                 SidewalkMesh.addStrip(from: stations[index], to: stations[index + 1], side: -1, roadHalfWidth: stations[index].halfWidth, into: &data.objects)
             }
@@ -256,7 +272,7 @@ public enum SceneryChunk {
             }
         }
         // The tube of a tunnel, its lamps, and a frame at each portal (not where a chunk merely starts or ends inside the tunnel).
-        for index in 0..<(stations.count - 1) where inTunnel[index] && inTunnel[index + 1] {
+        for index in 0..<(stations.count - 1) where inTunnel[index] && inTunnel[index + 1] && isDrawn(index) {
             TunnelMesh.addTube(from: stations[index], to: stations[index + 1], roadHalfWidth: stations[index].halfWidth, lamp: (first + index) % TunnelMesh.lampEvery == 0,
                                into: &data.objects)
         }
@@ -288,7 +304,7 @@ public enum SceneryChunk {
                 point.y = (side < 0 ? s.leftY : s.rightY) + lift
                 return point
             }
-            for index in 0..<(stations.count - 1) where flags[index] && flags[index + 1] {
+            for index in 0..<(stations.count - 1) where flags[index] && flags[index + 1] && isDrawn(index) {
                 if pathAt[index] {
                     // The handrail of a footbridge.
                     let bottom = railPoint(index, lift: -0.1)
@@ -486,7 +502,7 @@ public enum SceneryChunk {
             let d = Double(postIndex) * 24
             let stationIndex = Int(((d - firstStationDistance) / stationSpacing).rounded())
             postIndex += 1
-            guard stationIndex >= 0, stationIndex < stations.count, !pathAt[stationIndex] else { continue }
+            guard stationIndex >= 0, stationIndex < stations.count, !pathAt[stationIndex], !isThere[stationIndex] else { continue }
             for side in [-1.0, 1.0] {
                 if side < 0 ? dropLeft[stationIndex] : dropRight[stationIndex] { continue }
                 let position = lateralPoint(d, side * (halfWidth(d) + 0.7))
@@ -538,7 +554,7 @@ public enum SceneryChunk {
         share()
 
         // Stones, roots, logs, ferns, marks: only in the near form, they are not seen from 200 m.
-        for index in 0..<(stations.count - 1) where pathAt[index] && !onBridge[index] && !inTunnel[index] {
+        for index in 0..<(stations.count - 1) where pathAt[index] && !onBridge[index] && !inTunnel[index] && isDrawn(index) {
             // (A chunk may start with the piece that the one before ended with.)
             guard distance(index) >= start - 0.01, distance(index) < end - 0.01 else { continue }
             let here = look(index)

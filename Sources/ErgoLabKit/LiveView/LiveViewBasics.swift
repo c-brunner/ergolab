@@ -327,6 +327,31 @@ public struct LocalRoute: Sendable {
         return best
     }
 
+    /// Where the route has been at this place before, in either direction, at most `within` metres beside it (a course that turns round and comes
+    /// back on the same road, or a second lap): the latest such distance along it. `nil` where it comes by for the first time.
+    public func earlierPass(at meters: Double, within: Double = 1.5) -> Double? {
+        guard east.count >= 2 else { return nil }
+        let p = point(at: meters), t = tangent(at: meters), cx = Int(floor(p.x / Self.cellSize)), cy = Int(floor(p.y / Self.cellSize))
+        var best: Double?
+        for gx in (cx - 1)...(cx + 1) {
+            for gy in (cy - 1)...(cy + 1) {
+                for item in grid[GridKey(x: Int32(gx), y: Int32(gy))] ?? [] {
+                    let i = Int(item)
+                    guard i + 1 < east.count, cumulative[i] < meters - 6 else { continue }
+                    let a = SIMD2(east[i], north[i]), d = SIMD2(east[i + 1], north[i + 1]) - a, length = hypot(d.x, d.y)
+                    guard length > 1e-6 else { continue }
+                    let share = min(max(((p.x - a.x) * d.x + (p.y - a.y) * d.y) / (length * length), 0), 1), off = p - a - d * share
+                    guard hypot(off.x, off.y) <= within else { continue }
+                    // (Not the piece just ridden: only what runs the other way, or lies well back.)
+                    let along = cumulative[i] + (cumulative[i + 1] - cumulative[i]) * share, same = (d.x * t.x + d.y * t.y) / length
+                    guard same < -0.9 || (same > 0.9 && along < meters - 40) else { continue }
+                    best = max(best ?? along, along)
+                }
+            }
+        }
+        return best
+    }
+
     public var totalMeters: Double { cumulative.last ?? 0 }
     public var isEmpty: Bool { east.count < 2 }
 

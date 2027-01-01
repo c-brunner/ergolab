@@ -232,14 +232,16 @@ extension PlaygroundScene {
         guard last >= first else { return }
         let current = min(max(first, Int(distance / Self.chunkLength)), last)
         let order: [Int] = Array(current...last) + Array(first..<current)
-        for k in order where chunks[k] == nil {
+        // (A chunk that uses the road of one that is gone is built again; it stays until the new one is there.)
+        chunkUsesRoad = chunkUsesRoad.filter { chunks[$0.key] != nil }
+        for k in order where chunks[k] == nil || chunkUsesRoad[k].map({ $0 < first }) == true {
             if let retry = chunkRetryAfter[k], retry > Date() { continue }
-            startChunk(k, environment: environment)
+            startChunk(k, environment: environment, roadFrom: Double(first) * Self.chunkLength)
             break
         }
     }
 
-    private func startChunk(_ k: Int, environment: LiveEnvironment) {
+    private func startChunk(_ k: Int, environment: LiveEnvironment, roadFrom: Double) {
         guard let route, let sampler else { return }
         chunkBuilding.insert(k)
         chunkBuildStarted = Date()
@@ -256,7 +258,7 @@ extension PlaygroundScene {
         let details = osmDetailData[OSMDetails.index(atDistance: (start + end) / 2, route: route)]
         Task.detached(priority: .userInitiated) {
             let obstacles = details.map { GrassMesh.Obstacles(details: $0, land: nil, route: route, surfaces: params.surfaces, reach: 310) }
-            let data = SceneryChunk.build(route: route, from: start, to: end, params: params, flipV: flip, landCover: land, obstacles: obstacles) { east, north in
+            let data = SceneryChunk.build(route: route, from: start, to: end, params: params, flipV: flip, landCover: land, obstacles: obstacles, roadFrom: roadFrom) { east, north in
                 snapshot.nearHeight(east: east, north: north)
             }
             await self.finishChunk(k, data, params.surfaces, started)
@@ -317,7 +319,9 @@ extension PlaygroundScene {
             add("rails", objectMaterial, haze: .palette)
         }
         if !data.puddles.isEmpty, let material = waterMaterial(band: 0) { add("puddles", material, haze: .water) }
+        for old in chunks[k] ?? [] { old.removeFromParent() }
         chunks[k] = entities
+        chunkUsesRoad[k] = data.usesRoadAt.map { Int($0 / Self.chunkLength) }
         puddlePlaces[k] = model.settings.render.contains(.particles) && !data.puddles.isEmpty ? PuddleMesh.places(data.puddles) : nil
         leafTrees[k] = data.leafTrees.isEmpty ? nil : data.leafTrees
         snowTrees[k] = data.snowTrees.isEmpty ? nil : data.snowTrees

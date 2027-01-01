@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 1 Jan 2027, 15:08. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 1 Jan 2027, 15:18. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -195,6 +195,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 1 Jan 14:45 | **No more trees, rocks and grass on the roads beside the ride:** plants, rocks and herds keep off all streets, tracks, railways and houses of the map within 310 m. Simulator: Wachau km 12.6 and 17.5 clear; ride of 45 s at 140 km/h 54.7 FPS, within the scatter of earlier rides (54.9, 56.1). All tests pass (1011 + 13). | `SceneryChunk.swift`, `GrassMesh.swift`, `PlaygroundScene+Roads.swift` |
 | 1 Jan 14:58 | **The river with fewer triangles:** the first version of today had made more of them in the far part of the Danube (water and buildings 620k instead of 468k in the app; the entry above only counted the near part). Small triangles now only near houses and where the bank comes through: 432k. Old (`22fffb9`) and new build ridden in turns, Wachau at 140 km/h: 54.3 and 54.7 against 55.8 and 55.8 FPS. All tests pass (1011 + 13). | `WaterMesh.swift` |
 | 1 Jan 15:08 | **No strip of grass over the main road beside the ride** (Wachau km 12.6, turn -50 and -90): the road surface follows the ground across its width. It had nothing to do with switching settings. Simulator: km 12.6 from three sides and 17.5. All tests pass (1012 + 13). | `StreetMesh.swift`, `StreetTexture.swift` |
+| 1 Jan 15:18 | **No doubled lines where the course turns round** (Woerthersee km 9.95 to 10.2): the second pass uses the road of the first. Simulator: km 9.985, 10.01 and 10.15, and a ride at 60 km/h over the turning point and on to about km 10.5 (58.1 FPS, no failed road pieces). The change-over on a long out-and-back course is covered by tests only. All tests pass (1015 + 13). | `LiveViewBasics.swift`, `SceneryChunk.swift`, `PlaygroundScene+Roads.swift` |
 
 ## Open and unverified
 
