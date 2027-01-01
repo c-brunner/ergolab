@@ -126,6 +126,7 @@ extension PlaygroundScene {
                                           haze: ring.haze, stride: ring.textureStride, landCover: land, pixelOrigin: pixelOrigin,
                                           pixelEast: pixelEast, pixelSouth: pixelSouth)
             bake.alpineGlow = alpineGlow
+            bake.sharpShores = zoom == 14
             if zoom == 12, let routeForHeights {
                 bake.hazeAt = { CoarseTerrain.middleHaze(full: ring.haze, distanceToRoute: routeForHeights.farDistance(east: $0.x, north: $0.y)) }
                 bake.seenFrom = { max(routeForHeights.farDistance(east: $0.x, north: $0.y), 1400) }

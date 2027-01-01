@@ -121,6 +121,18 @@ public enum GroundClassifier {
     }
 }
 
+extension GroundClassifier {
+    /// The bank of a lake: half the ground beside it, half wet gravel (not under snow).
+    static func bank(_ ground: GroundSample) -> GroundSample {
+        var result = ground
+        let share = 0.5 * (1 - smoothstep(0.3, 0.6, ground.snow))
+        result.albedo = mix(ground.albedo, rgb(112, 106, 90), share)
+        result.detail.loose = max(ground.detail.loose, share)
+        result.detail.grass *= 1 - share
+        return result
+    }
+}
+
 public struct GroundBakeSettings: Sendable {
     public var environment: LiveEnvironment
     /// Ground metres per height pixel of this tile.
@@ -146,6 +158,9 @@ public struct GroundBakeSettings: Sendable {
     public var pixelOrigin = SIMD2<Double>(0, 0)
     public var pixelEast = SIMD2<Double>(1, 0)
     public var pixelSouth = SIMD2<Double>(0, -1)
+    /// Water ends at its outline: pixels that would blur it over the shore show the bank (`GroundBaker.isBank`). For the tiles whose lakes and
+    /// rivers have a surface of their own.
+    public var sharpShores = false
     /// High ground turns pink with the sun on the horizon (`AlpineGlow`).
     public var alpineGlow = true
 
@@ -182,7 +197,6 @@ public enum GroundBaker {
         var s = settings
         s.noiseOriginX += shift * s.noiseStep
         s.noiseOriginY += shift * s.noiseStep
-        s.pixelOrigin += (s.pixelEast + s.pixelSouth) * shift
         s.noiseStep *= part
         s.metersPerPixel *= part
         s.pixelEast *= part
@@ -204,6 +218,18 @@ public enum GroundBaker {
             }
         }
         return bake(heights: fine, size: wide, settings: s, mask: &mask)
+    }
+
+    /// Whether a pixel in the water lies so close to the shore that its colour would blur over the land. A water that is too narrow to have a pixel
+    /// without land beside it (a pond, a brook) keeps its colour.
+    static func isBank(_ place: SIMD2<Double>, east: SIMD2<Double>, south: SIMD2<Double>, _ cover: LandCoverMap) -> Bool {
+        func isWater(_ x: Int, _ y: Int) -> Bool {
+            let p = place + east * Double(x) + south * Double(y)
+            return cover.landClass(east: p.x, north: p.y) == .water
+        }
+        func isOpen(_ x: Int, _ y: Int) -> Bool { (-1...1).allSatisfy { dy in (-1...1).allSatisfy { dx in isWater(x + dx, y + dy) } } }
+        guard !isOpen(0, 0) else { return false }
+        return (-2...2).contains { y in (-2...2).contains { x in isOpen(x, y) } }
     }
 
     /// Metres between the lowest and the highest bumps that refined steep ground gets.
@@ -301,15 +327,19 @@ public enum GroundBaker {
                 let large = Float(ValueNoise.fbm(wx / 900, wy / 900, octaves: 2, seed: 11))
                 let medium = Float(ValueNoise.fbm(wx / 120, wy / 120, octaves: 2, seed: 23))
                 let fine = Float(ValueNoise.noise(wx / fineScale, wy / fineScale, seed: 37))
-                var land = LandClass.unknown, lawn: Float = 0
+                var land = LandClass.unknown, lawn: Float = 0, isBank = false
                 if let cover = s.landCover {
-                    let east = s.pixelOrigin.x + Double(i) * s.pixelEast.x + Double(j) * s.pixelSouth.x
-                    let north = s.pixelOrigin.y + Double(i) * s.pixelEast.y + Double(j) * s.pixelSouth.y
-                    land = cover.landClass(east: east, north: north)
-                    if land == .urban { lawn = GroundClassifier.lawn(east: east, north: north) }
+                    // The middle of the pixel, where its colour is drawn (pixel 0 begins at `pixelOrigin`).
+                    let place = s.pixelOrigin + s.pixelEast * (Double(i) + Double(s.stride) / 2) + s.pixelSouth * (Double(j) + Double(s.stride) / 2)
+                    land = cover.landClass(east: place.x, north: place.y)
+                    if land == .urban { lawn = GroundClassifier.lawn(east: place.x, north: place.y) }
+                    if land == .water, s.sharpShores, Self.isBank(place, east: s.pixelEast * Double(s.stride), south: s.pixelSouth * Double(s.stride), cover) {
+                        (land, isBank) = (.meadow, true)
+                    }
                 }
-                let ground = GroundClassifier.sample(altitude: here, slopeDegrees: slope, noiseLarge: large, noiseMedium: medium,
+                var ground = GroundClassifier.sample(altitude: here, slopeDegrees: slope, noiseLarge: large, noiseMedium: medium,
                                                      noiseFine: fine, season: env.season, latitude: env.latitude, land: land, lawn: lawn)
+                if isBank { ground = GroundClassifier.bank(ground) }
 
                 var direct = max(simd_dot(normal, sunDirection), 0)
                 let glow = glows ? AlpineGlow.amount(altitude: here, sunElevation: env.sunElevation, sky: env.sky) * smoothstep(0.02, 0.55, simd_dot(normal, flatSun)) : 0

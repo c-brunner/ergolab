@@ -274,7 +274,7 @@ All objects come from the **same Overpass query** (no new outside service). Reac
 - **Plants, rocks and herds** do not stand on other streets, tracks, railways or in houses (1 Jan 2027, `GrassMesh.Obstacles` in `SceneryChunk.build`).
 - **Houses are cut out** of lake surfaces (3 m margin), river pieces and draped triangles, so a house never has water at its wall; the window is built again when one more detail piece arrives.
 - **Guards:** engulfing outlines dropped (120 m of route), triangles outside the outline left out (self-crossing rings), inner rings kept as holes in the land cover (the mesh of a small ear-clipped lake still ignores holes).
-- Restrictions: lake bed colour comes from 20 m cells; the shore steps by 3 m in the rows; the elevation data under a lake may show the water surface, so the real shore can differ.
+- Restrictions: lake bed colour comes from 20 m cells (shore cells in 2.5 m parts) and ends one pixel (6.5 m) inside the shore (`GroundBaker.isBank`, 1 Jan 2027); the shore steps by 3 m in the rows; the elevation data under a lake may show the water surface, so the real shore can differ.
 
 ## 12. Figures and cameras
 
