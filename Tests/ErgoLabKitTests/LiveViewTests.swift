@@ -4046,25 +4046,25 @@ struct LiveBuildingColourTests {
     @Test func aHedgeAndAWallAreBoxesOfTheirOwnWidth() {
         let line: [SIMD2<Double>] = [SIMD2(100, 20), SIMD2(130, 20)]
         let hedge = BarrierMesh.build(barriers: [OSMBarrier(kind: .hedge, points: line)]) { _, _ in 500 }
-        #expect(abs(maxY(hedge.mesh) - 501.3) < 0.01)
-        let zs = hedge.mesh.positions.map { $0.z }
+        #expect(abs(maxY(hedge.hedges) - 501.3) < 0.01)
+        let zs = hedge.hedges.positions.map { $0.z }
         #expect(abs(((zs.max() ?? 0) - (zs.min() ?? 0)) - 0.9) < 0.01)
         let wall = BarrierMesh.build(barriers: [OSMBarrier(kind: .wall, points: line)]) { _, _ in 500 }
         #expect(abs(maxY(wall.mesh) - 501.0) < 0.01)
         let wallZs = wall.mesh.positions.map { $0.z }
         #expect(abs(((wallZs.max() ?? 0) - (wallZs.min() ?? 0)) - 0.4) < 0.01)
-        #expect(wall.mesh.triangleCount < hedge.mesh.triangleCount + 1)
+        #expect(wall.mesh.triangleCount < hedge.hedges.triangleCount + 1)
     }
 
     @Test func barriersOnTheRoadAreLeftOutAndMissingTerrainIsCounted() {
         let route = eastRoute()
         let onRoad = OSMBarrier(kind: .hedge, points: [SIMD2(50, 0), SIMD2(150, 0)])
-        #expect(!BarrierMesh.build(barriers: [onRoad]) { _, _ in 500 }.mesh.isEmpty)
-        #expect(BarrierMesh.build(barriers: [onRoad], heightAt: { _, _ in 500 }, avoiding: route).mesh.isEmpty)
+        #expect(!BarrierMesh.build(barriers: [onRoad]) { _, _ in 500 }.hedges.isEmpty)
+        #expect(BarrierMesh.build(barriers: [onRoad], heightAt: { _, _ in 500 }, avoiding: route).hedges.isEmpty)
         let beside = OSMBarrier(kind: .hedge, points: [SIMD2(50, 8), SIMD2(150, 8)])
-        #expect(!BarrierMesh.build(barriers: [beside], heightAt: { _, _ in 500 }, avoiding: route).mesh.isEmpty)
+        #expect(!BarrierMesh.build(barriers: [beside], heightAt: { _, _ in 500 }, avoiding: route).hedges.isEmpty)
         let blind = BarrierMesh.build(barriers: [beside]) { _, _ in nil }
-        #expect(blind.mesh.isEmpty && blind.skipped == 1 && blind.count == 0)
+        #expect(blind.hedges.isEmpty && blind.skipped == 1 && blind.count == 0)
     }
 
     @Test func theParserReadsPowerLinesLiftsCliffsAndRocks() {
@@ -4395,7 +4395,7 @@ struct LiveBuildingColourTests {
         #expect(rows.allSatisfy { $0.count >= 2 })
         let vines = CropMesh.build(fields: [vineyard], heightAt: { _, _ in 500 }, avoiding: route)
         #expect(vines.count == 1 && vines.skipped == 0)
-        #expect(abs(maxY(vines.mesh) - 501.1) < 0.01)
+        #expect(abs(maxY(vines.mesh) - 501.9) < 0.1)                               // the posts
         let orchard = CropMesh.build(fields: [field(.orchard, east: 100, north: 30, size: 60)], heightAt: { _, _ in 500 }, avoiding: route)
         #expect(orchard.count == 1)
         #expect(maxY(orchard.mesh) > 502.5)                                        // the crowns

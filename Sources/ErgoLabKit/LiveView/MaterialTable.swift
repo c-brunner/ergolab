@@ -11,7 +11,7 @@ public struct SurfaceMaterial: Sendable, Equatable {
     public init(_ roughness: Float, metalness: Float = 0, specular: Float = 0.5) { self.roughness = roughness; self.metalness = metalness; self.specular = specular }
 
     /// Things that nobody sees shine (plants, earth, animals): what all things have without the table.
-    static let dull = SurfaceMaterial(0.8, specular: 0.08)
+    public static let dull = SurfaceMaterial(0.8, specular: 0.08)
     static let glass = SurfaceMaterial(0.12), paint = SurfaceMaterial(0.35), plastic = SurfaceMaterial(0.45), paintedWood = SurfaceMaterial(0.55, specular: 0.35), wood = SurfaceMaterial(0.75, specular: 0.25)
     /// Weathered: zinc and dust cover most of it, so it is not all metal.
     static let steel = SurfaceMaterial(0.45, metalness: 0.5), stone = SurfaceMaterial(0.75, specular: 0.25), snow = SurfaceMaterial(0.65, specular: 0.2)

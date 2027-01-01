@@ -4,11 +4,12 @@
 import Foundation
 import simd
 
-/// The rows of vineyards and orchards near the route. The rows run along the longest side of the field: in a vineyard a low green hedge every
-/// 2.2 m (0.5 m wide, 1.1 m high), in an orchard a small tree every 6 m along rows 6 m apart. Only the parts within `reach` metres of the route
+/// The rows of vineyards and orchards near the route. The rows run along the longest side of the field: in a vineyard a row of vines every
+/// 2.2 m (`VineMesh`), in an orchard a small tree every 6 m along rows 6 m apart. Only the parts within `reach` metres of the route
 /// are built, rows stay off the ride's road, and the counts are capped.
 public enum CropMesh {
     public struct Result: Sendable {
+        /// In colours of the palette; `GreeneryTexture` gives it leaves.
         public var mesh = MeshData()
         /// Fields left out (or in part) because the terrain heights there are not loaded yet.
         public var skipped = 0
@@ -60,7 +61,7 @@ public enum CropMesh {
     }
 
     public static func build(fields: [OSMPolygon], heightAt: (_ east: Double, _ north: Double) -> Double?, avoiding route: LocalRoute,
-                             reach: Double = 150, maxPieces: Int = 2500, maxTrees: Int = 250) -> Result {
+                             season: LiveSeason = .summer, reach: Double = 150, maxPieces: Int = 2500, maxTrees: Int = 250) -> Result {
         var result = Result()
         var pieces = 0, trees = 0
         for field in fields {
@@ -83,7 +84,7 @@ public enum CropMesh {
                     switch crop {
                     case .vineyard:
                         pieces += run.points.count
-                        BarrierMesh.add(run.points, run.heights, OSMBarrier(kind: .hedge, points: run.points, height: 1.1), halfWidth: 0.25, into: &result.mesh)
+                        VineMesh.add(run.points, run.heights, season: season, isNear: { route.distanceToRoute(east: $0.x, north: $0.y, limit: VineMesh.nearby + 1) < VineMesh.nearby }, into: &result.mesh)
                     case .orchard:
                         // A tree about every 6 m along the row (the points are 3 m apart or more).
                         var i = 0

@@ -10,6 +10,8 @@ import simd
 public enum BarrierMesh {
     public struct Result: Sendable {
         public var mesh = MeshData()
+        /// The hedges, in colours of the palette; `GreeneryTexture` gives them leaves.
+        public var hedges = MeshData()
         /// Barriers (or parts) left out because the terrain heights there are not loaded yet.
         public var skipped = 0
         public var count = 0
@@ -82,14 +84,14 @@ public enum BarrierMesh {
             let found = runs(resample(barrier.points, step: spacing), heightAt: heightAt, route: route, clearance: roadClearance, skipped: &result.skipped)
             for run in found {
                 pieces += run.points.count
-                add(run.points, run.heights, barrier, into: &result.mesh)
+                if barrier.kind == .hedge { add(run.points, run.heights, barrier, into: &result.hedges) } else { add(run.points, run.heights, barrier, into: &result.mesh) }
             }
             if !found.isEmpty { result.count += 1 }
         }
         return result
     }
 
-    static func add(_ points: [SIMD2<Double>], _ heights: [Double], _ barrier: OSMBarrier, halfWidth: Double? = nil, into mesh: inout MeshData) {
+    static func add(_ points: [SIMD2<Double>], _ heights: [Double], _ barrier: OSMBarrier, into mesh: inout MeshData) {
         let n = normals(points)
         let up = SIMD3<Float>(0, 1, 0)
         func scene(_ i: Int, offset: Double, lift: Double) -> SIMD3<Float> {
@@ -129,7 +131,7 @@ public enum BarrierMesh {
             }
         case .hedge, .wall:
             let isHedge = barrier.kind == .hedge
-            let half = halfWidth ?? Double(isHedge ? hedgeHalfWidth : wallHalfWidth)
+            let half = Double(isHedge ? hedgeHalfWidth : wallHalfWidth)
             let height = isHedge ? min(max(barrier.height ?? 1.3, 0.6), 3) : min(max(barrier.height ?? 1.0, 0.4), 4)
             let sideIndex = isHedge ? ObjectPalette.Index.bush : ObjectPalette.Index.wallStone
             let topIndex = isHedge ? ObjectPalette.Index.bush : ObjectPalette.Index.trimLight

@@ -244,7 +244,7 @@ extension PlaygroundScene {
 
     /// The relief that a wall colour shows (not under the snow of a roof).
     func relief(ofWall index: Int) -> WallRelief.Baked? {
-        model.settings.render.contains(.normals) && !(WallPattern.pattern(forPalette: index).isRoof && environment?.season == .winter) ? wallRelief : nil
+        index != GreeneryTexture.wallIndex && model.settings.render.contains(.normals) && !(WallPattern.pattern(forPalette: index).isRoof && environment?.season == .winter) ? wallRelief : nil
     }
 
     private func wallPicture(_ index: Int, band: Int) -> Picture {
@@ -252,6 +252,10 @@ extension PlaygroundScene {
         let relief = relief(ofWall: index), coloured = (surfacesLit ? relief?.colours : relief?.shaded)?[index], season = environment?.season ?? .summer
         let size = coloured == nil ? WallTexture.size(palette: index) : WallRelief.colourSize, snow = SettlingSnow.share(palette: index) * SettlingSnow.amount(step: snowStep)
         let colour = hazeColour, amount = environment?.sky.hasObjectHaze == true && band < hazeAmounts.count ? hazeAmounts[band] : 0
+        if index == GreeneryTexture.wallIndex {
+            let settled = SettlingSnow.amount(step: snowStep)
+            return Picture(width: GreeneryTexture.width, height: GreeneryTexture.height) { HazeTint.apply(rgba: GreeneryTexture.bake(season: season, snow: settled), colour: colour, amount: amount) }
+        }
         // (Roofs have snow in winter, walls look the same all year.)
         return Picture(width: size, height: size) {
             let pixels = HazeTint.apply(rgba: coloured ?? WallTexture.bake(palette: index, size: size, season: season), colour: SettlingSnow.colour(light: 1), amount: snow)
@@ -344,7 +348,7 @@ extension PlaygroundScene {
             ?? groundMaterial(tint: SunLight.unlitFactor(elevation: environment.sunElevation), texture: .init(texture), lit: surfacesLit)
         if surfacesLit, var lit = material as? PhysicallyBasedMaterial {
             if finish.contains(.roughness) {
-                let values = MaterialTable.wall(pattern, snowy: environment.season == .winter)
+                let values = index == GreeneryTexture.wallIndex ? .dull : MaterialTable.wall(pattern, snowy: environment.season == .winter)
                 lit.roughness = .init(floatLiteral: values.roughness)
                 lit.metallic = .init(floatLiteral: values.metalness)
                 lit.specular = .init(floatLiteral: values.specular)

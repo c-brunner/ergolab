@@ -178,7 +178,7 @@ extension PlaygroundScene {
             let way = surfaces
             // (A junction just behind the end of the piece has its board on it.)
             let destinations = [j, j + 1].compactMap { osmDetailData[$0]?.destinations }.flatMap { $0 }
-            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0, isWinter = environment?.season == .winter, hasIcicles = model.settings.icicles && isWinter
+            let tint = Self.labelTint(environment), isNight = lampMaterial != nil, isFoggy = veilShare > 0.02, hasMoths = mothsFly, land = landCover, smokes = smokeAmount > 0, season = environment?.season ?? .summer, isWinter = season == .winter, hasIcicles = model.settings.icicles && isWinter
             let hasFountains = model.settings.fountains && environment.map { WaterJets.hasWater(season: $0.season) } ?? false
             let flights = pieceStairs[j] ?? [], snowLine = environment?.snowLine ?? .infinity
             Task.detached(priority: .utility) {
@@ -223,8 +223,12 @@ extension PlaygroundScene {
                 let veil = isFoggy ? FogGlow.mesh(lamps: lamps, route: route) : MeshData()
                 let moths = hasMoths ? Floaters.mesh(Floaters.moths(lamps: lamps)) : MeshData()
                 let smoke = smokes ? ChimneySmoke.mesh(chimneys: houses.chimneys, near: route) : MeshData()
-                let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route)
-                mesh.append(crops.mesh)
+                let crops = CropMesh.build(fields: data.polygons, heightAt: heightAt, avoiding: route, season: season)
+                // (Vines, orchards and hedges: one more picture beside those of the walls.)
+                var greenery = crops.mesh
+                greenery.append(barriers.hedges)
+                var walls = houses.walls
+                walls[GreeneryTexture.wallIndex] = GreeneryTexture.mapped(greenery)
                 let landmarks = LandmarkMesh.build(landmarks: data.landmarks, route: route, spinning: true, heightAt: heightAt)
                 mesh.append(landmarks.mesh)
                 let crossings = LevelCrossingMesh.build(crossings: LevelCrossingMesh.crossings(railways: data.railways, route: route), route: route,
@@ -241,7 +245,7 @@ extension PlaygroundScene {
                 let lettering = SignPainter.paint(signs.labels + furniture.labels + boards.labels, tint: tint)
                 let skippedParts = houses.skipped + streets.skipped + barriers.skipped + signs.skipped + wires.skipped + rocks.skipped
                     + furniture.skipped + crops.skipped + landmarks.skipped + crossings.skipped + piers.skipped + stairs.skipped + boards.skipped + coarse
-                await self.finishDetailMesh(j, mesh, streets.roads, houses.walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, moths, landmarks.beacons, smoke, lettering, extras, flights, way, skippedParts,
+                await self.finishDetailMesh(j, mesh, streets.roads, walls, landmarks.rotors, wires.lifts, stairs.climbs, furniture.lights, lampLight, veil, moths, landmarks.beacons, smoke, lettering, extras, flights, way, skippedParts,
                                             started, serial)
             }
             return
