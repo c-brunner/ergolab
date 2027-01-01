@@ -252,8 +252,11 @@ extension PlaygroundScene {
         let snapshot = sampler
         let started = generation
         let land = landCover
+        // (The chunk is built again when the map of its piece arrives.)
+        let details = osmDetailData[OSMDetails.index(atDistance: (start + end) / 2, route: route)]
         Task.detached(priority: .userInitiated) {
-            let data = SceneryChunk.build(route: route, from: start, to: end, params: params, flipV: flip, landCover: land) { east, north in
+            let obstacles = details.map { GrassMesh.Obstacles(details: $0, land: nil, route: route, surfaces: params.surfaces, reach: 310) }
+            let data = SceneryChunk.build(route: route, from: start, to: end, params: params, flipV: flip, landCover: land, obstacles: obstacles) { east, north in
                 snapshot.nearHeight(east: east, north: north)
             }
             await self.finishChunk(k, data, params.surfaces, started)

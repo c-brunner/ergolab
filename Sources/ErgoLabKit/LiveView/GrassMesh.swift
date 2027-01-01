@@ -55,10 +55,10 @@ public enum GrassMesh {
 
         /// The streets, railways and houses of the detail data and the water of the land cover data. The street that is the ride's own road is
         /// left out like it is in the picture (`StreetMesh`).
-        public init(details: OSMData?, land: OSMData?, route: LocalRoute, surfaces: RouteSurfaces) {
+        public init(details: OSMData?, land: OSMData?, route: LocalRoute, surfaces: RouteSurfaces, reach: Double = 40) {
             if let details {
                 var contacts: [StreetMesh.RouteContact] = []
-                for street in StreetMesh.snapped(details.streets, route: route) where StreetMesh.isNear(street.points, route: route, reach: 40) {
+                for street in StreetMesh.snapped(details.streets, route: route) where StreetMesh.isNear(street.points, route: route, reach: reach) {
                     let isPath = street.kind == .path, walk = street.sidewalks == .none ? 0 : StreetMesh.pavementWidth
                     for run in StreetMesh.streetRuns(street.points, route: route, clearance: isPath ? 4.5 : 9, halfRoad: 3, spacing: 3, isPath: isPath,
                                                      width: street.kind.width, surfaces: surfaces, contacts: &contacts) {
@@ -92,10 +92,11 @@ public enum GrassMesh {
             return result
         }
 
-        func blocks(_ p: SIMD2<Double>) -> Bool {
+        /// Whether a thing that needs `margin` metres around its foot would stand on a street or a track (or its foot in a house or in water).
+        func blocks(_ p: SIMD2<Double>, margin: Double = 0) -> Bool {
             for line in lines {
                 let a = line.points[0], d = line.points[1] - a, t = min(max(simd_dot(p - a, d) / max(simd_length_squared(d), 1e-9), 0), 1)
-                if simd_length(p - a - d * t) < line.half { return true }
+                if simd_length(p - a - d * t) < line.half + margin { return true }
             }
             return areas.contains { PolygonTriangulator.contains($0, p) }
         }

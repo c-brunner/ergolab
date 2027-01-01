@@ -128,9 +128,9 @@ public enum SceneryChunk {
     public static let roadLift: Float = 0.45
 
     /// Builds the scenery for the route between two distances. Returns `nil` while terrain heights along the road are
-    /// not loaded yet.
+    /// not loaded yet. No plant, rock or animal stands on the `obstacles` (the other streets, the railways, the houses).
     public static func build(route: LocalRoute, from start: Double, to end: Double, params: SceneryParams, flipV: Bool = true, landCover: LandCoverMap? = nil,
-                             heightAt: (_ east: Double, _ north: Double) -> Double?) -> SceneryChunkData? {
+                             obstacles: GrassMesh.Obstacles? = nil, heightAt: (_ east: Double, _ north: Double) -> Double?) -> SceneryChunkData? {
         guard !route.isEmpty, end > start else { return nil }
         let base = Float(params.baseHeight)
         let surfaces = params.surfaces
@@ -320,6 +320,15 @@ public enum SceneryChunk {
         share()
 
         // MARK: Plants and rocks beside the road
+        // Those of the obstacles that plants of this chunk can reach.
+        let nearby = obstacles.flatMap { all -> GrassMesh.Obstacles? in
+            guard let first = stations.first else { return nil }
+            var low = SIMD2(Double(first.center.x), Double(-first.center.z)), high = low
+            for s in stations { let p = SIMD2(Double(s.center.x), Double(-s.center.z)); low = simd_min(low, p); high = simd_max(high, p) }
+            return all.near(low - 310, high + 310)
+        }
+        func isBlocked(_ p: SIMD2<Double>, _ margin: Double) -> Bool { nearby?.blocks(p, margin: margin) ?? false }
+
         func lateralPoint(_ s: Double, _ lateral: Double) -> SIMD2<Double> {
             let p = route.point(at: s), t = route.tangent(at: s)
             return SIMD2(p.x + t.y * lateral, p.y - t.x * lateral)
@@ -406,10 +415,10 @@ public enum SceneryChunk {
                         let radius = height * Float(SceneryRules.crownRadiusFactor(altitude: h, treeline: treeline))
                         // Never on or over the road, also where another leg of a hairpin passes close by. Branches may come close to a path.
                         guard route.distanceToRoute(east: position.x, north: position.y)
-                                > halfWidth(along) + Double(radius) + (surfaces.isPath(at: along) ? 0.6 : 1.5) else { continue }
+                                > halfWidth(along) + Double(radius) + (surfaces.isPath(at: along) ? 0.6 : 1.5), !isBlocked(position, 1) else { continue }
                         let foot = scenePoint(position, h, sink: 0.2, slopeDegrees: steepness, reach: radius * 0.15)
                         // Undergrowth: a bush beside some near trees (not far away, where it would not be seen).
-                        if near, h < treeline + 100, random.unit() < 0.3 {
+                        if near, h < treeline + 100, random.unit() < 0.3, !isBlocked(position, Double(radius) * 0.9 + 1.2) {
                             let angle = Float(rotation) * 2 * .pi, offset = radius * Float(0.5 + 0.4 * colourRandom)
                             let size = Float(0.55 + 0.6 * sizeRandom)
                             let centre = foot + SIMD3<Float>(cos(angle) * offset, size * 0.4, sin(angle) * offset)
@@ -452,7 +461,7 @@ public enum SceneryChunk {
                 let height = Float(tree.height.map { min(max($0, 3), 40) } ?? (7 + sizeRandom * 8))
                 guard let h = heightAt(x, y) else { continue }
                 let radius = height * Float(SceneryRules.crownRadiusFactor(altitude: h, treeline: treeline))
-                guard near.distance > halfWidth(near.along) + Double(radius) * (surfaces.isPath(at: near.along) ? 0.6 : 1) + 1.5 else { continue }
+                guard near.distance > halfWidth(near.along) + Double(radius) * (surfaces.isPath(at: near.along) ? 0.6 : 1) + 1.5, !isBlocked(tree.position, 0) else { continue }
                 let foot = scenePoint(tree.position, h, sink: 0.2, slopeDegrees: slope(x, y), reach: radius * 0.15)
                 let broadleaf = tree.needleLeaved.map { !$0 } ?? (kindRandom < SceneryRules.broadleafShare(altitude: h, treeline: treeline, mixNoise: 0.5))
                 let full = near.distance < 70
@@ -568,11 +577,11 @@ public enum SceneryChunk {
                     let meadow = flowerSeason ? ValueNoise.fbm(position.x / 14, position.y / 14, octaves: 2, seed: params.seed &+ 55) : 0
                     let inMeadow = meadow > 0.56
                     guard random.unit() < cover * (inMeadow ? 0.95 : 0.6) else { continue }
-                    guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + (surfaces.isPath(at: along) ? 0.15 : 0.4) else { continue }
+                    guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + (surfaces.isPath(at: along) ? 0.15 : 0.4), !isBlocked(position, 0) else { continue }
                     let foot = scenePoint(position, h, sink: 0.05)
                     if kind > 0.93, h < treeline + 150, !inMeadow {
                         let size = Float(0.45 + sizeRandom * 0.7)
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 0.8 else { continue }
+                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 0.8, !isBlocked(position, Double(size)) else { continue }
                         let colours = h > treeline - 200 ? (ObjectPalette.Index.coniferDark, ObjectPalette.Index.coniferMid)
                                                          : (ObjectPalette.Index.bush, ObjectPalette.Index.leaf)
                         let centre = foot + SIMD3<Float>(0, size * 0.45, 0), scale = SIMD3(size, size * 0.7, size)
@@ -663,7 +672,7 @@ public enum SceneryChunk {
                 for place in FieldLife.places(kind, middle: middle, piece: piece, side: number, seed: params.seed) {
                     let p = place.position
                     guard landCover?.landClass(east: p.x, north: p.y) == land, let h = heightAt(p.x, p.y), h < min(treeline + 350, snowLine - 100), let steepness = slope(p.x, p.y),
-                          steepness < (kind == .bales ? 9 : FieldLife.steepest), route.distanceToRoute(east: p.x, north: p.y) > halfWidth(s) + FieldLife.clearance else { continue }
+                          steepness < (kind == .bales ? 9 : FieldLife.steepest), route.distanceToRoute(east: p.x, north: p.y) > halfWidth(s) + FieldLife.clearance, !isBlocked(p, 1.2) else { continue }
                     let foot = scenePoint(p, h, sink: 0.03, slopeDegrees: steepness, reach: 0.35)
                     switch kind {
                     case .cows, .sheep: addAnimal(isCow: kind == .cows, foot: foot, place: place)
@@ -694,13 +703,13 @@ public enum SceneryChunk {
                     if near {
                         guard random.unit() < 0.2 else { continue }
                         let size = Float(0.4 + sizeRandom * 1.2)
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 0.5 else { continue }
+                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 0.5, !isBlocked(position, Double(size)) else { continue }
                         data.objects.addRock(center: scenePoint(position, h, sink: 0, slopeDegrees: steepness, reach: size * 0.5) + SIMD3<Float>(0, size * 0.3, 0),
                                              scale: SIMD3(size, size * Float(0.5 + flat * 0.4), size * 0.9), seed: random.next(),
                                              paletteA: ObjectPalette.Index.rock, paletteB: ObjectPalette.Index.rockDark)
                     } else if steepness > 34, random.unit() < 0.45 {
                         let size = Float(2 + sizeRandom * 5)
-                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 1 else { continue }
+                        guard route.distanceToRoute(east: position.x, north: position.y) > halfWidth(along) + Double(size) + 1, !isBlocked(position, Double(size)) else { continue }
                         data.objects.addRock(center: scenePoint(position, h, sink: 0, slopeDegrees: steepness, reach: size * 0.5) + SIMD3<Float>(0, size * 0.2, 0),
                                              scale: SIMD3(size, size * Float(0.6 + flat * 0.5), size), seed: random.next(),
                                              paletteA: ObjectPalette.Index.rockDark, paletteB: ObjectPalette.Index.rock)
