@@ -71,6 +71,20 @@ import simd
         #expect(has(.main) && has(.mainSnow) && has(.side) && !has(.sideSnow) && !has(.gravel))
     }
 
+    @Test func aWideRoadLiesOnABulgeBetweenItsEdges() {
+        // A ridge of 60 cm along the middle of a main road, only on its second half.
+        func ground(_ x: Double, _ y: Double) -> Double { 500 + (x > 62 ? 0.6 * max(0, 1 - abs(y - 50) / 3) : 0) }
+        let road = OSMStreet(kind: .primary, points: [SIMD2(0, 50), SIMD2(120, 50)])
+        let flat = StreetMesh.build(streets: [road], railways: [], heightAt: { _, _ in 500 }, textured: true).roads
+        let mesh = StreetMesh.build(streets: [road], railways: [], heightAt: ground, textured: true).roads
+        #expect(flat.triangleCount == 40 && mesh.triangleCount > 40 && mesh.triangleCount < 160)
+        for p in mesh.positions { #expect(abs(Double(p.y) - StreetMesh.streetLift - ground(Double(p.x), Double(-p.z))) < 0.001) }
+        #expect(mesh.positions.contains { $0.y > 500.9 } && mesh.normals.allSatisfy { $0.y > 0.9 })
+        // The picture of the road runs on across the parts.
+        let middle = mesh.positions.indices.filter { abs(mesh.positions[$0].z + 50) < 0.01 }, u = StreetTexture.uv(.main, across: 0.5, along: 0).x
+        #expect(!middle.isEmpty && middle.allSatisfy { abs(mesh.uvs[$0].x - u) < 1e-4 })
+    }
+
     @Test func bridgesCarryTheSurface() {
         let bridge = OSMBridge(kind: .secondary, points: [SIMD2(0, 50), SIMD2(60, 50)])
         let made = StreetMesh.build(streets: [], railways: [], heightAt: { x, _ in x > 10 && x < 50 ? 490 : 500 }, bridges: [bridge], textured: true)

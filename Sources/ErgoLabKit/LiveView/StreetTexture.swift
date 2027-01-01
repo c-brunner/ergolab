@@ -144,10 +144,11 @@ extension MeshData {
         indices += [base, base + 1, base + 2]
     }
 
-    /// A piece of a street: its left and right edge at two places `from` and `to` metres along it.
-    mutating func addStreetQuad(_ leftA: SIMD3<Float>, _ rightA: SIMD3<Float>, _ rightB: SIMD3<Float>, _ leftB: SIMD3<Float>, look: StreetLook, from: Double, to: Double) {
-        let a = (leftA, StreetTexture.uv(look, across: 0, along: from)), b = (rightA, StreetTexture.uv(look, across: 1, along: from))
-        let c = (rightB, StreetTexture.uv(look, across: 1, along: to)), d = (leftB, StreetTexture.uv(look, across: 0, along: to))
+    /// A piece of a street: its left and right edge at two places `from` and `to` metres along it (`across`: only this part of its width).
+    mutating func addStreetQuad(_ leftA: SIMD3<Float>, _ rightA: SIMD3<Float>, _ rightB: SIMD3<Float>, _ leftB: SIMD3<Float>, look: StreetLook, from: Double, to: Double,
+                                across: (left: Double, right: Double) = (0, 1)) {
+        let a = (leftA, StreetTexture.uv(look, across: across.left, along: from)), b = (rightA, StreetTexture.uv(look, across: across.right, along: from))
+        let c = (rightB, StreetTexture.uv(look, across: across.right, along: to)), d = (leftB, StreetTexture.uv(look, across: across.left, along: to))
         addStreetTriangle([a, b, c])
         addStreetTriangle([a, c, d])
     }

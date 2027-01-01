@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 1 Jan 2027, 14:58. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 1 Jan 2027, 15:08. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -194,6 +194,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 1 Jan 14:39 | **No more stripes of ground in the Danube:** the river keeps its real outline (3 m instead of 300 picked points), is level instead of bumpy, and its low banks have no gaps. River without water in two windows 4 to 0.8 ha, a quarter to a third fewer water triangles there. Simulator: Wachau km 3, 12.6, 15.8, 16.3 (winter), 17.5; Grossglockner and Woerthersee look as before. All tests pass (1009 + 13). Seen on the way, still open: trees, rocks and grass stand on other main roads beside the ride; a strip of grass over the road is there after a fresh start too (Wachau km 12.6, turn -50), not only after switching settings while paused. | `RiverLevel.swift`, `WaterMesh.swift` |
 | 1 Jan 14:45 | **No more trees, rocks and grass on the roads beside the ride:** plants, rocks and herds keep off all streets, tracks, railways and houses of the map within 310 m. Simulator: Wachau km 12.6 and 17.5 clear; ride of 45 s at 140 km/h 54.7 FPS, within the scatter of earlier rides (54.9, 56.1). All tests pass (1011 + 13). | `SceneryChunk.swift`, `GrassMesh.swift`, `PlaygroundScene+Roads.swift` |
 | 1 Jan 14:58 | **The river with fewer triangles:** the first version of today had made more of them in the far part of the Danube (water and buildings 620k instead of 468k in the app; the entry above only counted the near part). Small triangles now only near houses and where the bank comes through: 432k. Old (`22fffb9`) and new build ridden in turns, Wachau at 140 km/h: 54.3 and 54.7 against 55.8 and 55.8 FPS. All tests pass (1011 + 13). | `WaterMesh.swift` |
+| 1 Jan 15:08 | **No strip of grass over the main road beside the ride** (Wachau km 12.6, turn -50 and -90): the road surface follows the ground across its width. It had nothing to do with switching settings. Simulator: km 12.6 from three sides and 17.5. All tests pass (1012 + 13). | `StreetMesh.swift`, `StreetTexture.swift` |
 
 ## Open and unverified
 

@@ -608,22 +608,45 @@ public enum StreetMesh {
         return (centre + normal * (width / 2), centre - normal * (width / 2))
     }
 
-    /// The surface of a street in `StreetTexture`, with snow where it lies above `snowLine`.
+    /// A street bends across its width where the ground between its edges lies more than this (m) off the line between them.
+    static let flatEnough = 0.1
+
+    /// The surface of a street in `StreetTexture`, with snow where it lies above `snowLine`. It lies on the ground across its whole width, like the
+    /// cars and the junctions: a wide road that ran straight from edge to edge was cut by a strip of ground where that bulges.
     static func surface(_ points: [SIMD2<Double>], heights: [Double], width: Double, look: StreetLook, snowLine: Double, raised: [Double] = [],
                         heightAt: (Double, Double) -> Double?, into mesh: inout MeshData) {
         guard points.count >= 2 else { return }
-        var before: (left: SIMD3<Float>, right: SIMD3<Float>, along: Double)?
+        let parts = max(Int((width / 2).rounded()), 1)
+        var before: (places: [SIMD3<Float>], isFlat: Bool, along: Double)?
         for i in points.indices {
             let e = edges(points, i, width: width, offset: 0)
             let up = streetLift + (raised.count == points.count ? raised[i] : 0)
-            let left = SIMD3(Float(e.left.x), Float((heightAt(e.left.x, e.left.y) ?? heights[i]) + up), Float(-e.left.y))
-            let right = SIMD3(Float(e.right.x), Float((heightAt(e.right.x, e.right.y) ?? heights[i]) + up), Float(-e.right.y))
+            let left = heightAt(e.left.x, e.left.y) ?? heights[i], right = heightAt(e.right.x, e.right.y) ?? heights[i]
+            let straight = (0...parts).map { left + (right - left) * Double($0) / Double(parts) }
+            let ground = (0...parts).map { k -> Double in
+                guard k > 0, k < parts else { return straight[k] }
+                let p = e.left + (e.right - e.left) * (Double(k) / Double(parts))
+                return heightAt(p.x, p.y) ?? straight[k]
+            }
+            let isFlat = zip(ground, straight).allSatisfy { abs($0 - $1) <= flatEnough }
+            let places = (0...parts).map { k -> SIMD3<Float> in
+                let p = e.left + (e.right - e.left) * (Double(k) / Double(parts))
+                return SIMD3(Float(p.x), Float((isFlat ? straight[k] : ground[k]) + up), Float(-p.y))
+            }
             var along = 0.0
             if let before {
                 along = before.along + simd_distance(points[i - 1], points[i])
-                mesh.addStreetQuad(before.left, before.right, right, left, look: heights[i] > snowLine ? look.snowy : look, from: before.along, to: along)
+                let look = heights[i] > snowLine ? look.snowy : look
+                if isFlat && before.isFlat {
+                    mesh.addStreetQuad(before.places[0], before.places[parts], places[parts], places[0], look: look, from: before.along, to: along)
+                } else {
+                    for k in 0..<parts {
+                        mesh.addStreetQuad(before.places[k], before.places[k + 1], places[k + 1], places[k], look: look, from: before.along, to: along,
+                                           across: (Double(k) / Double(parts), Double(k + 1) / Double(parts)))
+                    }
+                }
             }
-            before = (left, right, along)
+            before = (places, isFlat, along)
         }
     }
 
