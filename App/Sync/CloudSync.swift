@@ -74,20 +74,17 @@ final class CloudSync {
 
         let context = ModelContext(container)
         _ = LocalFiles.importInbox(context: context)            // finishes an interrupted restore first
-        let snapshot: LocalFiles.ExportSnapshot
-        do {
-            snapshot = try LocalFiles.snapshot(context: context, profile: UserDefaults.standard.data(forKey: SettingsKey.profile) ?? Data())
-        } catch {
-            running = false                                      // an unreadable store must never look like "all deleted"
-            if isEnabled { status = .failed("The ride store could not be read") }
-            return
-        }
+        let profile = LocalFiles.profileFile(UserDefaults.standard.data(forKey: SettingsKey.profile) ?? Data())
         if isEnabled { status = .syncing }
 
         Task {
-            // The files are written (and long rides encoded) off the main thread; the sync follows in the same task.
-            let storeKeys = await Task.detached(priority: .utility) { LocalFiles.write(snapshot) }.value
             defer { finished() }
+            // The store is read and the files are written (and long rides encoded) off the main thread; the sync follows in the same task.
+            let written = await Task.detached(priority: .utility) { [container] in Swift.Result { LocalFiles.write(try LocalFiles.snapshot(container: container, profile: profile)) } }.value
+            guard case .success(let storeKeys) = written else {      // an unreadable store must never look like "all deleted"
+                if isEnabled { status = .failed("The ride store could not be read") }
+                return
+            }
             guard isEnabled else { return }
             let outcome = await Task.detached(priority: .utility) {
                 Self.sync(storeKeys: storeKeys)

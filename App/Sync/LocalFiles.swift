@@ -111,8 +111,7 @@ enum LocalFiles {
 
     // MARK: Writing the export
 
-    /// What `write` needs, taken from the store on the main actor so that the encoding and the file work can run in
-    /// the background. Only value types: nothing here touches SwiftData.
+    /// What `write` needs, taken from the store. Only value types: nothing here touches SwiftData.
     struct ExportSnapshot: Sendable {
         struct RideItem: Sendable {
             var key: String
@@ -136,10 +135,11 @@ enum LocalFiles {
         var storeKeys = Set<String>()
     }
 
-    /// Reads the store into an `ExportSnapshot` (main actor, quick: no encoding, no file writes).
-    /// Throws when the store cannot be read, so that an unreadable store never looks like "everything deleted".
-    @MainActor
-    static func snapshot(context: ModelContext, profile: Data) throws -> ExportSnapshot {
+    /// Reads the store into an `ExportSnapshot`, with a context of its own and off the main thread: with many rides it takes a while, and the sync every
+    /// 15 minutes also comes during a ride. Throws when the store cannot be read, so that an unreadable store never looks like "everything deleted".
+    /// `profile`: `profileFile` of the main actor.
+    static func snapshot(container: ModelContainer, profile: ProfileFile?) throws -> ExportSnapshot {
+        let context = ModelContext(container)
         let fm = FileManager.default
         let rideRecords = try context.fetch(FetchDescriptor<RideRecord>())
         let workoutRecords = try context.fetch(FetchDescriptor<CustomWorkout>())
@@ -174,10 +174,15 @@ enum LocalFiles {
             snap.courses.append((k, CourseFile(uid: c.uid, title: c.title, createdAt: c.createdAt, sport: c.sport,
                                                points: c.points, legStarts: c.legStarts, settings: c.settings)))
         }
-        if !profile.isEmpty, let stamp = ProfileStamp.noteChange() {
-            snap.profile = ProfileFile(profile: UserProfile.load(from: profile), updatedAt: stamp)
-        }
+        snap.profile = profile
         return snap
+    }
+
+    /// The profile as a file, with the time of its last change.
+    @MainActor
+    static func profileFile(_ profile: Data) -> ProfileFile? {
+        guard !profile.isEmpty, let stamp = ProfileStamp.noteChange() else { return nil }
+        return ProfileFile(profile: UserProfile.load(from: profile), updatedAt: stamp)
     }
 
     /// Brings the folder up to date with the snapshot: writes missing ride files, changed workout files and the
