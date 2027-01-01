@@ -218,8 +218,8 @@ public enum WaterMesh {
                 let parts = isLong ? Self.insideTriangles(PolygonTriangulator.triangulate(outline), ring: outline, holes: polygon.holes) : triangles
                 // Houses beside it are left out of the surface (small triangles, so that the cut follows the walls).
                 let houses = Self.buildings(near: polygon.ring, clip: clip, in: buildings, margin: buildingMargin)
-                var maxEdge = max(25, (abs(PolygonTriangulator.signedArea(ring)) / 3000).squareRoot())
-                if !houses.isEmpty { maxEdge = min(maxEdge, 12) }
+                // (A wide river has a level, but its banks need small triangles all the same.)
+                let maxEdge = isLong ? 25 : max(25, (abs(PolygonTriangulator.signedArea(ring)) / 3000).squareRoot())
                 withoutActuallyEscaping(heightAt) { heightAt in
                     var draper = Draper(maxEdge: maxEdge, heightAt: heightAt, level: RiverLevel(ring: polygon.ring, holes: polygon.holes, heightAt: heightAt), lift: drapeLift, uv: uv, houses: houses)
                     for index in stride(from: 0, to: parts.count - 2, by: 3) { draper.add(outline[parts[index]], outline[parts[index + 1]], outline[parts[index + 2]]) }
@@ -449,6 +449,28 @@ public enum WaterMesh {
 
         private static func square(_ p: SIMD2<Double>) -> SIMD2<Int> { SIMD2(Int((p.x / 50).rounded(.down)), Int((p.y / 50).rounded(.down))) }
 
+        /// Near houses the triangles are smaller, so that the cut follows the walls.
+        private static let edgeAtHouses = 12.0
+
+        /// Where the bank of a wide river bulges between the corners of a triangle, the triangles go down to this size.
+        private static let edgeAtBanks = 7.0
+
+        /// Whether the ground in the middle of a triangle of a wide river, or of one of its edges, reaches up to the water (nearly).
+        private func groundComesThrough(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) -> Bool {
+            guard !level.isEmpty, let ga = heightAt(a.x, a.y), let gb = heightAt(b.x, b.y), let gc = heightAt(c.x, c.y) else { return false }
+            let ha = level.surface(at: a, ground: ga), hb = level.surface(at: b, ground: gb), hc = level.surface(at: c, ground: gc)
+            func isOver(_ p: SIMD2<Double>, _ height: Double) -> Bool { heightAt(p.x, p.y).map { $0 > height + lift - 0.05 } ?? false }
+            return isOver((a + b) / 2, (ha + hb) / 2) || isOver((b + c) / 2, (hb + hc) / 2) || isOver((c + a) / 2, (hc + ha) / 2) || isOver((a + b + c) / 3, (ha + hb + hc) / 3)
+        }
+
+        /// Whether the box of a triangle (at most 50 m wide) touches a square with a house.
+        private func touchesHouses(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) -> Bool {
+            guard !houses.isEmpty else { return false }
+            let low = Self.square(simd_min(a, simd_min(b, c))), high = Self.square(simd_max(a, simd_max(b, c)))
+            for x in low.x...high.x { for y in low.y...high.y where houses[SIMD2(x, y)] != nil { return true } }
+            return false
+        }
+
         private func isInHouse(_ p: SIMD2<Double>) -> Bool { houses[Self.square(p)]?.contains { PolygonTriangulator.contains($0, p) } ?? false }
 
         mutating func add(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) {
@@ -482,7 +504,9 @@ public enum WaterMesh {
         /// Two halves that lie in one plane (nearly: `drapeTolerance`) are put together again, so level water has few triangles.
         private mutating func drape(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, depth: Int) -> Drape {
             let ab = simd_distance(a, b), bc = simd_distance(b, c), ca = simd_distance(c, a)
-            if max(ab, bc, ca) > maxEdge, depth < 30 {
+            let longest = max(ab, bc, ca)
+            if longest > maxEdge || (longest > Self.edgeAtHouses && longest <= 50 && touchesHouses(a, b, c))
+                || (longest > Self.edgeAtBanks && longest <= maxEdge && groundComesThrough(a, b, c)), depth < 30 {
                 // The longest edge runs from p to q; r is the corner opposite to it. The corners keep their order (and so the winding).
                 let turn = ab >= bc && ab >= ca ? 0 : (bc >= ca ? 1 : 2)
                 let (p, q, r) = turn == 0 ? (a, b, c) : (turn == 1 ? (b, c, a) : (c, a, b))
