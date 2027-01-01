@@ -3874,6 +3874,39 @@ struct LiveBuildingColourTests {
         #expect(worst < 0.01)
     }
 
+    /// A shore that runs along the strips, with corners between their borders: the area is exact and no corner lies outside the outline.
+    @Test func aShoreAlongTheStripsIsFollowedExactly() {
+        var ring: [SIMD2<Double>] = [SIMD2(0, 0), SIMD2(400, 0)]
+        for k in 0...40 { ring.append(SIMD2(400 - Double(k) * 10, 61.3 + 1.4 * sin(Double(k) * 1.7) + Double(k) * 0.13)) }
+        let hole = [SIMD2(100, 20.4), SIMD2(150, 21.1), SIMD2(148, 30.7), SIMD2(103, 29.2)]
+        var mesh = MeshData()
+        WaterMesh.addRows(ring: ring, holes: [hole], clip: nil, level: 10, uv: .zero, mesh: &mesh)
+        #expect(abs(area(mesh) - abs(PolygonTriangulator.signedArea(ring)) + abs(PolygonTriangulator.signedArea(hole))) < 1)
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let c = (0..<3).map { mesh.positions[Int(mesh.indices[t + $0])] }, m = c.reduce(.zero, +) / 3, p = SIMD2(Double(m.x), Double(-m.z))
+            guard simd_length(simd_cross(c[1] - c[0], c[2] - c[0])) > 0.02 else { continue }           // (a hair on the outline: rounding decides)
+            #expect(PolygonTriangulator.contains(ring, p) && !PolygonTriangulator.contains(hole, p))
+        }
+    }
+
+    @Test func theBedOfALakeIsDrawnLowerButNotItsShore() {
+        var map = LandCoverMap(minEast: -100, minNorth: -100, maxEast: 400, maxNorth: 300)
+        map.paint(lake())
+        func bed(_ east: Double, _ north: Double) -> Double { WaterMesh.bed(at: SIMD2(east, north), east: SIMD2(6.5, 0), south: SIMD2(0, -6.5), map) }
+        #expect(bed(100, 50) == WaterMesh.bedDepth && bed(15, 15) == WaterMesh.bedDepth)
+        #expect(bed(4, 50) == 0 && bed(100, 97) == 0 && bed(-20, 50) == 0)
+    }
+
+    /// The ground beside the road is drawn lower than it is: the foam lies on the water there, and not on the ground that was measured.
+    @Test func foamLiesWhereTheWaterIsSeenToEnd() {
+        var data = OSMData()
+        data.polygons = [lake()]
+        func height(_ east: Double, _ north: Double) -> Double? { east < 6 ? 443 : 439 }
+        func lowest(_ result: WaterMesh.Result) -> Float { result.shore.positions.filter { $0.z < -20 && $0.z > -80 }.map(\.x).min() ?? 99 }
+        let plain = WaterMesh.build(data, heightAt: height), dug = WaterMesh.build(data, heightAt: height, trench: { east, _ in east < 6 ? 5 : 0 })
+        #expect(lowest(plain) > 3 && abs(lowest(dug)) < 0.1)
+    }
+
     @Test func aHouseBesideARiverIsCutOutOfIt() {
         var data = OSMData()
         data.waterways = [OSMWaterway(width: 10, points: [SIMD2(0, 0), SIMD2(100, 0)])]
@@ -4400,6 +4433,17 @@ struct LiveBuildingColourTests {
         #expect(orchard.count == 1)
         #expect(maxY(orchard.mesh) > 502.5)                                        // the crowns
         #expect(orchard.mesh.triangleCount > 100)
+        // Where there are too many rows the far ones are missing, in whatever order the map has the fields; vines take no trees away.
+        let fields = [field(.vineyard, east: 100, north: 60, size: 80), field(.orchard, east: 200, north: 80, size: 60), field(.orchard, east: 200, north: 10, size: 60)]
+        let capped = CropMesh.build(fields: fields, heightAt: { _, _ in 500 }, avoiding: route, maxPieces: 40, maxTrees: 20)
+        let inOrchards = capped.mesh.positions.filter { $0.x > 190 }
+        #expect(!inOrchards.isEmpty && inOrchards.allSatisfy { $0.z > -75 })
+        #expect(capped.mesh.positions.contains { $0.x < 185 })
+        // Nothing beyond the reach; bare trees in winter, with stems and branches and no leaves.
+        let long = CropMesh.build(fields: [field(.orchard, east: 100, north: 30, size: 400)], heightAt: { _, _ in 500 }, avoiding: route)
+        #expect(long.mesh.positions.allSatisfy { $0.z > -154 })
+        let winter = CropMesh.build(fields: [fields[2]], heightAt: { _, _ in 500 }, avoiding: route, season: .winter)
+        #expect(maxY(winter.mesh) > 502.5 && winter.mesh.uvs.allSatisfy { $0 == ObjectPalette.uv(ObjectPalette.Index.trunk) })
         // Plain farmland has no rows, a field far from the route is not built, and one on the road is cut by the clearance.
         #expect(CropMesh.build(fields: [field(nil, east: 100, north: 30, size: 60)], heightAt: { _, _ in 500 }, avoiding: route).mesh.isEmpty)
         #expect(CropMesh.build(fields: [field(.vineyard, east: 100, north: 600, size: 60)], heightAt: { _, _ in 500 }, avoiding: route).mesh.isEmpty)

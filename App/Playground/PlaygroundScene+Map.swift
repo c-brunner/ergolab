@@ -168,7 +168,8 @@ extension PlaygroundScene {
             let start = Double(k) * OSMWindows.length, hasReeds = model.settings.reeds
             Task.detached(priority: .utility) {
                 let levels = RoadLevels.make(route: route, landCover: land, from: start - 800, to: start + OSMWindows.length + 800) { snapshot.height(east: $0, north: $1) }
-                let result = WaterMesh.build(data, clip: clip, buildings: houses, levels: levelsNow, crossings: .init(route: route, surfaces: way, levels: levels)) { east, north in snapshot.height(east: east, north: north) }
+                let result = WaterMesh.build(data, clip: clip, buildings: houses, levels: levelsNow, crossings: .init(route: route, surfaces: way, levels: levels),
+                                             heightAt: { snapshot.height(east: $0, north: $1) }, trench: { way.trench(route: route, east: $0, north: $1) })
                 let far = { route.distanceToRoute(east: $0, north: $1) }
                 // Which of the lakes were measured on the finest ground: most of the shore near the way.
                 let fine = Set(result.lakes.compactMap { lake -> LakeKey? in

@@ -97,9 +97,10 @@ extension PlaygroundScene {
             }
             func drawn(_ gx: Int, _ gy: Int) -> Float {
                 let height = raw(gx, gy)
-                guard zoom == 14, let routeForHeights else { return height }
+                guard zoom == 14 else { return height }
                 let position = pixelOrigin + pixelEast * Double(gx - id.x * 256) + pixelSouth * Double(gy - id.y * 256)
-                return height - Float(way.trench(route: routeForHeights, east: position.x, north: position.y))
+                let bed = land.map { WaterMesh.bed(at: position, east: pixelEast, south: pixelSouth, $0) } ?? 0
+                return height - Float(max(bed, routeForHeights.map { way.trench(route: $0, east: position.x, north: position.y) } ?? 0))
             }
             let mesh: TerrainTileMesh
             var tunnels: [TunnelCut.Key] = []

@@ -141,6 +141,19 @@ public enum WaterMesh {
         public var fords: [ClosedRange<Double>] = []
     }
 
+    /// How much lower (m) the bed of a lake or a river is drawn: the elevation data has bumps there (piers, boats, trees beside it) that stood out of
+    /// the water as blue patches.
+    public static let bedDepth = 1.5
+
+    /// `bedDepth` where a height point and its neighbours lie in the water, 0 at the shore and on land.
+    public static func bed(at place: SIMD2<Double>, east: SIMD2<Double>, south: SIMD2<Double>, _ cover: LandCoverMap) -> Double {
+        for (x, y) in [(0.0, 0.0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let p = place + east * x + south * y
+            guard cover.landClass(east: p.x, north: p.y) == .water else { return 0 }
+        }
+        return bedDepth
+    }
+
     /// Steepest ground (rise over run, 0.35 = 19 degrees) on which a draped water triangle is still drawn.
     static let steepestWater = 0.35
     /// A shore at one height around a hill: the terrain inside an outline that varies more than this (middle half, metres) is no lake.
@@ -148,13 +161,15 @@ public enum WaterMesh {
 
     /// `heightAt` gives the terrain height at a local position, `nil` where it is not loaded. A lake lies a little above the
     /// low part of its shore (the elevation data is flat on a lake), a river a little above the ground.
+    /// `trench` is how much lower the ground is drawn there than it is (`RouteSurfaces.trench`): the foam lies where the water is seen to end.
     /// `clip` (local metres) is the part of the world that is drawn: a lake with a long outline (more than `detailedOutlinePoints` points) is
     /// filled in rows over its whole mapped outline, but only inside this box.
     public static func build(_ data: OSMData, clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)? = nil,
                              buildings: [[SIMD2<Double>]] = [], buildingMargin: Double = 3, levels: [LakeKey: Double] = [:], crossings: StreamMesh.Crossings? = nil,
-                             heightAt: (_ east: Double, _ north: Double) -> Double?, lakeLift: Double = 0.25,
+                             heightAt: (_ east: Double, _ north: Double) -> Double?, trench: (_ east: Double, _ north: Double) -> Double = { _, _ in 0 }, lakeLift: Double = 0.25,
                              riverLift: Double = 0.15, drapeLift: Double = 0.35) -> Result {
         var result = Result()
+        func drawn(_ east: Double, _ north: Double) -> Double? { heightAt(east, north).map { $0 - trench(east, north) } }
         let uv = ObjectPalette.uv(ObjectPalette.Index.water)
         let up = SIMD3<Float>(0, 1, 0)
 
@@ -194,7 +209,7 @@ public enum WaterMesh {
                        let local = Self.localShoreLevel(polygon.ring, clip: clip, heightAt: heightAt) { levelHeight = local }
                     let level = Float(shared(levelHeight + lakeLift))
                     Self.addRows(ring: polygon.ring, holes: polygon.holes, clip: clip, level: level, uv: uv, mesh: &result.mesh, obstacles: nearby)
-                    WaterShine.addShore(ring: polygon.ring, holes: polygon.holes, clip: clip, level: Double(level), obstacles: nearby, heightAt: heightAt, into: &result.shore, banks: &result.banks)
+                    WaterShine.addShore(ring: polygon.ring, holes: polygon.holes, clip: clip, level: Double(level), obstacles: nearby, heightAt: drawn, into: &result.shore, banks: &result.banks)
                     result.lakes.append(.init(ring: polygon.ring, holes: polygon.holes, level: Double(level), key: key))
                     continue
                 }
@@ -207,7 +222,7 @@ public enum WaterMesh {
                     result.mesh.addFlatTriangle(pa, pb, pc, uv: uv, awayFrom: (pa + pb + pc) / 3 - up)
                     index += 3
                 }
-                WaterShine.addShore(ring: ring, holes: polygon.holes, clip: clip, level: Double(level), heightAt: heightAt, into: &result.shore, banks: &result.banks)
+                WaterShine.addShore(ring: ring, holes: polygon.holes, clip: clip, level: Double(level), heightAt: drawn, into: &result.shore, banks: &result.banks)
                 result.lakes.append(.init(ring: ring, holes: polygon.holes, level: Double(level), key: key))
             } else {
                 // A river bank or a reservoir on a slope: a flat level would float over the valley, so the surface follows the
@@ -275,10 +290,10 @@ public enum WaterMesh {
         return heights[heights.count / 4]
     }
 
-    /// Fills the outline (minus the holes) with horizontal strips of at most `maxRows` rows, each strip a rectangle per span between the
-    /// outline's crossings (even-odd rule, so islands stay out). The ends of a span follow the outline from the lower to the upper border of
-    /// the strip (a trapezoid), except next to a cut-out building, where they stay vertical; strips are 3 m high (more for an outline that is
-    /// more than `maxRows * 3` m high); only the part inside `clip` is built.
+    /// Fills the outline (minus the holes) with horizontal strips, each a trapezoid per span between the outline's crossings (even-odd rule, so
+    /// islands stay out). Strips are at most 3 m high (more for an outline that is more than `maxRows * 3` m high) and end at every corner of the
+    /// outline, so the water follows it exactly, also where the shore runs along the strips. Next to a cut-out building the ends are vertical;
+    /// only the part inside `clip` is built.
     static func addRows(ring: [SIMD2<Double>], holes: [[SIMD2<Double>]], clip: (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double)?,
                         level: Float, uv: SIMD2<Float>, mesh: inout MeshData, rowHeight: Double = 3, maxRows: Int = 1500,
                         obstacles: [[SIMD2<Double>]] = []) {
@@ -286,89 +301,74 @@ public enum WaterMesh {
         for point in ring { lowY = min(lowY, point.y); highY = max(highY, point.y) }
         if let clip { lowY = max(lowY, clip.minNorth); highY = min(highY, clip.maxNorth) }
         guard highY - lowY > 0.5 else { return }
-        let step = max(rowHeight, (highY - lowY) / Double(maxRows))
-        let rows = Int(((highY - lowY) / step).rounded(.up))
-        var crossings = [[Double]](repeating: [], count: rows)
-        // `phase` 0.5: the scanlines through the middle of the rows (rows of them); 0: through the row borders (rows + 1 of them).
-        func forEachCrossing(_ points: [SIMD2<Double>], phase: Double = 0.5, lines: Int? = nil, _ body: (Int, Double) -> Void) {
+        let count = Int(((highY - lowY) / max(rowHeight, (highY - lowY) / Double(maxRows))).rounded(.up)), step = (highY - lowY) / Double(count)
+        var borders = (0...count).map { lowY + Double($0) * step }
+        for outline in [ring] + holes { for point in outline where point.y > lowY && point.y < highY { borders.append(point.y) } }
+        borders.sort()
+        var last = -Double.infinity
+        borders.removeAll { y in
+            if y - last < 0.001 { return true }
+            last = y
+            return false
+        }
+        let rows = borders.count - 1
+        guard rows > 0 else { return }
+        /// The first border at `y` or above it.
+        func border(_ y: Double) -> Int {
+            var low = 0, high = borders.count
+            while low < high { let middle = (low + high) / 2; if borders[middle] < y { low = middle + 1 } else { high = middle } }
+            return low
+        }
+        /// Where a side of an outline crosses a strip: at its lower border, in the middle and at its upper border.
+        typealias Crossing = SIMD3<Double>
+        func forEachCrossing(_ points: [SIMD2<Double>], _ body: (Int, Crossing) -> Void) {
             guard points.count >= 3 else { return }
-            let count = lines ?? rows
             var previous = points[points.count - 1]
             for current in points {
                 defer { previous = current }
                 let (lo, hi) = previous.y <= current.y ? (previous, current) : (current, previous)
                 guard hi.y > lo.y, hi.y > lowY, lo.y < highY else { continue }
-                // The scanlines whose y lies in [lo.y, hi.y).
-                let first = max(Int(((lo.y - lowY) / step - phase).rounded(.up)), 0)
-                let last = min(Int(((hi.y - lowY) / step - phase).rounded(.up)) - 1, count - 1)
-                guard first <= last else { continue }
-                for row in first...last {
-                    let y = lowY + (Double(row) + phase) * step
-                    body(row, lo.x + (y - lo.y) / (hi.y - lo.y) * (hi.x - lo.x))
+                func x(_ y: Double) -> Double { lo.x + min(max((y - lo.y) / (hi.y - lo.y), 0), 1) * (hi.x - lo.x) }
+                var row = max(border(lo.y) - 1, 0)
+                while row < rows, borders[row] < hi.y {
+                    let middle = (borders[row] + borders[row + 1]) / 2
+                    if middle >= lo.y, middle < hi.y { body(row, Crossing(x(borders[row]), x(middle), x(borders[row + 1]))) }
+                    row += 1
                 }
             }
         }
-        func add(_ points: [SIMD2<Double>]) { forEachCrossing(points) { crossings[$0].append($1) } }
-        add(ring)
-        for hole in holes { add(hole) }
-        // The same outline cut along the row borders: a span whose two borders still have the same number of crossings gets slanted ends
-        // (a trapezoid), so that a diagonal shore is a straight line and not a staircase of 3 m steps.
-        var borders = [[Double]](repeating: [], count: rows + 1)
-        func addBorders(_ points: [SIMD2<Double>]) { forEachCrossing(points, phase: 0, lines: rows + 1) { borders[$0].append($1) } }
-        addBorders(ring)
-        for hole in holes { addBorders(hole) }
-        // The spans of each row that a building covers (every building on its own, even-odd), cut out of the water below.
+        var crossings = [[Crossing]](repeating: [], count: rows)
+        for outline in [ring] + holes { forEachCrossing(outline) { crossings[$0].append($1) } }
+        // The spans of each strip that a building covers (every building on its own, even-odd), cut out of the water below.
         var cuts = [[(Double, Double)]](repeating: [], count: rows)
         for obstacle in obstacles {
             var local: [Int: [Double]] = [:]
-            forEachCrossing(obstacle) { local[$0, default: []].append($1) }
+            forEachCrossing(obstacle) { local[$0, default: []].append($1.y) }
             for (row, values) in local {
                 let sorted = values.sorted()
-                var k = 0
-                while k + 1 < sorted.count { cuts[row].append((sorted[k], sorted[k + 1])); k += 2 }
+                for k in stride(from: 0, to: sorted.count - 1, by: 2) { cuts[row].append((sorted[k], sorted[k + 1])) }
             }
         }
         let up = SIMD3<Float>(0, 1, 0)
         for row in 0..<rows {
-            let xs = crossings[row].sorted()
-            let y0 = lowY + Double(row) * step, y1 = min(y0 + step, highY)
-            var spans: [(Double, Double)] = []
-            var i = 0
-            while i + 1 < xs.count { spans.append((xs[i], xs[i + 1])); i += 2 }
+            let ends = crossings[row].sorted { $0.y < $1.y }, y0 = borders[row], y1 = borders[row + 1]
+            var spans = stride(from: 0, to: ends.count - 1, by: 2).map { (ends[$0], ends[$0 + 1]) }
             for cut in cuts[row] {
-                var rest: [(Double, Double)] = []
+                var rest: [(Crossing, Crossing)] = []
                 for span in spans {
-                    if cut.1 <= span.0 || cut.0 >= span.1 { rest.append(span); continue }
-                    if cut.0 > span.0 { rest.append((span.0, cut.0)) }
-                    if cut.1 < span.1 { rest.append((cut.1, span.1)) }
+                    if cut.1 <= span.0.y || cut.0 >= span.1.y { rest.append(span); continue }
+                    if cut.0 > span.0.y { rest.append((span.0, Crossing(repeating: cut.0))) }
+                    if cut.1 < span.1.y { rest.append((Crossing(repeating: cut.1), span.1)) }
                 }
                 spans = rest
             }
-            // The ends of the spans at the lower and the upper border of the row, when nothing was cut out of this row and the outline keeps its
-            // shape from one border to the other (the same number of crossings, and each span overlaps its partner).
-            var lower = spans.map { $0 }, upper = spans.map { $0 }
-            if cuts[row].isEmpty {
-                let b0 = borders[row].sorted(), b1 = borders[row + 1].sorted()
-                if b0.count == xs.count, b1.count == xs.count, y1 - y0 > step * 0.999 {
-                    var ok = true
-                    var low: [(Double, Double)] = [], high: [(Double, Double)] = []
-                    var k = 0
-                    while k + 1 < xs.count {
-                        low.append((b0[k], b0[k + 1])); high.append((b1[k], b1[k + 1]))
-                        if low[low.count - 1].1 < high[high.count - 1].0 || high[high.count - 1].1 < low[low.count - 1].0 { ok = false }
-                        k += 2
-                    }
-                    if ok { lower = low; upper = high }
-                }
-            }
-            for (spanIndex, span) in spans.enumerated() {
-                var x0 = lower[spanIndex].0, x1 = lower[spanIndex].1
-                var u0 = upper[spanIndex].0, u1 = upper[spanIndex].1
+            for span in spans {
+                var (x0, u0, x1, u1) = (span.0.x, span.0.z, span.1.x, span.1.z)
                 if let clip {
                     x0 = max(x0, clip.minEast); x1 = min(x1, clip.maxEast)
                     u0 = max(u0, clip.minEast); u1 = min(u1, clip.maxEast)
                 }
-                guard span.1 - span.0 > 0.01, x1 - x0 > 0.01 || u1 - u0 > 0.01 else { continue }
+                guard x1 - x0 > 0.01 || u1 - u0 > 0.01 else { continue }
                 x1 = max(x1, x0); u1 = max(u1, u0)
                 let sw = SIMD3<Float>(Float(x0), level, Float(-y0)), se = SIMD3<Float>(Float(x1), level, Float(-y0))
                 let ne = SIMD3<Float>(Float(u1), level, Float(-y1)), nw = SIMD3<Float>(Float(u0), level, Float(-y1))
