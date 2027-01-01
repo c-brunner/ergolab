@@ -37,7 +37,7 @@ final class PlaygroundScene {
 
     private enum TileStatus { case loading, loaded, failed(Date) }
 
-    private let model: PlaygroundModel
+    let model: PlaygroundModel
     /// Groups of features with files of their own.
     private lazy var groups: [any SceneGroup] = { let stage = SceneStage(self); return [SkyGroup(stage: stage), AnimalGroup(stage: stage), VillageGroup(stage: stage), RoadGroup(stage: stage), LandGroup(stage: stage), ParticleGroup(stage: stage)] }()
     /// What the groups draw now, for pictures while testing.
@@ -45,10 +45,10 @@ final class PlaygroundScene {
 
     // Scene graph
     let root = Entity()
-    private let terrainRoot = Entity()
-    private let sceneryRoot = Entity()
+    let terrainRoot = Entity()
+    let sceneryRoot = Entity()
     private let camera = PerspectiveCamera()
-    private let sun = DirectionalLight()
+    let sun = DirectionalLight()
     private let sky = ModelEntity()
     /// The clouds: a second, slightly smaller dome with a transparent cloud texture that turns slowly (the wind).
     private let cloudSky = ModelEntity()
@@ -510,7 +510,13 @@ final class PlaygroundScene {
     private var mirrorSky: (sky: TextureResource, clouds: TextureResource?)?
     private var waterMaterials: [Int: any Material] = [:]
     /// The land in the mirror of the lakes (render feature `mirror`; the old test switch shows the sky only).
-    private var landMirror: MirrorRender?, landMirrorMaking = false
+    private(set) var landMirror: MirrorRender?
+    private var landMirrorMaking = false
+    /// A running measurement (`LoadMeasure`).
+    var probe: LoadProbe?, measuring: Task<Void, Never>?
+    var waterSurfaces: [Entity] { Array(waterEntities.values) + Array(streamEntities.values) }
+    var isBuilding: Bool { !pendingApply.isEmpty || !chunkBuilding.isEmpty || !meshing.isEmpty }
+    var distanceNow: Double { distance }
     /// The sky in the wet road is a part of its shader graph.
     private var roadMirrors = false
     private var hasMirror: Bool { model.settings.reflections || model.settings.render.contains(.mirror) }
@@ -1756,7 +1762,7 @@ final class PlaygroundScene {
             params.contact.y = ContactShadows.sun(environment: environment, hasShadowMaps: shadowShare > 0, tunnelDark: tunnelDark, open: contactSun.open)
         } else { params.contact.x = 0 }
         params.rays.x = model.picture.contains(.rays) ? 1 : 0
-        picture.features = model.picture
+        picture.features = model.picture.subtracting(probe?.off ?? [])
         // Fog covers the shadows of things further away.
         params.look.y = Float(160 - 110 * environment.sky.fog)
         let look = GradingLook.step(from: gradingLook, to: GradingLook(environment: environment, inTunnel: tunnelDark), dt: dt)
@@ -4224,6 +4230,7 @@ final class PlaygroundScene {
             }
         }
 
+        probe?.frames.append(dt)
         (workBefore, workDone) = (workDone, [])
         streamingClock += dt
         if streamingClock >= 0.4 {
@@ -6537,6 +6544,7 @@ final class PlaygroundScene {
         \(groups.map(\.report).joined(separator: "\n"))
         Dense grass: \(settings.denseGrass ? (grassProblem.map { "stands still, \($0)" } ?? "on") : "off"), \(grassPieces.count) pieces, slowest built in \(f(grassMilliseconds, 0)) ms
         Picture effects: \(model.pictureEffects ? (picture.problem ?? "on, graphics chip \(f(picture.graphicsTime)) ms a frame (it slows down when there is little to do: no measure of the work)") : "off"); hidden things \(settings.occlusionCulling ? "skipped" : "drawn"), lit surfaces \(skyLightProblem ?? (surfacesLit ? "on, light of the sky made in \(f(skyLightMilliseconds, 0)) ms" : "off"))
+        Measured load\(model.loadReport.isEmpty ? ": not yet (button Measure)" : ":\n" + model.loadReport)
         Processor for the scene: \(stepText)
         Riding time: \(f(recorder.seconds / 60, 1)) min at \(f(model.speedKmh, 0)) km/h
         FPS: average \(f(recorder.averageFPS)), 1 % low \(f(recorder.lowFPS)), worst second \(worstSecond)

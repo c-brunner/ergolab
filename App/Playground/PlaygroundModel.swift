@@ -169,6 +169,9 @@ final class PlaygroundModel {
     var errorText: String?
     var elapsed = 0.0
     var report = ""
+    /// What the last measurement found (`PlaygroundScene.toggleMeasure`), and how far a running one is (0 ... 1).
+    var loadReport = ""
+    var measureProgress: Double?
 }
 
 enum PlaygroundDevice {

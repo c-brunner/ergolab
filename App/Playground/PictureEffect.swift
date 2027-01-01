@@ -30,11 +30,21 @@ final class PictureState: Sendable {
     var graphicsTime: Double { graphics.withLock { $0.average } }
 
     func addGraphicsTime(_ seconds: Double) {
+        measured.withLock { $0 = ($0.sum + seconds, $0.frames + 1) }
         graphics.withLock {
             $0.sum += seconds
             $0.frames += 1
             if $0.frames == 120 { $0 = (0, 0, $0.sum / 120 * 1000) }
         }
+    }
+
+    private let measured = Mutex<(sum: Double, frames: Int)>((0, 0)), work = Mutex(0)
+    /// Seconds on the graphics chip and frames since the last call (`PlaygroundScene.measureLoad`).
+    func takeGraphicsTimes() -> (sum: Double, frames: Int) { measured.withLock { times in defer { times = (0, 0) }; return times } }
+    /// Extra work for the chip while it is measured (`Ballast`), 0 otherwise.
+    var ballast: Int {
+        get { work.withLock { $0 } }
+        set { work.withLock { $0 = newValue } }
     }
 
     /// Why the effects do not run (for the report).
@@ -50,7 +60,7 @@ struct PictureEffect: PostProcessEffect {
     private struct Targets: @unchecked Sendable { let distances, contact, rays, raysSoft: any MTLTexture, whole: any MTLTexture }
 
     let state: PictureState
-    private let kitchen = Kitchen()
+    private let kitchen = Kitchen(), ballast = Ballast()
     private var targets: Targets?
 
     init(state: PictureState) { self.state = state }
@@ -70,6 +80,7 @@ struct PictureEffect: PostProcessEffect {
         params.setProjection(context.projection)
         let buffer = context.commandBuffer
         buffer.addCompletedHandler { [state] in state.addGraphicsTime($0.gpuEndTime - $0.gpuStartTime) }
+        ballast.draw(state.ballast, buffer, context.device)
         func pass(_ pipeline: any MTLRenderPipelineState, into texture: any MTLTexture, _ textures: [any MTLTexture]) {
             let descriptor = MTLRenderPassDescriptor()
             descriptor.colorAttachments[0].texture = texture

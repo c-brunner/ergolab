@@ -46,6 +46,12 @@ final class MirrorRender {
     private var next = 0, isDrawing = false, wait = 0.0, search = 0.0, looksWithout = 0, lake: LakeBoats.Lake?, shown: Shown?, serial = 0
     private var lastCamera = matrix_identity_float4x4
     private(set) var problem: String?
+    /// How often it draws: as the ride needs it, always as if it moved, or not at all (for a measurement).
+    enum Pace { case normal, riding, held }
+    var pace = Pace.normal
+    var seesLake: Bool { lake != nil }
+    /// Pictures so far and the time of the main thread for them.
+    private(set) var total = (pictures: 0, milliseconds: 0.0)
     /// Is told how long the main thread has worked on a picture (ms).
     var onWork: ((Double) -> Void)?
     private var time = (sum: 0.0, longest: 0.0, frames: 0, pictures: 0), drawTime = (sum: 0.0, longest: 0.0), renderTime = 0.0, timeText = ""
@@ -122,8 +128,8 @@ final class MirrorRender {
         // A picture for every fourth frame is enough while the ride moves, because the shader knows from where it was taken, and fewer while it stands: drawing one
         // costs some milliseconds of the main thread.
         wait -= dt
-        guard !isDrawing, wait <= 0, targets.count == 3, !copies.isEmpty else { return }
-        let isMoving = simd_distance(place.columns.3, lastCamera.columns.3) > 0.005 || simd_distance(place.columns.2, lastCamera.columns.2) > 0.0005
+        guard pace != .held, !isDrawing, wait <= 0, targets.count == 3, !copies.isEmpty else { return }
+        let isMoving = pace == .riding || simd_distance(place.columns.3, lastCamera.columns.3) > 0.005 || simd_distance(place.columns.2, lastCamera.columns.2) > 0.0005
         wait = isMoving ? 1.0 / 16 : 0.12
         lastCamera = place
         isDrawing = true
@@ -135,6 +141,7 @@ final class MirrorRender {
             draw(view, stage)
             let ms = (CACurrentMediaTime() - began) * 1000
             drawTime = (drawTime.sum + ms, max(drawTime.longest, ms))
+            total = (total.pictures + 1, total.milliseconds + ms)
             onWork?(ms)
         }
     }

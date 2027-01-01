@@ -17,7 +17,7 @@ Two ways that do measure work:
 1. *Loaded chip:* a test build adds a constant extra load that keeps the clock up, and switches one thing at a time on and off. Noise 0.1 to 0.3 ms.
 2. *Shader bench:* a small Mac program runs our picture passes on captured frames. Noise about 0.3 %.
 
-Both are tools of the review and not part of the repository.
+The shader bench is not part of the repository. The first one is since 1 Jan 2027 a button in the Playground ("Measure the load of the graphics chip"), so that it works on the iPhone and the iPad too.
 
 ## Where the time of a frame goes
 
@@ -107,7 +107,7 @@ A change means writing the app's scene code again, about 10,600 lines in `App/Pl
 
 ## Next
 
-A report from the iPad and the iPhone on the same course as before. If the mirror is dear there, it is the first thing to rework.
+A report from the iPad and the iPhone on the same course as before, after a measurement with the new button at a lake (Woerthersee km 3). If the mirror is dear there, it is the first thing to rework.
 
 ## Sources (read 31 Dec 2026)
 

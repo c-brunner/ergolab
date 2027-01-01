@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 31 Dec 2026, 13:08. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 1 Jan 2027, 12:01. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -188,6 +188,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 31 Dec 12:26 | **Review, part 2: first use off the main thread.** Pictures of roads, walls and streams and the meshes of animals, cars, birds, train, boats and lifts are prepared before they are needed. Rides of 50 s in the simulator, 15 with the old and 15 with the new build: longest queued job 21 to 31 ms before, 3 to 5 ms now (once 16); FPS and late frames unchanged within the scatter. The late frames that remain come from the land in the water (Wachau 126 with, 12 without); its cost on a device is unknown. Not measured on a device. | `PlaygroundScene.swift`, `MeshShaper.swift` |
 | 31 Dec 12:27 | **Review, part 3: outside the live view.** A forced iCloud sync asked for while another one runs is no longer dropped, it runs afterwards. Three unused properties of `RideRecord` that decoded the whole ride are gone. The rest of the app was read and is sound; open points are in `Plans/engine-review.md`. | `CloudSync.swift`, `RideRecord.swift` |
 | 31 Dec 13:08 | **Review, part 4: sun rays from the small distance picture**, corrected ride figures and engine wording in `Plans/engine-review.md`. Passes alone on five captured frames: 0.42 to 0.64 ms before, 0.29 to 0.41 now, same look also towards the sun. All tests pass (1001 + 13). Not measured on a device. | `SunRays.swift`, `ContactShadows.swift`, `PictureEffect.swift`, tests |
+| 1 Jan 12:01 | **A button that measures the load of the graphics chip** (your decision), also on the iPhone and iPad; the result is in the report. Simulator at the Woerthersee: contact shadows 0.8 ms, sun rays 0.6, all of the land 3.9 (noise 0.3); the land in the water causes the late frames (14 with, 0 without, 10 s each). Stopping puts everything back. `eedf706` is installed on iPhone and iPad. All tests pass (1004 + 13). | `LoadMeasure.swift`, `LoadComparison.swift`, `PictureEffect.swift`, `MirrorRender.swift`, `PlaygroundScene.swift`, `PlaygroundView.swift`, tests |
 
 ## Open and unverified
 

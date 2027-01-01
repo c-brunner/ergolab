@@ -108,6 +108,7 @@ struct PlaygroundView: View {
             UIApplication.shared.isIdleTimerDisabled = true
         }
         .onDisappear {
+            scene.measuring?.cancel()
             scene.pause()
             UIApplication.shared.isIdleTimerDisabled = idleTimerWasDisabled
         }
@@ -327,6 +328,13 @@ struct PlaygroundView: View {
                 Toggle("Stars, moon, lamps and bike light at night", isOn: $model.settings.nightLights)
                 Toggle("Flip texture rows (test, if the ground colours do not match the shapes)", isOn: $model.settings.flipV)
 
+                // What the parts of the picture cost on this device (about a minute and a half, the ride stands still; the result is in the report).
+                Button(model.measureProgress.map { "Stop measuring (\(Int($0 * 100)) %)" } ?? "Measure the load of the graphics chip", systemImage: "gauge.with.needle") { scene.toggleMeasure() }
+                    .font(.footnote)
+                    .disabled(!model.pictureEffects)
+                if !model.loadReport.isEmpty, model.measureProgress == nil {
+                    Text(model.loadReport).font(.caption2.monospacedDigit()).textSelection(.enabled)
+                }
                 HStack {
                     Button(copied ? "Copied" : "Copy report", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = model.report
