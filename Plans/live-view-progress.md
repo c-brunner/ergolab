@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 1 Jan 2027, 16:29. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 1 Jan 2027, 17:48. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -197,6 +197,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 1 Jan 15:08 | **No strip of grass over the main road beside the ride** (Wachau km 12.6, turn -50 and -90): the road surface follows the ground across its width. It had nothing to do with switching settings. Simulator: km 12.6 from three sides and 17.5. All tests pass (1012 + 13). | `StreetMesh.swift`, `StreetTexture.swift` |
 | 1 Jan 15:18 | **No doubled lines where the course turns round** (Woerthersee km 9.95 to 10.2): the second pass uses the road of the first. Simulator: km 9.985, 10.01 and 10.15, and a ride at 60 km/h over the turning point and on to about km 10.5 (58.1 FPS, no failed road pieces). The change-over on a long out-and-back course is covered by tests only. All tests pass (1015 + 13). | `LiveViewBasics.swift`, `SceneryChunk.swift`, `PlaygroundScene+Roads.swift` |
 | 1 Jan 16:29 | **Shaded slopes are no longer black** (Gerlos km 2.05, winter and summer): dark ground gets a soft lower limit by day; on the screen the slope beside the rider went from about 9 to 26 of 255 (winter, 10 h). Simulator: Gerlos km 2.05 (winter and summer 10 h, winter 21 h, summer 19 h), 6 and 8, Wachau km 3 and 5. The ride's own asphalt road looked normal in winter at all of these places; the "ploughed" look was not seen again. Found and still open: the gravel track at Gerlos km 8 has no snow and green edges in the middle of snow; at the gallery at Gerlos km 6 snowy ground comes through beside the road in the entrance. All tests pass (1020 + 13). | `LiveEnvironment.swift`, `GroundBaker.swift`, `SnowGlow.swift` |
+| 1 Jan 17:48 | **Snow on gravel roads in winter** (Gerlos km 8): trodden snow with wheel tracks instead of bare gravel with green edges; the edges of gravel have the colour of the season. Simulator: Gerlos km 8 and 8.2 in winter, km 8 in summer (as before). All tests pass (1024 + 13). Still open: snowy ground in the gallery entrance at Gerlos km 6. | `SceneryChunk.swift`, `GroundBaker.swift`, `RoadDetail.swift`, `SurfaceRelief.swift`, `PlaygroundScene+Ground.swift`, `PlaygroundScene+Sky.swift` |
 
 ## Open and unverified
 

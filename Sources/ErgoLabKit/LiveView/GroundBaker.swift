@@ -516,7 +516,7 @@ public enum RoadSurface: String, CaseIterable, Sendable, Identifiable {
 public enum RoadTextureBaker {
     /// A road texture: x across the road (left to right), rows along it (one texture length). Asphalt has edge lines and a
     /// dashed centre line; gravel has wheel ruts and edges that fade into the verge. Natural paths have ragged, transparent edges (alpha).
-    /// `snowy`: trodden snow lies on a natural path; `season`: the colour of the grass, orange leaves on the forest floor in autumn; `wet`: rain has
+    /// `snowy`: trodden snow lies on a path or a gravel road; `season`: the colour of the grass, orange leaves on the forest floor in autumn; `wet`: rain has
     /// darkened the hollows of an earth path (the puddles are a mesh, `PuddleMesh`).
     public static func bake(surface: RoadSurface, width: Int = 128, height: Int = 256, snowy: Bool = false, season: LiveSeason = .summer,
                             wet: Bool = false) -> [UInt8] {
@@ -581,7 +581,7 @@ public enum RoadTextureBaker {
                     let rut = max(smoothstep(0.07, 0.0, abs(u - 0.3)), smoothstep(0.07, 0.0, abs(u - 0.7)))
                     colour *= 1 - 0.18 * rut
                     let verge = smoothstep(0.12, 0.0, min(u, 1 - u))
-                    colour = mix(colour, rgb(104, 128, 70), verge * 0.85)
+                    colour = mix(colour, season == .summer ? rgb(104, 128, 70) : meadow.dark * 0.9, verge * 0.85)
                 case .pavedPath:
                     colour = rgb(92, 93, 95) * (0.9 + 0.2 * grain) * (0.9 + 0.2 * patch(3, 7, 41))
                     colour = mix(colour, rgb(120, 112, 92), smoothstep(0.08, 0.0, min(u, 1 - u)) * 0.6)      // grit at the edge
@@ -645,9 +645,13 @@ public enum RoadTextureBaker {
                     }
                     colour *= 1 - 0.3 * hollow * (0.55 + 0.45 * smoothstep(0.1, 0.9, patch(3, 9, 60)))
                 }
-                if snowy, surface.isPath {
+                if snowy, surface != .asphalt {
                     // Trodden snow; the ground shows through where feet and wheels go.
-                    let tracks = surface == .track || surface == .meadow ? max(worn(0.27, 0.16), worn(0.73, 0.16)) : worn(0.5, 0.3)
+                    let tracks: Float = switch surface {
+                    case .track, .meadow: max(worn(0.27, 0.16), worn(0.73, 0.16))
+                    case .gravel: max(worn(0.3, 0.13), worn(0.7, 0.13))
+                    default: worn(0.5, 0.3)
+                    }
                     let snow = rgb(226, 232, 240) * (0.93 + 0.07 * grain)
                     colour = mix(snow, colour, min(tracks * (0.15 + 0.5 * smoothstep(0.45, 0.7, patch(5, 44, 53))), 0.6))
                 }

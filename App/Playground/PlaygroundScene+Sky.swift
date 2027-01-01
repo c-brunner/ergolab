@@ -29,7 +29,7 @@ extension PlaygroundScene {
 
     /// (All materials that show the shadows have the same two names for them.)
     /// The sun, wetness and snow for the finish of the ground and the road (`SurfaceFinish`).
-    func setFinish(on material: inout ShaderGraphMaterial, kind: Float) throws {
+    func setFinish(on material: inout ShaderGraphMaterial, kind: Float, snowy: Bool = false) throws {
         guard !finish.isEmpty, let environment else { return }
         let light = SunLight.color(elevation: environment.sunElevation) * (SunLight.strength(elevation: environment.sunElevation) * environment.sky.sunVisibility)
         func set(_ input: SurfaceFinish.Input, _ value: MaterialParameters.Value) throws { try material.setParameter(name: input.rawValue, value: value) }
@@ -48,7 +48,7 @@ extension PlaygroundScene {
         try material.setParameter(name: SurfaceRelief.Input.reliefFine.rawValue, value: .textureResource(relief.fine))
         try material.setParameter(name: SurfaceRelief.Input.reliefWide.rawValue, value: .textureResource(relief.wide))
         if let surface = RoadSurface.allCases.first(where: { $0.finishCode == kind }) {
-            try material.setParameter(name: SurfaceRelief.Input.reliefShares.rawValue, value: .simd3Float(SurfaceRelief.shares(surface)))
+            try material.setParameter(name: SurfaceRelief.Input.reliefShares.rawValue, value: .simd3Float(SurfaceRelief.shares(surface, snowy: snowy)))
         }
     }
 

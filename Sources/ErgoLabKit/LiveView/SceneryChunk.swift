@@ -17,9 +17,10 @@ public enum SceneryRules {
         return max(0, altitudeFactor * forest * slopeFactor) * 0.9
     }
 
-    /// Whether trodden snow lies on the ride's way: on paths above the snow line. Roads are cleared.
+    /// Whether trodden snow lies on the ride's way: on paths and gravel roads above the snow line, like on the gravel roads of the map
+    /// (`StreetLook.snowy`). Asphalt roads are cleared.
     public static func isSnowy(_ surface: RoadSurface, altitude: Double, snowLine: Double, inTunnel: Bool) -> Bool {
-        surface.isPath && !inTunnel && altitude > snowLine
+        surface != .asphalt && !inTunnel && altitude > snowLine
     }
 
     /// How much of the ground carries grass tufts and flowers (0 ... 1): none on rock, scree or snow.
@@ -93,7 +94,7 @@ public struct SceneryParams: Sendable {
 }
 
 public struct SceneryChunkData: Sendable {
-    /// A stretch of the ride's way with one surface (it picks the texture; `snowy` paths have trodden snow).
+    /// A stretch of the ride's way with one surface (it picks the texture; `snowy` paths and gravel roads have trodden snow).
     public struct RoadPiece: Sendable {
         public var surface: RoadSurface
         public var snowy = false

@@ -725,6 +725,9 @@ Cost in the simulator: not measurable (6.7 to 7.2 ms a frame with and without).
 
 **Shaded ground is not black by day (1 Jan 2027; seen in the simulator, not on a device).** The forest floor on a slope turned away from the sun (Gerlos km 2.05) was nearly black, in winter and in summer. None of the render features did it: the baked picture had about 20 of 255 there (dark colour times the light of the shade), and the tone curve of the screen made 8 of it. `SunLight.lifted` gives the baked ground a soft lower limit, `sqrt(light² + floor²)` with the hue kept: what is nearly black becomes about twice as light, snow in shade up to 9 % lighter at a low sun, sunny ground hardly changes. `shadeFloor` is 0.15 by day and falls to 0 at 4 degrees below the horizon, so the night stays as it is. All distance rings use it, so no border shows. `SnowGlow.levels` has to know the snow of the picture and uses the same rule. Tests: `ShadeFloorTests`.
 
+
+**Snow on the ride's gravel roads (1 Jan 2027; seen in the simulator, not on a device).** At Gerlos km 8 a bare gravel road with green edges ran through a field of snow: only paths had trodden snow, and the green of the verge was one colour for all seasons. `SceneryRules.isSnowy` now counts gravel roads above the snow line (asphalt stays cleared, as do tunnels), so sound, rolling, and the snow thrown up follow too; the ground shows through in the two wheel tracks. The verge of bare gravel has the meadow colour of the season. Under snow the chippings and stones and their relief keep 15 % (`RoadDetail.throughSnow`, for paved paths too), or the snow looks like cobbles. Tests: `SnowyGravelTests`.
+
 - **Known limits of the spike:** no runner figure, no OpenStreetMap data, no HUD, no fps cap, texture orientation is switchable because RealityKit's texture origin was not verified, nothing was run on a device when this was written (CI only compiles and runs the logic tests).
 
 ## 10. Risks & open questions

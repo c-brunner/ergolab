@@ -48,7 +48,7 @@ extension PlaygroundScene {
         let suits = RoadDetail.suits(surface)
         guard suits || softShadows || ((cloudShadeAmount > 0 || finish.contains(.noise) || finish.contains(.roughness) || (look.snowy && finish.contains(.snowGlow))) && shadowShare == 0) else { return nil }
         guard var material = !suits ? raggedRoad : shadowShare > 0 ? roadGraphs.lit : roadGraphs.unlit else { return nil }
-        let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface) * clear : .zero
+        let clear = environment.sky.hasObjectHaze && band < hazeAmounts.count ? 1 - hazeAmounts[band] : 1, shares = suits ? RoadDetail.shares(surface, snowy: look.snowy) * clear : .zero
         func set(_ input: RoadGraph.Input, _ value: Float) throws { try material.setParameter(name: input.rawValue, value: .float(value)) }
         do {
             try material.setParameter(name: RoadGraph.Input.base.rawValue, value: .textureResource(texture))
@@ -59,7 +59,7 @@ extension PlaygroundScene {
             try set(.stones, shares.z)
             try set(.rain, suits && model.settings.weather.precipitation == .rain ? 1 : 0)
             if shadowShare > 0 { try set(.glow, 1 - shadowShare) }
-            try setFinish(on: &material, kind: surface.finishCode)
+            try setFinish(on: &material, kind: surface.finishCode, snowy: look.snowy)
             try setRoughness(on: &material, look: look, clear: clear)
             try setCloudShade(on: &material)
             if roadMirrors, suits { try setWetSky(on: &material) }

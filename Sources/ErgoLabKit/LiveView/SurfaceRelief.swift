@@ -38,7 +38,8 @@ public enum SurfaceRelief {
     }
 
     /// Chippings, cracks and stones of a road. Natural paths have none: their pictures show other stones, and a relief that does not fit them looks like leather.
-    public static func shares(_ surface: RoadSurface) -> SIMD3<Float> {
+    public static func shares(_ surface: RoadSurface, snowy: Bool = false) -> SIMD3<Float> {
+        if snowy { return shares(surface) * RoadDetail.throughSnow }
         switch surface {
         case .asphalt: return SIMD3(1.3, 1.3, 0)
         case .pavedPath: return SIMD3(1.2, 1.3, 0)

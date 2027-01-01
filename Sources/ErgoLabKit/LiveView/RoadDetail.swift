@@ -45,8 +45,12 @@ public enum RoadDetail {
         return (GroundDetail.neutral(values, contrast: 0.19), heights)
     }
 
+    /// How much of the chippings and stones still shows through trodden snow (cracks do not): with all of them it looks like cobbles.
+    static let throughSnow = SIMD3<Float>(0.15, 0, 0.15)
+
     /// How strongly a surface shows the chippings, the cracks and the stones.
-    public static func shares(_ surface: RoadSurface) -> SIMD3<Float> {
+    public static func shares(_ surface: RoadSurface, snowy: Bool = false) -> SIMD3<Float> {
+        if snowy { return shares(surface) * throughSnow }
         switch surface {
         case .asphalt: return SIMD3(0.8, 0.5, 0)
         case .pavedPath: return SIMD3(0.7, 0.6, 0)
