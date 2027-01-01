@@ -85,7 +85,7 @@ So the longest jobs are clearly shorter, but **frame rate and late frames in the
 
 ## Found, not changed
 
-- `PlaygroundScene.swift` has about 6,650 lines and should be split. A change of its own, without other changes in it.
+- `PlaygroundScene.swift` had about 6,650 lines. **Split 1 Jan 2027** into a main file of about 1,050 lines and 17 extensions by subject, without any other change.
 - The iCloud sync every 15 minutes took its snapshot on the main thread, also during a ride. **Done 1 Jan 2027** (300 rides, simulator: 21 to 33 ms before, 0.1 to 0.5 now).
 - Small pieces still on the main thread: a tiny texture at tunnel mouths (2 to 3 ms), coarse tiles cut again (about 4 ms), ice and gates (up to 3 ms), the audio engine at its first sound (7 to 17 ms, once).
 
