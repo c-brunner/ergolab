@@ -15,7 +15,9 @@ public enum SnowGlow {
     public static func levels(_ environment: LiveEnvironment) -> (shade: SIMD3<Float>, sun: SIMD3<Float>) {
         let elevation = environment.sunElevation, visible = environment.sky.sunVisibility, white = rgb(240, 244, 250)
         let shade = SIMD3<Float>(0.84, 0.92, 1) * (SunLight.ambient(elevation: elevation) * (1 + 0.25 * (1 - visible)))
-        return (white * shade, white * SunLight.color(elevation: elevation) * (SunLight.strength(elevation: elevation) * visible * 0.85))
+        let sun = SunLight.color(elevation: elevation) * (SunLight.strength(elevation: elevation) * visible * 0.85), floor = SunLight.shadeFloor(elevation: elevation)
+        let inShade = SunLight.lifted(white * shade, floor: floor)
+        return (inShade, SunLight.lifted(white * (shade + sun), floor: floor) - inShade)
     }
 
     /// The height (m) from which there can be snow: some lies on ledges well below the snow line.

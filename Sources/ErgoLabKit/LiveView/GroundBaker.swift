@@ -257,6 +257,7 @@ public enum GroundBaker {
         let sunColour = SunLight.color(elevation: env.sunElevation) * SunLight.strength(elevation: env.sunElevation) * env.sky.sunVisibility
         let ambient = SunLight.ambient(elevation: env.sunElevation) * (1 + 0.25 * (1 - env.sky.sunVisibility))
         let ambientTint = SIMD3<Float>(0.84, 0.92, 1.0)
+        let shadeFloor = SunLight.shadeFloor(elevation: env.sunElevation)
         // (Its light comes in flat, also when the sun is just below the horizon.)
         let glows = s.alpineGlow && AlpineGlow.amount(altitude: 9000, sunElevation: env.sunElevation, sky: env.sky) > 0
         let flatSun = simd_normalize(SIMD3<Float>(sin(az), cos(az), max(tan(el), 0.03)))
@@ -329,7 +330,7 @@ public enum GroundBaker {
                 var light = ambientTint * ambient + sunColour * (direct * 0.85)
                 if glow > 0 { light = mix(light, ambientTint * ambient * 0.8 + AlpineGlow.colour, glow * open * 0.75) }
                 light = simd_min(light, SIMD3<Float>(repeating: 1.25))
-                var colour = ground.albedo * light
+                var colour = SunLight.lifted(ground.albedo * light, floor: shadeFloor)
                 colour = mix(colour, hazeColour, hazeAmount(i, j))
                 let base = (oy * out + ox) * 4
                 let rgba = bytes(colour)

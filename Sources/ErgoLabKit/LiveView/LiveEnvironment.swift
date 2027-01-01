@@ -182,6 +182,17 @@ public enum SunLight {
     /// Brightness of the shade (the sky light), never fully dark so that dusk and night stay visible.
     public static func ambient(elevation: Double) -> Float { 0.22 + 0.26 * Float(min(max((elevation + 8) / 30, 0), 1)) }
 
+    /// How dark (0 ... 1, sRGB numbers) the ground may get by day: `lifted`. 0 at night, when it may be black.
+    public static func shadeFloor(elevation: Double) -> Float { 0.15 * Float(min(max((elevation + 4) / 12, 0), 1)) }
+
+    /// Dark ground in the shade, made as light as an eye that is used to the day sees it: the tone curve of the screen takes half of such small numbers
+    /// away, and forest floor on a shaded slope was black. Only what is nearly black changes much; the order of light and dark stays, and so does the hue.
+    public static func lifted(_ colour: SIMD3<Float>, floor: Float) -> SIMD3<Float> {
+        let light = colour.max()
+        guard floor > 0, light > 0.001 else { return colour }
+        return colour * ((light * light + floor * floor).squareRoot() / light)
+    }
+
     /// The part of the brightness of sunny, level ground that comes from the sun: what the shadow of an object takes away. 0 = no shadows
     /// (night, a sun on the horizon, a closed cloud cover, fog). A low sun counts for a little more than its angle gives, or its long shadows would
     /// hardly show; not for much more, because they cover whole streets, which are dark at that hour already.
