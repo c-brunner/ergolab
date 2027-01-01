@@ -74,6 +74,39 @@ public enum PolygonTriangulator {
         let step = Double(points.count) / Double(maxPoints)
         return (0..<maxPoints).map { points[min(Int(Double($0) * step), points.count - 1)] }
     }
+
+    /// The ring without the points that lie within `tolerance` metres of the line between those that stay (Douglas-Peucker); with more than
+    /// `maxPoints` left the tolerance grows.
+    public static func reduce(_ ring: [SIMD2<Double>], tolerance: Double, maxPoints: Int) -> [SIMD2<Double>] {
+        var points = ring
+        if points.count > 1, points.first == points.last { points.removeLast() }
+        guard points.count > 4 else { return points }
+        // Two fixed points: the first one and the one farthest from it.
+        let far = points.indices.max { simd_distance_squared(points[$0], points[0]) < simd_distance_squared(points[$1], points[0]) } ?? points.count / 2
+        let closed = points + [points[0]]
+        var tolerance = tolerance
+        while true {
+            var stays = [Bool](repeating: false, count: closed.count), open = [(0, far), (far, closed.count - 1)]
+            stays[0] = true
+            stays[far] = true
+            while let (first, last) = open.popLast() {
+                guard last > first + 1 else { continue }
+                let a = closed[first], along = closed[last] - a, length = max(simd_length_squared(along), 1e-12)
+                var worst = 0.0, place = first
+                for i in (first + 1)..<last {
+                    let off = closed[i] - a, away = simd_distance(off, along * min(max(simd_dot(off, along) / length, 0), 1))
+                    if away > worst { (worst, place) = (away, i) }
+                }
+                if worst > tolerance {
+                    stays[place] = true
+                    open += [(first, place), (place, last)]
+                }
+            }
+            let left = points.indices.filter { stays[$0] }
+            if left.count <= max(maxPoints, 4) { return left.map { points[$0] } }
+            tolerance *= 1.5
+        }
+    }
 }
 
 /// Flat water surfaces for lakes and ribbons for rivers, as meshes in scene units (x east, y up, z south).
@@ -179,13 +212,17 @@ public enum WaterMesh {
             } else {
                 // A river bank or a reservoir on a slope: a flat level would float over the valley, so the surface follows the
                 // terrain. The triangles are cut into small ones first so that they can follow it.
+                // Its real outline: 300 evenly picked points of the Danube cut across the shore (water on the bank, dry strips of the river).
+                let isLong = polygon.ring.count > Self.detailedOutlinePoints
+                let outline = isLong ? PolygonTriangulator.reduce(polygon.ring, tolerance: Self.outlineTolerance, maxPoints: Self.mostOutlinePoints) : ring
+                let parts = isLong ? Self.insideTriangles(PolygonTriangulator.triangulate(outline), ring: outline, holes: polygon.holes) : triangles
                 // Houses beside it are left out of the surface (small triangles, so that the cut follows the walls).
                 let houses = Self.buildings(near: polygon.ring, clip: clip, in: buildings, margin: buildingMargin)
                 var maxEdge = max(25, (abs(PolygonTriangulator.signedArea(ring)) / 3000).squareRoot())
                 if !houses.isEmpty { maxEdge = min(maxEdge, 12) }
                 withoutActuallyEscaping(heightAt) { heightAt in
-                    var draper = Draper(maxEdge: maxEdge, heightAt: heightAt, lift: drapeLift, uv: uv, houses: houses)
-                    for index in stride(from: 0, to: triangles.count - 2, by: 3) { draper.add(ring[triangles[index]], ring[triangles[index + 1]], ring[triangles[index + 2]]) }
+                    var draper = Draper(maxEdge: maxEdge, heightAt: heightAt, level: RiverLevel(ring: polygon.ring, holes: polygon.holes, heightAt: heightAt), lift: drapeLift, uv: uv, houses: houses)
+                    for index in stride(from: 0, to: parts.count - 2, by: 3) { draper.add(outline[parts[index]], outline[parts[index + 1]], outline[parts[index + 2]]) }
                     result.mesh.append(draper.mesh())
                     result.steepLeftOut += draper.steep
                     if !draper.isComplete { result.skipped += 1 }
@@ -384,6 +421,9 @@ public enum WaterMesh {
         return (heights[heights.count * 3 / 4] - heights[heights.count / 4], heights[heights.count / 2])
     }
 
+    /// The outline of draped water with more than `detailedOutlinePoints` points keeps to the mapped one within this (m), with at most so many points.
+    static let outlineTolerance = 3.0, mostOutlinePoints = 1200
+
     /// How far (m) the surface of draped water may lie below and above the one with all of its small triangles. Hardly any lower: the ground of a
     /// flat bank is only just under the water and would come through. A little higher is not seen.
     static let drapeTolerance = (below: 0.005, above: 0.03)
@@ -392,14 +432,24 @@ public enum WaterMesh {
     private enum Drape { case done, whole(SIMD3<Double>, below: Double, above: Double) }
 
     private struct Draper {
-        let maxEdge: Double, heightAt: (Double, Double) -> Double?, lift: Double, uv: SIMD2<Float>, houses: [[SIMD2<Double>]]
+        let maxEdge: Double, heightAt: (Double, Double) -> Double?, level: RiverLevel, lift: Double, uv: SIMD2<Float>
+        /// The houses by the squares of 50 m that their boxes touch.
+        private var houses: [SIMD2<Int>: [[SIMD2<Double>]]] = [:]
         var steep = 0, isComplete = true
         /// The triangles that stay, and the height of every corner of them.
         private var pieces: [(SIMD2<Double>, SIMD2<Double>, SIMD2<Double>)] = [], corners: [SIMD2<Double>: Double] = [:]
 
-        init(maxEdge: Double, heightAt: @escaping (Double, Double) -> Double?, lift: Double, uv: SIMD2<Float>, houses: [[SIMD2<Double>]]) {
-            (self.maxEdge, self.heightAt, self.lift, self.uv, self.houses) = (maxEdge, heightAt, lift, uv, houses)
+        init(maxEdge: Double, heightAt: @escaping (Double, Double) -> Double?, level: RiverLevel, lift: Double, uv: SIMD2<Float>, houses: [[SIMD2<Double>]]) {
+            (self.maxEdge, self.heightAt, self.level, self.lift, self.uv) = (maxEdge, heightAt, level, lift, uv)
+            for house in houses where !house.isEmpty {
+                let low = Self.square(house.reduce(house[0]) { simd_min($0, $1) }), high = Self.square(house.reduce(house[0]) { simd_max($0, $1) })
+                for x in low.x...high.x { for y in low.y...high.y { self.houses[SIMD2(x, y), default: []].append(house) } }
+            }
         }
+
+        private static func square(_ p: SIMD2<Double>) -> SIMD2<Int> { SIMD2(Int((p.x / 50).rounded(.down)), Int((p.y / 50).rounded(.down))) }
+
+        private func isInHouse(_ p: SIMD2<Double>) -> Bool { houses[Self.square(p)]?.contains { PolygonTriangulator.contains($0, p) } ?? false }
 
         mutating func add(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) {
             if case .whole(let heights, _, _) = drape(a, b, c, depth: 0) { keep(a, b, c, heights) }
@@ -450,19 +500,17 @@ public enum WaterMesh {
                 return .done
             }
             // A triangle that touches a house is left out.
-            if !houses.isEmpty {
-                let middle = (a + b + c) / 3
-                for house in houses where PolygonTriangulator.contains(house, middle) || PolygonTriangulator.contains(house, a)
-                    || PolygonTriangulator.contains(house, b) || PolygonTriangulator.contains(house, c) { return .done }
-            }
+            if !houses.isEmpty, isInHouse((a + b + c) / 3) || isInHouse(a) || isInHouse(b) || isInHouse(c) { return .done }
             // A corner where the terrain is not loaded: that part is left out.
             guard let ha = heightAt(a.x, a.y), let hb = heightAt(b.x, b.y), let hc = heightAt(c.x, c.y) else { isComplete = false; return .done }
             // Water does not lie on a hillside: where the ground is steep the triangle is left out.
-            if max(ha, hb, hc) - min(ha, hb, hc) > steepestWater * max(ab, bc, ca, 1) {
+            // (The low bank of a level river belongs to it: gaps there showed as stripes of ground in the Danube.)
+            if max(ha, hb, hc) - min(ha, hb, hc) > steepestWater * max(ab, bc, ca, 1), !level.isBank(at: (a + b + c) / 3, ground: max(ha, hb, hc)) {
                 steep += 1
                 return .done
             }
-            return .whole(SIMD3(ha, hb, hc), below: 0, above: 0)
+            if level.isEmpty { return .whole(SIMD3(ha, hb, hc), below: 0, above: 0) }
+            return .whole(SIMD3(level.surface(at: a, ground: ha), level.surface(at: b, ground: hb), level.surface(at: c, ground: hc)), below: 0, above: 0)
         }
 
         private func draw(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, _ heights: SIMD3<Double>, _ mesh: inout MeshData) {

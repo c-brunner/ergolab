@@ -1,6 +1,6 @@
 # ErgoLab live view: progress log
 
-Last update: 1 Jan 2027, 12:08. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
+Last update: 1 Jan 2027, 14:39. The plan is in `Plans/live-view-plan.md`; the technical detail of everything below is in `ARCHITECTURE.md` section 9.2 (copy: `Plans/ergolab-architecture.md`). Everything is pushed to `main`; the assistant builds, tests and looks at changes in the simulator before every push, and GitHub CI checks every push. **Nothing written after the last device run (version `35ec22b`, 28 Dec) has been seen on a device.**
 
 ## Where the plans live
 
@@ -191,6 +191,7 @@ An engine study (Unreal, Unity, Godot, own Metal, map SDKs) was written as the C
 | 1 Jan 12:01 | **A button that measures the load of the graphics chip** (your decision), also on the iPhone and iPad; the result is in the report. Simulator at the Woerthersee: contact shadows 0.8 ms, sun rays 0.6, all of the land 3.9 (noise 0.3); the land in the water causes the late frames (14 with, 0 without, 10 s each). Stopping puts everything back. `eedf706` is installed on iPhone and iPad. All tests pass (1004 + 13). | `LoadMeasure.swift`, `LoadComparison.swift`, `PictureEffect.swift`, `MirrorRender.swift`, `PlaygroundScene.swift`, `PlaygroundView.swift`, tests |
 | 1 Jan 12:01 | **iCloud sync off the main thread:** the ride store is read in the background. Simulator with 300 rides: main thread 21 to 33 ms before, 0.1 to 0.5 ms now; files that are missing are written again as before. iCloud itself cannot be tried in the simulator. | `CloudSync.swift`, `LocalFiles.swift` |
 | 1 Jan 12:08 | **`PlaygroundScene.swift` split by subject:** main file about 1,050 lines and 17 extensions (`PlaygroundScene+...swift`) of 140 to 740 lines. Lines compared by a script: only the access levels differ. Three rides in the simulator as before the split (Wachau 56.1, lake 57.8, Gerlos 59.1 FPS). All tests pass (1004 + 13). | `PlaygroundScene*.swift` |
+| 1 Jan 14:39 | **No more stripes of ground in the Danube:** the river keeps its real outline (3 m instead of 300 picked points), is level instead of bumpy, and its low banks have no gaps. River without water in two windows 4 to 0.8 ha, a quarter to a third fewer water triangles there. Simulator: Wachau km 3, 12.6, 15.8, 16.3 (winter), 17.5; Grossglockner and Woerthersee look as before. All tests pass (1009 + 13). Seen on the way, still open: trees, rocks and grass stand on other main roads beside the ride; a strip of grass over the road is there after a fresh start too (Wachau km 12.6, turn -50), not only after switching settings while paused. | `RiverLevel.swift`, `WaterMesh.swift` |
 
 ## Open and unverified
 
