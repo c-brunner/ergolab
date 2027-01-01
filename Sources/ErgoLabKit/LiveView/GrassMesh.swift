@@ -166,6 +166,9 @@ public enum GrassMesh {
         for (k, flower) in flowers.enumerated() { paint(firstFlower + k, palette[flower] * brightness, palette[flower] * brightness) }
         func u(_ column: Int) -> Float { (Float(column) + 0.5) / Float(textureWidth) }
 
+        // There is no ground inside a tunnel (`TunnelCut`).
+        let tunnels = (landCover?.tunnels).map { TunnelMesh.routeIntervals(route: route, tunnels: $0, from: start - RoadLevels.reach, to: end + RoadLevels.reach) } ?? []
+        let tube = Double(TunnelMesh.sideRoom + TunnelMesh.thickness)
         let blooming = params.season == .spring || params.season == .summer
         for side in [-1.0, 1.0] {
             var random = DeterministicRandom(seed: DeterministicRandom.seed(index, side > 0 ? 61 : 62, params.seed))
@@ -176,6 +179,7 @@ public enum GrassMesh {
                 let i = min(Int((s - start) / length * Double(cellsAlong)), cellsAlong - 1), j = min(Int(out * Double(cellsAcross)), cellsAcross - 1)
                 let cell = i * cellsAcross * 2 + j + (side > 0 ? cellsAcross : 0)
                 guard roll < params.density * cells[cell].cover else { continue }
+                if gap + out * reach < tube, tunnels.contains(where: { $0.contains(s) }) { continue }
                 let p = place(s, side * (half + gap + out * reach))
                 guard route.distanceToRoute(east: p.x, north: p.y) > half + gap * 0.7, !obstacles.blocks(p), let h = heightAt(p.x, p.y) else { continue }
                 let foot = SIMD3<Float>(Float(p.x), Float(h - params.baseHeight - surfaces.trench(route: route, east: p.x, north: p.y)) - 0.03, Float(-p.y))

@@ -496,14 +496,14 @@ public enum SceneryChunk {
 
         pass()
 
-        // Roadside marker posts every 24 m (white with a red top), except where a guard rail runs.
+        // Roadside marker posts every 24 m (white with a red top), except where a guard rail runs and in tunnels.
         let firstStationDistance = Double(first) * stationSpacing
         var postIndex = Int((start / 24).rounded(.up))
         while Double(postIndex) * 24 < end {
             let d = Double(postIndex) * 24
             let stationIndex = Int(((d - firstStationDistance) / stationSpacing).rounded())
             postIndex += 1
-            guard stationIndex >= 0, stationIndex < stations.count, !pathAt[stationIndex], !isThere[stationIndex] else { continue }
+            guard stationIndex >= 0, stationIndex < stations.count, !pathAt[stationIndex], !isThere[stationIndex], !inTunnel[stationIndex] else { continue }
             for side in [-1.0, 1.0] {
                 if side < 0 ? dropLeft[stationIndex] : dropRight[stationIndex] { continue }
                 let position = lateralPoint(d, side * (halfWidth(d) + 0.7))

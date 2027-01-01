@@ -53,7 +53,8 @@ public enum BridgeMesh {
             return (low - SIMD2(8, 8), high + SIMD2(8, 8))
         }
         var marks: [Double] = []
-        var d = lower
+        // (On a fixed grid, so that the road, the ground and the rider find the same ends whatever range they ask for.)
+        var d = (lower / 3).rounded(.up) * 3
         while d <= upper {
             let p = route.point(at: d), t = route.tangent(at: d)
             for (index, bridge) in bridges.enumerated() {

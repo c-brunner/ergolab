@@ -278,6 +278,8 @@ final class PlaygroundScene {
     var coarseMaterials: [TileID: UnlitMaterial] = [:]
     /// Fine tiles whose land cover has changed: they stay drawn until the new one is ready (the coarse ground could cover the road).
     var staleTerrain: Set<TileID> = []
+    /// The tunnels that the drawn fine tiles were cut with (`TunnelCut`).
+    var terrainTunnels: [TileID: [TunnelCut.Key]] = [:]
     var chunks: [Int: [ModelEntity]] = [:]
     var chunkTriangles: [Int: Int] = [:]
     /// The earliest chunk whose road a chunk uses where the course comes by a second time (`SceneryChunkData.usesRoadAt`).

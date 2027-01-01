@@ -23,12 +23,27 @@ extension PlaygroundScene {
                 roadLevels = RoadLevels.make(route: route, landCover: landCover, from: distance - 500, to: distance + 1500) { east, north in
                     sampler?.height(east: east, north: north)
                 }
+                renewTunnelGround()
             }
         }
         let dark = roadLevels.darkness(at: distance)
         if abs(dark - tunnelDark) > 0.01 {
             tunnelDark = dark
             sun.light.intensity = currentSunIntensity(flash: lastFlash)
+        }
+    }
+
+    /// Tiles whose ground was cut for other tunnels than those known now (the map or the heights of a portal came later) are built again.
+    func renewTunnelGround() {
+        guard let route, let frame, let sampler else { return }
+        for span in roadLevels.spans {
+            guard let key = TunnelCut.Key(span, surfaces: surfaces) else { continue }
+            let a = route.point(at: span.range.lowerBound), b = route.point(at: span.range.upperBound)
+            // (With coarse heights at a portal the finest ones are still to come, or are gone because it is far away.)
+            guard sampler.nearHeight(east: a.x, north: a.y) == span.startGround, sampler.nearHeight(east: b.x, north: b.y) == span.endGround else { continue }
+            for id in route.tiles(from: span.range.lowerBound, to: span.range.upperBound, frame: frame, zoom: 14, sampleEvery: 10) {
+                if let cut = terrainTunnels[id], !cut.contains(key) { staleTerrain.insert(id) }
+            }
         }
     }
 
@@ -87,6 +102,7 @@ extension PlaygroundScene {
             chunkTriangles[index] = nil
         }
         grassObstacles = [:]
+        renewTunnelGround()
         // A chunk that is being built right now has the old profile: it is dropped when it is finished (`finishChunk`).
         for range in surfaces.changes(from: old, length: route.totalMeters) {
             for id in route.tiles(from: range.lowerBound - 30, to: range.upperBound + 30, frame: frame, zoom: 14)

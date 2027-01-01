@@ -21,6 +21,8 @@ public enum TunnelMesh {
     static let clearHeight: Float = 5.2
     static let sideRoom: Float = 0.9
     static let thickness: Float = 0.8
+    /// The ground is cut away from so far below the road up to the roof (`TunnelCut`).
+    static let underFloor: Float = 0.5
     /// The distance between two lamps along the tunnel, in road stations.
     static let lampEvery = 4
 
@@ -53,6 +55,12 @@ public enum TunnelMesh {
         let roofFrom = a.center + SIMD3(0, clearHeight + thickness / 2, 0)
         let roofTo = b.center + SIMD3(0, clearHeight + thickness / 2, 0)
         mesh.addBeam(from: roofFrom, to: roofTo, width: 2 * (inner + thickness), height: thickness, paletteIndex: ObjectPalette.Index.tunnelRoof)
+        // The floor beside the road, a little lower and a little under it: there is no ground in the tube.
+        for side in [Float(-1), 1] {
+            func at(_ s: RoadStation, _ out: Float) -> SIMD3<Float> { s.center + lateral(s) * (side * out) - SIMD3(0, 0.05, 0) }
+            mesh.addFlatQuad(at(a, roadHalfWidth - 0.3), at(a, inner + 0.1), at(b, inner + 0.1), at(b, roadHalfWidth - 0.3), uv: ObjectPalette.uv(ObjectPalette.Index.tunnelRoof),
+                             awayFrom: a.center - SIMD3(0, 10, 0))
+        }
         guard lamp else { return }
         let along = b.center - a.center
         let length = simd_length(along)
@@ -78,6 +86,8 @@ public enum TunnelMesh {
             mesh.addOrientedBox(base: s.center + right * (side * (inner + cheek / 2)) - SIMD3(0, 0.5, 0), right: right, forward: forward,
                                 halfRight: cheek / 2, halfForward: 0.7, height: top + 0.5, paletteIndex: ObjectPalette.Index.wallConcrete)
         }
+        // A sill under the road, where the ground ends.
+        mesh.addOrientedBox(base: s.center - SIMD3(0, 1.6, 0), right: right, forward: forward, halfRight: inner, halfForward: 0.3, height: 1.54, paletteIndex: ObjectPalette.Index.wallConcrete)
         mesh.addOrientedBox(base: s.center + SIMD3(0, clearHeight, 0), right: right, forward: forward, halfRight: inner + cheek, halfForward: 0.7,
                             height: top - clearHeight, paletteIndex: ObjectPalette.Index.wallConcrete)
     }

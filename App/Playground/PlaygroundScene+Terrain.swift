@@ -102,12 +102,22 @@ extension PlaygroundScene {
                 return height - Float(way.trench(route: routeForHeights, east: position.x, north: position.y))
             }
             let mesh: TerrainTileMesh
+            var tunnels: [TunnelCut.Key] = []
+            /// Without the ground inside the tunnels of the ride's road.
+            func open(_ ground: MeshData) -> MeshData {
+                guard let routeForHeights, let land, !land.tunnels.isEmpty else { return ground }
+                func height(_ east: Double, _ north: Double) -> Double? { snapshot.nearHeight(east: east, north: north) }
+                let cut = TunnelCut(route: routeForHeights, surfaces: way,
+                                    levels: RoadLevels.make(route: routeForHeights, landCover: land, from: 0, to: routeForHeights.totalMeters, heightAt: height), heightAt: height)
+                tunnels = cut.keys
+                return cut.apply(to: ground)
+            }
             if zoom < 14 {
                 mesh = .coarse(CoarseMesh(tile: id, step: step, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn))
             } else if let detail = snapshot.detail {
-                mesh = .fine(TerrainMesh.build(tile: id, detail: detail, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn))
+                mesh = .fine(open(TerrainMesh.build(tile: id, detail: detail, frame: frame, skirt: ring.skirt, flipV: flip, heightAt: drawn)))
             } else {
-                mesh = .fine(TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, skirt: ring.skirt, flipV: flip, heightAt: drawn))
+                mesh = .fine(open(TerrainMesh.build(tile: id, step: step, frame: frame, baseHeight: 0, skirt: ring.skirt, flipV: flip, heightAt: drawn)))
             }
             let centre = TileMath.coordinate(pixelX: Double(id.x * 256 + 128), pixelY: Double(id.y * 256 + 128), zoom: id.zoom)
             let merc = TileMath.mercatorMetersPerPixel(zoom: id.zoom)
@@ -128,7 +138,7 @@ extension PlaygroundScene {
             }
             var mask: [UInt8]? = zoom == 14 ? [] : nil
             let pixels = GroundBaker.bakeRefined(heights: tile.heights, size: 256, factor: detail, settings: bake, mask: &mask)
-            await self.finishMeshing(id, mesh, pixels, mask, size: 256 * detail / ring.textureStride, started)
+            await self.finishMeshing(id, mesh, pixels, mask, size: 256 * detail / ring.textureStride, tunnels, started)
         }
     }
 
@@ -154,7 +164,7 @@ extension PlaygroundScene {
         return MaterialParameters.Texture.Sampler(descriptor)
     }()
 
-    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], _ mask: [UInt8]?, size: Int, _ started: Int) async {
+    private func finishMeshing(_ id: TileID, _ built: TerrainTileMesh, _ pixels: [UInt8], _ mask: [UInt8]?, size: Int, _ tunnels: [TunnelCut.Key], _ started: Int) async {
         // What takes long is made on other threads; the new tile then takes the place of the old one in one frame, together with its neighbours.
         var ready: (cover: CoarseTerrain.Cover?, triangles: Int, mesh: MeshResource?, ground: TextureResource, mask: TextureResource?)?
         if started == generation, wantedMeshed.contains(id) {
@@ -207,6 +217,8 @@ extension PlaygroundScene {
                 terrainEntities[id] = entity
                 terrainTriangles[id] = ready.triangles
                 if id.zoom == 14 {
+                    terrainTunnels[id] = tunnels
+                    renewTunnelGround()
                     groundPictures[id] = GroundPicture(size: size, pixels: pixels)
                     groundSerial += 1
                     if let route, let frame {
@@ -250,5 +262,6 @@ extension PlaygroundScene {
         groundPictures[id] = nil
         groundTextures[id] = nil
         staleTerrain.remove(id)
+        terrainTunnels[id] = nil
     }
 }

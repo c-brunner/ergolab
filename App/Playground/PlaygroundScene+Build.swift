@@ -117,6 +117,7 @@ extension PlaygroundScene {
         coarseTiles = [:]
         coarseMaterials = [:]
         staleTerrain = []
+        terrainTunnels = [:]
         chunks = [:]
         chunkTriangles = [:]
         chunkBuilding = []
