@@ -440,12 +440,12 @@ final class PlaygroundScene {
     var streamMaterials: [Int: any Material] = [:] { didSet { if streamMaterials.isEmpty { lookSerial += 1 } } }
     var streamClock = 0.0
     // Dense grass beside the way, in pieces of `GrassMesh.length` near the rider
-    struct GrassPiece { var entity: ModelEntity?; var triangles = 0; var hasDetails = false; var hasLand = false; var isStale = false }
+    struct GrassPiece { var entity: ModelEntity?; var triangles = 0; var source: Int?; var hasLand = false; var isStale = false }
     var grassPieces: [Int: GrassPiece] = [:]
     var grassBuilding = false
     var grassRetryAfter: [Int: Date] = [:]
-    /// What stands in the way of the grass, by detail piece, with what was known when it was made.
-    var grassObstacles: [Int: (hasDetails: Bool, hasLand: Bool, obstacles: GrassMesh.Obstacles)] = [:]
+    /// What stands in the way of the grass, by detail piece, with what was known when it was made (`source`: the piece whose map it is from).
+    var grassObstacles: [Int: (source: Int?, hasLand: Bool, obstacles: GrassMesh.Obstacles)] = [:]
     /// The textures of the finest terrain tiles, the pattern on them, and the materials that show it (unlit, lit), loaded once when the view starts.
     /// Tiles that are drawn before that get it afterwards; what went wrong is in the report, and the ground then has its colours alone.
     var groundTextures: [TileID: (base: TextureResource, mask: TextureResource)] = [:]

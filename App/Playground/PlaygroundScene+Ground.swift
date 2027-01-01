@@ -271,9 +271,10 @@ extension PlaygroundScene {
             grassPieces[k] = nil
         }
         guard !grassBuilding else { return }
-        func known(_ k: Int) -> (j: Int, details: OSMData?, land: OSMData?) {
+        func known(_ k: Int) -> (j: Int, source: Int?, details: OSMData?, land: OSMData?) {
             let middle = (Double(k) + 0.5) * GrassMesh.length, j = OSMDetails.index(atDistance: middle, route: route)
-            return (j, osmDetailData[j], osmWater[OSMWindows.index(atDistance: middle, route: route)])
+            let source = OSMDetails.source(atDistance: middle, route: route) { osmDetailData[$0] != nil }
+            return (j, source, source.flatMap { osmDetailData[$0] }, osmWater[OSMWindows.index(atDistance: middle, route: route)])
         }
         let now = Date(), current = min(max(first, Int(distance / GrassMesh.length)), last)
         let order = Array(current...last) + Array(first..<current)
@@ -281,12 +282,12 @@ extension PlaygroundScene {
             if let retry = grassRetryAfter[k], retry > now { return false }
             guard let piece = grassPieces[k] else { return true }
             let data = known(k)
-            return piece.isStale || piece.hasDetails != (data.details != nil) || piece.hasLand != (data.land != nil)
+            return piece.isStale || piece.source != data.source || piece.hasLand != (data.land != nil)
         }
         guard let k = order.first(where: { grassPieces[$0] == nil && isDue($0) }) ?? order.first(where: isDue) else { return }
-        let data = known(k), hasDetails = data.details != nil, hasLand = data.land != nil
+        let data = known(k), hasLand = data.land != nil
         var ready: GrassMesh.Obstacles?
-        if let made = grassObstacles[data.j], made.hasDetails == hasDetails, made.hasLand == hasLand { ready = made.obstacles }
+        if let made = grassObstacles[data.j], made.source == data.source, made.hasLand == hasLand { ready = made.obstacles }
         grassPieces[k]?.isStale = false
         grassBuilding = true
         let params = SceneryParams(season: environment.season, latitude: environment.latitude, baseHeight: 0, surface: model.settings.surface, seed: 7,
@@ -301,7 +302,7 @@ extension PlaygroundScene {
                 let x = Int(floor(p.x / 256)), y = Int(floor(p.y / 256))
                 return pictures[TileID(zoom: 14, x: x, y: y)]?.colour(p.x / 256 - Double(x), p.y / 256 - Double(y))
             }
-            await self.finishGrass(k, piece, GrassPiece(hasDetails: hasDetails, hasLand: hasLand), data.j, obstacles, way, ground, Date().timeIntervalSince(began), started, serial)
+            await self.finishGrass(k, piece, GrassPiece(source: data.source, hasLand: hasLand), data.j, obstacles, way, ground, Date().timeIntervalSince(began), started, serial)
         }
     }
 
@@ -309,7 +310,7 @@ extension PlaygroundScene {
                              _ ground: Int, _ seconds: Double, _ started: Int, _ serial: Int) async {
         guard started == generation, serial == courseSerial else { return }          // (`rebuildAll` has cleared `grassBuilding`)
         grassMilliseconds = max(grassMilliseconds, seconds * 1000)
-        if way == surfaces { grassObstacles = grassObstacles.filter { abs($0.key - j) <= 1 }; grassObstacles[j] = (state.hasDetails, state.hasLand, obstacles) }
+        if way == surfaces { grassObstacles = grassObstacles.filter { abs($0.key - j) <= 1 }; grassObstacles[j] = (state.source, state.hasLand, obstacles) }
         guard let built else {
             grassBuilding = false
             grassRetryAfter[k] = Date().addingTimeInterval(1.5)          // the ground there is not drawn yet

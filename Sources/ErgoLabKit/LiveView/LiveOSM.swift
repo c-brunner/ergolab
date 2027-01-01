@@ -1117,6 +1117,13 @@ public enum OSMDetails {
         return first <= last ? Array(first...last) : []
     }
 
+    /// The piece whose map tells what is at a place: its own, or while that is not loaded the nearer one of its neighbours (their streets and
+    /// houses are drawn on beyond the end of the piece), or the other one. `nil` when none of them is loaded.
+    public static func source(atDistance meters: Double, route: LocalRoute, isLoaded: (Int) -> Bool) -> Int? {
+        let own = index(atDistance: meters, route: route), before = meters - Double(own) * length < length / 2
+        return [own, before ? own - 1 : own + 1, before ? own + 1 : own - 1].first { $0 >= 0 && isLoaded($0) }
+    }
+
     /// The box around a piece of the route (and `padding` metres around it) in local metres.
     public static func bounds(route: LocalRoute, index: Int, padding: Double = 300) -> (minEast: Double, minNorth: Double, maxEast: Double, maxNorth: Double) {
         let start = Double(index) * length

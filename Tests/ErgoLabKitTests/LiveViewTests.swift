@@ -2441,6 +2441,10 @@ struct LiveMappedWorldTests {
         #expect(OSMDetails.count(route: route) == 3)
         #expect(OSMDetails.index(atDistance: 1200, route: route) == 1 && OSMDetails.index(atDistance: 99_999, route: route) == 2)
         #expect(OSMDetails.indices(route: route, from: 900, to: 2100) == [0, 1, 2])
+        // While the map of a piece is missing, the nearer neighbour tells what is there.
+        #expect(OSMDetails.source(atDistance: 1200, route: route) { _ in true } == 1)
+        #expect(OSMDetails.source(atDistance: 1200, route: route) { $0 != 1 } == 0 && OSMDetails.source(atDistance: 1700, route: route) { $0 != 1 } == 2)
+        #expect(OSMDetails.source(atDistance: 1200, route: route) { $0 == 2 } == 2 && OSMDetails.source(atDistance: 100, route: route) { $0 == 2 } == nil)
         let corridor = OSMDetails.corridor(route: route, index: 1, frame: frame)
         #expect(corridor.count == 11)
         #expect(abs(frame.local(latitude: corridor[0].latitude, longitude: corridor[0].longitude).x - 1000) < 2 && abs(frame.local(latitude: corridor[10].latitude, longitude: corridor[10].longitude).x - 2000) < 2)
